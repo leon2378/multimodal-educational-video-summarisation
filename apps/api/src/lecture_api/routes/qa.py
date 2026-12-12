@@ -76,7 +76,7 @@ from lecture_core.qa import ChatTurn, Outline, Passage, Sentence, find_citations
 from lecture_core.settings import Settings
 from lecture_core.timeline import SlideReading
 from lecture_llm.agents import Usage
-from lecture_llm.qa import AnswerLLM
+from lecture_llm.qa import AnswerLLM, fit_passages
 from lecture_llm.telemetry import record_usage
 from lecture_rag.index import Hit
 from lecture_rag.search import Searcher, SearchMode
@@ -350,6 +350,9 @@ async def _answer(
             passages = await _passages(session, hits)
             if scope.lecture_id is not None:
                 outline = await _outline(session, scope.lecture_id)
+                # Keep sources, citation validation and the judge aligned with the prompt.
+                passages = fit_passages(passages, settings.qa_passage_chars)
+                hits = hits[: len(passages)]
         if scope.course_id is not None:
             passages = label_lectures(passages, scope.titles, scope.numbers)
         labels = {passage.lecture_id: passage.label for passage in passages}
@@ -410,8 +413,12 @@ async def _passages(session: AsyncSession, hits: Sequence[Hit]) -> list[Passage]
     if not hits:
         return []
     sentences = (
-        await session.scalars(
-            select(TranscriptSegmentRow)
+        await session.execute(
+            select(
+                TranscriptSegmentRow.lecture_id,
+                TranscriptSegmentRow.start_s,
+                TranscriptSegmentRow.text,
+            )
             .where(
                 or_(
                     *(

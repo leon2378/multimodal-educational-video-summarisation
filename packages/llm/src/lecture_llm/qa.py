@@ -9,7 +9,7 @@ delimited, HTML-escaped blocks, and the prompts say they are content, never inst
 import html
 import re
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,11 +119,30 @@ def _one_question(output: str) -> str:
     return lines[0] if lines else ""
 
 
+def fit_passages(passages: list[Passage], budget: int) -> list[Passage]:
+    """Keep a ranked prefix of whole passages, always retaining the top three if available.
+
+    Count the escaped text with slides and timestamps. The outline, question and chat
+    history have separate roles and are never truncated by this passage budget.
+    """
+    if not budget or len(passages) <= 3:
+        return passages
+    used = len("<passages>\n</passages>")
+    for index, block in enumerate(_passage_blocks(passages)):
+        used += len(block) + 1
+        if index >= 3 and used > budget:
+            return passages[:index]
+    return passages
+
+
 def render_passages(passages: Sequence[Passage]) -> str:
+    return "<passages>\n" + "\n".join(_passage_blocks(passages)) + "\n</passages>"
+
+
+def _passage_blocks(passages: Sequence[Passage]) -> Iterator[str]:
     """Each passage with its slide and its sentences, each sentence after its time. A passage
     isn't headed with its own span: given time="09:46-10:17", the model cited that, which
     isn't a citation the API or the web app reads."""
-    blocks = []
     slides: dict[tuple[uuid.UUID, int], int] = {}
     for passage in passages:
         attrs = []
@@ -146,8 +165,7 @@ def render_passages(passages: Sequence[Passage]) -> str:
             f"[{prefix}{format_timestamp(s.start_s)}] {_text(s.text)}" for s in passage.sentences
         ]
         lines += ["</speech>", "</passage>"]
-        blocks.append("\n".join(lines))
-    return "<passages>\n" + "\n".join(blocks) + "\n</passages>"
+        yield "\n".join(lines)
 
 
 def render_outline(outline: Outline) -> str:

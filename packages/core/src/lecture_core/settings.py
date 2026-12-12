@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     # Q&A: how many retrieved segments an answer draws on, and how many earlier exchanges in a
     # thread it sees.
     qa_passages: int = 6
+    # Soft limit on rendered passages for one lecture. Zero keeps all search hits.
+    qa_passage_chars: int = Field(default=6000, ge=0)
     qa_history_turns: int = 3
 
     # Observability (lecture_core.telemetry). OpenTelemetry over HTTP, e.g. http://otel-lgtm:4318
