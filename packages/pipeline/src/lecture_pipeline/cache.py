@@ -6,68 +6,37 @@ key changes, so only the affected stages re-run. Changing the summary prompt re-
 summarisation and indexing, not ASR.
 """
 
-import hashlib
-import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel
 
+from lecture_core.artifacts import (
+    ArtifactEnvelope,
+    StageSpec,
+    artifact_path,
+    cache_key,
+    files_prefix,
+)
 
-@dataclass(frozen=True)
-class StageSpec:
-    """Identifies a stage run. Bump `version` whenever a code change can change the output,
-    including a change to the output schema."""
-
-    name: str
-    version: str
-    model: str | None = None
-    params: Mapping[str, JsonValue] = field(default_factory=dict)
-
-
-def cache_key(spec: StageSpec, inputs: Mapping[str, str]) -> str:
-    """`inputs` maps each input's role (e.g. "audio") to a content hash or an upstream cache key."""
-    payload = {
-        "stage": spec.name,
-        "version": spec.version,
-        "model": spec.model,
-        "params": dict(spec.params),
-        "inputs": dict(inputs),
-    }
-    canonical = json.dumps(
-        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    )
-    return hashlib.sha256(canonical.encode()).hexdigest()
-
-
-def artifact_path(stage: str, key: str) -> str:
-    return f"artifacts/{stage}/{key}.json"
-
-
-def files_prefix(stage: str, key: str) -> str:
-    """Where a stage keeps the files that belong to one cache entry."""
-    return f"artifacts/{stage}/{key}"
+__all__ = [
+    "ArtifactEnvelope",
+    "ArtifactStore",
+    "StageCache",
+    "StageResult",
+    "StageSpec",
+    "artifact_path",
+    "cache_key",
+    "files_prefix",
+]
 
 
 class ArtifactStore(Protocol):
     def get_bytes(self, key: str) -> bytes | None: ...
 
     def put_bytes(self, key: str, data: bytes, content_type: str) -> None: ...
-
-
-class ArtifactEnvelope(BaseModel):
-    """What gets stored: the output plus enough provenance to trace how it was produced."""
-
-    key: str
-    stage: str
-    version: str
-    model: str | None
-    params: dict[str, JsonValue]
-    inputs: dict[str, str]
-    created_at: datetime
-    output: JsonValue
 
 
 @dataclass(frozen=True)

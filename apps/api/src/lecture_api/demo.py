@@ -3,8 +3,8 @@
     lecture-demo export data/demo-export   # on your machine, with the local stack running
     lecture-demo load                      # on the demo's VM, in the API's container
 
-`export` writes the local stack's public, processed lectures to a directory: their videos and a
-manifest under demo/, and the whole stage cache under artifacts/, laid out as in the bucket.
+`export` writes the local stack's public, processed lectures to a fresh directory. It puts their
+videos and a manifest under demo/ and only their cached results under artifacts/.
 Copied there (`make cloud-seed`), they let `load` make the lectures again through the API with
 every stage coming from the cache: no speech recognition and no LLM calls. `load` runs while
 sign-in is off, so what it makes is public (ADR 0009), and skips lectures that already exist.
@@ -12,17 +12,19 @@ sign-in is off, so what it makes is public (ADR 0009), and skips lectures that a
 
 import argparse
 import hashlib
+import re
+import tempfile
 import time
 import uuid
 from collections.abc import Iterator
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from lecture_core.settings import Settings
-from lecture_core.storage import ObjectStorage, source_key
+from lecture_core.artifacts import ArtifactEnvelope, files_prefix, source_key, video_suffix
+from lecture_core.timeline import SlideDeck
 
 MANIFEST_KEY = "demo/lectures.json"
 
@@ -93,7 +95,21 @@ def _lectures(api: Api) -> Iterator[dict[str, Any]]:
 
 
 def export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest:
-    """`http` fetches the videos from storage, through the URLs the API presigns."""
+    """Publish a complete snapshot. Never mix in an earlier export or unrelated local files."""
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise ValueError(f"Choose an empty directory for the demo export: {out}")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        staging = Path(tmp)
+        manifest = _export(api, storage, staging, http)
+        # Install the directory with the manifest last, after every download has succeeded.
+        for name in ("artifacts", "demo"):
+            if (staging / name).exists():
+                (staging / name).rename(out / name)
+    return manifest
+
+
+def _export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest:
     # Oldest first, so they're made again in the order they were added.
     lectures = sorted(
         (
@@ -101,23 +117,25 @@ def export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest:
             for lecture in _lectures(api)
             if lecture["status"] == "ready" and lecture["visibility"] == "public"
         ),
-        key=lambda lecture: str(lecture["created_at"]),
+        key=lambda lecture: (str(lecture["created_at"]), lecture["id"]),
     )
     courses = {
         course["id"]: course
         for course in _json(api.get("/v1/courses"))
         if course["visibility"] == "public"
     }
+    (out / "demo" / "videos").mkdir(parents=True)
     entries = []
     for lecture in lectures:
         sha256 = lecture["content_hash"]
-        suffix = PurePosixPath(lecture["source_filename"]).suffix.lower()
+        if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ValueError(f"{lecture['title']}: missing or invalid video SHA-256")
+        suffix = video_suffix(lecture["source_filename"])
         video = f"videos/{sha256}{suffix}"
         path = out / "demo" / video
-        if not (path.is_file() and _sha256(path) == sha256):
+        if not path.is_file():
             url = _json(api.get(f"/v1/lectures/{lecture['id']}/media"))["url"]
-            _download(http, url, path)
-            if _sha256(path) != sha256:
+            if _download(http, url, path) != sha256:
                 raise ValueError(f"{lecture['title']}: the video doesn't match its SHA-256")
         course = courses.get(lecture["course_id"])
         entries.append(
@@ -141,11 +159,78 @@ def export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest:
         ],
         lectures=entries,
     )
+    _export_cache(storage, out, {entry.sha256 for entry in entries})
     (out / MANIFEST_KEY).write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    for key in storage.list_keys("artifacts/"):
-        if not (out / key).is_file():
-            storage.download_file(key, out / key)
     return manifest
+
+
+# In dependency order. A new stage stays out until its inputs and files have been reviewed.
+_STAGES = (
+    "probe",
+    "audio",
+    "slides",
+    "asr",
+    "ocr",
+    "read_slides",
+    "timeline",
+    "chapters",
+    "draft_notes",
+    "notes",
+    "embed",
+)
+
+
+def _export_cache(storage: Store, out: Path, videos: set[str]) -> None:
+    """Follow cache provenance from public videos, keeping only one envelope in memory."""
+    if not videos:
+        return
+    origins: dict[str, str] = {}
+    for stage in _STAGES:
+        prefix = f"artifacts/{stage}/"
+        for path in storage.list_keys(prefix):
+            match = re.fullmatch(rf"{prefix}([0-9a-f]{{64}})\.json", path)
+            if not match:
+                continue
+            key = match[1]
+            raw = storage.get_bytes(path)
+            if raw is None:
+                continue
+            try:
+                entry = ArtifactEnvelope.model_validate_json(raw)
+            except ValidationError:
+                continue
+            if not entry.matches(stage, key):
+                continue
+            if stage in {"probe", "audio", "slides"}:
+                origin = entry.inputs.get("video")
+                if origin is None or origin not in videos or len(entry.inputs) != 1:
+                    continue
+            else:
+                # Every input must trace to the same public video. An orphan, a private
+                # parent or an empty input list cannot establish that.
+                parents = {origins.get(parent) for parent in entry.inputs.values()}
+                if len(parents) != 1 or (origin := parents.pop()) is None:
+                    continue
+            for file in _attached_files(entry):
+                storage.download_file(file, out / file)
+            (out / path).parent.mkdir(parents=True, exist_ok=True)
+            (out / path).write_bytes(raw)
+            origins[key] = origin
+
+
+def _attached_files(entry: ArtifactEnvelope) -> Iterator[str]:
+    """Only the FLAC or JPEGs named by a public entry, never a whole storage prefix."""
+    prefix = files_prefix(entry.stage, entry.key)
+    if entry.stage == "audio":
+        audio = f"{prefix}/audio.flac"
+        if not isinstance(entry.output, dict) or entry.output.get("key") != audio:
+            raise ValueError(f"Unexpected audio path for {entry.key}")
+        yield audio
+    elif entry.stage == "slides":
+        for slide in SlideDeck.model_validate(entry.output).slides:
+            if slide.image_key != f"{prefix}/{slide.id:03d}.jpg":
+                raise ValueError(f"Unexpected slide path for {entry.key}")
+            yield slide.image_key
 
 
 def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5) -> list[str]:
@@ -214,31 +299,27 @@ def _json(response: Response) -> Any:
     return response.json()
 
 
-def _download(http: httpx.Client, url: str, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".part")
+def _download(http: httpx.Client, url: str, path: Path) -> str:
+    """Check the video as it streams in, without a second pass over a large file."""
+    digest = hashlib.sha256()
     with http.stream("GET", url) as response:
         response.raise_for_status()
-        with partial.open("wb") as out:
+        with path.open("wb") as out:
             for chunk in response.iter_bytes(1 << 20):
                 out.write(chunk)
-    partial.replace(path)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        while chunk := file.read(1 << 20):
-            digest.update(chunk)
+                digest.update(chunk)
     return digest.hexdigest()
 
 
 def main(argv: list[str] | None = None) -> None:
+    from lecture_core.settings import Settings
+    from lecture_core.storage import ObjectStorage
+
     parser = argparse.ArgumentParser(prog="lecture-demo", description=__doc__.split("\n")[0])
     parser.add_argument("--api", default="http://localhost:8000", help="the API's address")
     commands = parser.add_subparsers(dest="command", required=True)
     export_command = commands.add_parser("export", help="write the local stack's demo lectures")
-    export_command.add_argument("out", type=Path, help="directory, laid out as the bucket")
+    export_command.add_argument("out", type=Path, help="new or empty directory for this export")
     load_command = commands.add_parser("load", help="make the demo lectures through the API")
     load_command.add_argument("--timeout", type=float, default=30 * 60, help="seconds")
     args = parser.parse_args(argv)

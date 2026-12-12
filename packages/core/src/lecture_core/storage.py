@@ -9,8 +9,6 @@ Key layout:
     demo/lectures.json, demo/videos/...    the demo's lectures, loaded on each deploy (ADR 0010)
 """
 
-import re
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -20,6 +18,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from lecture_core.artifacts import source_key as source_key
 from lecture_core.settings import Settings
 
 if TYPE_CHECKING:
@@ -28,19 +27,12 @@ if TYPE_CHECKING:
 _NOT_FOUND_CODES = {"404", "NoSuchKey", "NotFound"}
 # An upload in parts that's over: finished, aborted, or cleared by the bucket's lifecycle rule.
 _NO_UPLOAD_CODES = {"404", "NoSuchUpload"}
-_SAFE_EXTENSION = re.compile(r"\.[a-z0-9]{1,8}")
+
 
 # Uploads in parts (S3's multipart uploads, which Cloud Storage and SeaweedFS speak too): every
 # part but the last must be at least 5 MiB, and an upload can have up to 10,000.
 MIN_PART_BYTES = 5 * 1024**2
 MAX_PARTS = 10_000
-
-
-def source_key(lecture_id: uuid.UUID, filename: str) -> str:
-    """Where an uploaded original lives. Keeps the extension only if it looks like one."""
-    suffix = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
-    extension = suffix if _SAFE_EXTENSION.fullmatch(suffix) else ""
-    return f"raw/{lecture_id}/source{extension}"
 
 
 @dataclass(frozen=True)

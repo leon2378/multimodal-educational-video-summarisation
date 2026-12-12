@@ -122,9 +122,14 @@ cloud-base: ## Once: the demo's bucket, secrets, network and deploy access in Go
 cloud-secrets: ## Store infra/cloud.env (Gemini, Clerk and Modal keys) for the demo's VM
 	gcloud secrets versions add lecture-demo-env --project $(PROJECT) --data-file=infra/cloud.env
 
-cloud-seed: ## Copy the local stack's public lectures and stage cache to the demo's bucket
-	uv run lecture-demo export data/demo-export
-	gcloud storage rsync --recursive data/demo-export gs://$(PROJECT)-lectures
+cloud-seed: ## Copy public lectures and their cached results to the demo's bucket
+	@set -eu; \
+	mkdir -p data; \
+	out=$$(mktemp -d data/demo-export.XXXXXXXX); \
+	trap 'rm -rf -- "$$out"' EXIT; \
+	uv run lecture-demo export "$$out"; \
+	gcloud storage rsync --recursive --exclude='^demo/lectures[.]json$$' "$$out" gs://$(PROJECT)-lectures; \
+	gcloud storage cp "$$out/demo/lectures.json" gs://$(PROJECT)-lectures/demo/lectures.json
 
 deploy: ## Make the demo's VM for a release (tag=v0.6.0); it's up about 10 minutes later
 	@test -n "$(tag)" || (echo 'usage: make deploy tag=v0.6.0' && exit 1)

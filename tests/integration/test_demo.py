@@ -4,10 +4,11 @@ import hashlib
 import uuid
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from lecture_api.demo import MANIFEST_KEY, DemoCourse, DemoLecture, Manifest, load
+from lecture_api.demo import MANIFEST_KEY, DemoCourse, DemoLecture, Manifest, export, load
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage
 
@@ -15,7 +16,10 @@ pytestmark = pytest.mark.integration
 
 
 def test_the_demo_lectures_load_into_their_course_picking_up_where_a_load_stopped(
-    processing_client: TestClient, processing_settings: Settings, synthetic_video: Path
+    processing_client: TestClient,
+    processing_settings: Settings,
+    synthetic_video: Path,
+    tmp_path: Path,
 ) -> None:
     storage = ObjectStorage(processing_settings)
     data = synthetic_video.read_bytes()
@@ -59,3 +63,25 @@ def test_the_demo_lectures_load_into_their_course_picking_up_where_a_load_stoppe
     detail = processing_client.get(f"/v1/courses/{lectures[first]['course_id']}").json()
     assert detail["title"] == course
     assert f"demo/videos/{sha256}.mp4" in list(storage.list_keys("demo/videos/"))
+
+    # Exercise the real workers' cache format, including the binary attachments.
+    with httpx.Client() as http:
+        snapshot = export(processing_client, storage, tmp_path, http)
+    assert {first, second} <= {entry.title for entry in snapshot.lectures}
+    cache = tmp_path / "artifacts"
+    stages = {path.parent.name for path in cache.glob("*/*.json")}
+    assert stages >= {
+        "probe",
+        "audio",
+        "slides",
+        "asr",
+        "ocr",
+        "read_slides",
+        "timeline",
+        "chapters",
+        "draft_notes",
+        "notes",
+        "embed",
+    }
+    assert any(cache.glob("audio/*/audio.flac"))
+    assert any(cache.glob("slides/*/*.jpg"))
