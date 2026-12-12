@@ -36,21 +36,12 @@ jobs:
       - uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
         with:
           package_json_file: apps/web/package.json
-      - name: Resolve affected Python packages
-        run: |
-          uv lock \
-            -P aiohttp==3.14.4 -P av==18.1.1 -P brotli==1.2.1 -P certifi==2026.10.18 \
-            -P filelock==4.3.0 -P msgpack==1.2.3 -P opentelemetry-api==1.45.2 \
-            -P pillow==13.0.0 -P pyasn1==0.6.5 -P pydantic-ai-slim==2.53.0 \
-            -P pypdf==6.21.4 -P setuptools==84.1.0 -P virtualenv==21.14.10
-          uv lock --check
-      - name: Resolve affected browser packages
+      - run: uv lock --check
+      - name: Check remaining Vitest audit findings
         if: always()
         working-directory: apps/web
         run: |
-          pnpm update --help
-          sed -i 's/"next": "\^16.3.6"/"next": "^16.4.1"/' package.json
-          pnpm update --lockfile-only --depth 10 next sharp source-map-js vite || pnpm update --lockfile-only
+          pnpm update --lockfile-only --depth 10 vitest @vitest/mocker
           grep -E '^  (next|vite|sharp|source-map-js)@' pnpm-lock.yaml
           pnpm audit --json | node -e 'let a=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(a.metadata, Object.keys(a.vulnerabilities || {})); for (let x of Object.values(a.advisories || {})) console.log(x.module_name, x.severity, x.patched_versions)'
       - name: Review changes to public dependency files
