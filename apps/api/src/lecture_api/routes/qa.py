@@ -390,7 +390,6 @@ async def _answer(
         "outcome": "error" if failure else "done",
     }
     metrics.qa_answers.add(1, outcome)
-    metrics.qa_duration.record(answer.total_ms, outcome)
     if answer.first_token_ms is not None:
         metrics.qa_first_token.record(answer.first_token_ms, outcome)
     async with sessionmaker() as session, session.begin():
@@ -401,6 +400,7 @@ async def _answer(
         if cost := quotas.answer_cost(answer.model, answer.usage):
             quotas.record(session, UsageKind.LLM, thread.user_id if thread else None, cost)
         await session.flush()
+    metrics.qa_duration.record(_ms_since(started), outcome)
     saved = MessageOut.model_validate(answer)
     yield _sse(AskError(detail=failure, answer=saved) if failure else AskDone(answer=saved))
 
