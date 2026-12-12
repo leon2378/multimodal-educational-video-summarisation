@@ -183,11 +183,17 @@ class PipelineActivities:
 
     @activity.defn(name="detect_slides")
     def detect_slides(self, request: SlidesInput) -> StageOutcome:
-        video, sha = self._video(request.source_key, request.video_sha256)
         info = self._load(request.probe, MediaInfo)
+
+        def video() -> Path:
+            # Another worker may have ingested this file. A cached deck needs no video.
+            return self._video(request.source_key, request.video_sha256)[0]
+
         return _outcome(
             "slides",
-            lambda: stages.slides(self.ctx, video, sha, info.output, DetectorConfig()),
+            lambda: stages.slides(
+                self.ctx, video, request.video_sha256, info.output, DetectorConfig()
+            ),
         )
 
     @activity.defn(name="ocr_slides")
@@ -326,14 +332,17 @@ class PipelineActivities:
             if cached.is_file():
                 return cached, expected_sha256
         download = media_dir / f"download-{uuid.uuid4().hex}{suffix}"
-        self.resources.storage.download_file(source_key, download)
-        sha = stages.file_sha256(download)
-        if expected_sha256 is not None and sha != expected_sha256:
-            download.unlink()
-            raise ApplicationError(f"{source_key} changed during processing", non_retryable=True)
-        target = media_dir / f"{sha}{suffix}"
-        download.replace(target)
-        return target, sha
+        try:
+            sha = self.resources.storage.download_hashed(source_key, download)
+            if expected_sha256 is not None and sha != expected_sha256:
+                raise ApplicationError(
+                    f"{source_key} changed during processing", non_retryable=True
+                )
+            target = media_dir / f"{sha}{suffix}"
+            download.replace(target)
+            return target, sha
+        finally:
+            download.unlink(missing_ok=True)
 
     def _load[T: BaseModel](self, ref: StageRef, output_type: type[T]) -> StageResult[T]:
         return self.ctx.cache.load(ref.stage, ref.key, output_type)

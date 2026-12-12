@@ -129,14 +129,15 @@ def transcribe(
 
 def slides(
     ctx: Context,
-    video: Path,
+    video: Path | Callable[[], Path],
     video_sha256: str,
     info: media.MediaInfo,
     config: DetectorConfig,
     fps: float = 1.0,
 ) -> StageResult[SlideDeck]:
     def compute(key: str) -> SlideDeck:
-        detection = detect_slides(media.sample_frames(video, fps), info.duration_s, config)
+        path = video() if callable(video) else video
+        detection = detect_slides(media.sample_frames(path, fps), info.duration_s, config)
         images = []
         for slide in detection.slides:
             buffer = io.BytesIO()

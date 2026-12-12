@@ -9,7 +9,9 @@ Key layout:
     demo/lectures.json, demo/videos/...    the demo's lectures, loaded on each deploy (ADR 0010)
 """
 
+import hashlib
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -175,6 +177,17 @@ class ObjectStorage:
         """Stream an object to disk: source videos are too big to hold in memory."""
         path.parent.mkdir(parents=True, exist_ok=True)
         self._client.download_file(self.bucket, key, str(path))
+
+    def download_hashed(self, key: str, path: Path) -> str:
+        """Write a fresh temporary file in order, hashing each block as it arrives."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        response = self._client.get_object(Bucket=self.bucket, Key=key)
+        with closing(response["Body"]) as body, path.open("xb") as target:
+            while chunk := body.read(1024 * 1024):
+                digest.update(chunk)
+                target.write(chunk)
+        return digest.hexdigest()
 
     def upload_file(self, path: Path, key: str, content_type: str) -> None:
         """A file from disk, in parts when it's big (a lecture fetched from a link)."""
