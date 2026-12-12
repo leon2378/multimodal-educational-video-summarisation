@@ -133,6 +133,17 @@ describe("resolveCitation", () => {
     expect(resolveCitation(outside, null, sources, course).valid).toBe(false);
   });
 
+  it("links a bare time only when all matching passages belong to the same lecture", () => {
+    const cite = { label: "[01:30]", seconds: 90, lecture: null };
+    for (const order of [sources, sources.slice().reverse()]) {
+      expect(resolveCitation(cite, null, order, course)).toEqual({ lectureId: null, valid: false, title: null });
+    }
+    const overlap = [source("a", "L1", 80, 90), source("a", "L1", 90, 120)];
+    expect(resolveCitation(cite, null, overlap, course)).toMatchObject({ lectureId: "a", valid: true });
+    const invalid: Citation[] = [{ label: cite.label, at_s: 90, lecture_id: null, segment_id: null, valid: false }];
+    expect(resolveCitation(cite, invalid, overlap, course)).toMatchObject({ lectureId: null, valid: false });
+  });
+
   it("trusts the server's check once the answer is saved", () => {
     const cite = { label: "[L1 01:30]", seconds: 90, lecture: "L1" };
     const checked: Citation[] = [{ label: "[L1 01:30]", at_s: 90, lecture_id: "a", segment_id: null, valid: false }];

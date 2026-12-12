@@ -279,9 +279,25 @@ def test_labelled_citations_point_into_their_lecture() -> None:
         ("[L2 1:00:05]", OTHER, True),
         # 01:30 is in L1, not L2.
         ("[L2 01:30]", None, False),
-        # Without any label, any passage will do.
+        # The bare time matches only one lecture.
         ("[01:37]", LECTURE, True),
     ]
+
+
+def test_a_bare_time_must_identify_one_lecture_regardless_of_search_order() -> None:
+    same_time = PASSAGES[0].model_copy(update={"lecture_id": OTHER})
+    overlap = PASSAGES[0].model_copy(update={"segment_id": "s004"})
+    passages = label_lectures([PASSAGES[0], overlap, same_time], {}, {LECTURE: 1, OTHER: 2})
+
+    for ordered in (passages, passages[::-1]):
+        citations = find_citations("[01:37] [L2 01:37, 01:38]", ordered)
+        assert [(c.lecture_id, c.segment_id, c.valid) for c in citations] == [
+            (None, None, False),
+            (OTHER, "s003", True),
+            (OTHER, "s003", True),
+        ]
+
+    assert find_citations("[01:37]", passages[:2])[0].lecture_id == LECTURE
 
 
 def test_labelled_passages_name_their_lecture() -> None:
