@@ -12,9 +12,9 @@ from typing import Any
 
 import httpx
 
+from lecture_core.artifacts import file_sha256
 from lecture_evals.client import find_lecture, get
 from lecture_evals.golden import GoldenLecture
-from lecture_evals.runs import file_sha256
 
 
 @dataclass(frozen=True)
@@ -77,9 +77,8 @@ def process(
     lecture_id = uuid.UUID(body["lecture"]["id"])
     upload = body["upload"]
     # Straight to storage: the presigned URL is absolute, so the client's base URL doesn't apply.
-    client.put(
-        upload["url"], content=video.read_bytes(), headers=upload["headers"]
-    ).raise_for_status()
+    with video.open("rb") as stream:
+        client.put(upload["url"], content=stream, headers=upload["headers"]).raise_for_status()
     client.post(f"/v1/lectures/{lecture_id}/complete-upload").raise_for_status()
     client.post(f"/v1/lectures/{lecture_id}/process").raise_for_status()
     print(f"Processing {lecture.title} ({lecture_id})", flush=True)

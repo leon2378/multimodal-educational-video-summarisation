@@ -18,12 +18,13 @@ import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from lecture_core.artifacts import ArtifactEnvelope, files_prefix, source_key, video_suffix
+from lecture_core.client import Api, iter_lectures, json_body
 from lecture_core.timeline import SlideDeck
 
 MANIFEST_KEY = "demo/lectures.json"
@@ -51,20 +52,6 @@ class Manifest(BaseModel):
     lectures: list[DemoLecture]
 
 
-class Response(Protocol):
-    def json(self) -> Any: ...
-
-    def raise_for_status(self) -> object: ...
-
-
-class Api(Protocol):
-    """An httpx client for the API, or FastAPI's TestClient."""
-
-    def get(self, url: str) -> Response: ...
-
-    def post(self, url: str, *, json: Any = None) -> Response: ...
-
-
 class Store(Protocol):
     def get_bytes(self, key: str) -> bytes | None: ...
 
@@ -73,25 +60,6 @@ class Store(Protocol):
     def list_keys(self, prefix: str) -> Iterator[str]: ...
 
     def download_file(self, key: str, path: Path) -> None: ...
-
-
-def _lectures(api: Api) -> Iterator[dict[str, Any]]:
-    """Visit every page, even when a whole page is private or still processing."""
-    limit = 100
-    seen: set[str] = set()
-    while True:
-        page: list[dict[str, Any]] = _json(
-            api.get(f"/v1/lectures?limit={limit}&offset={len(seen)}")
-        )
-        for lecture in page:
-            if lecture["id"] in seen:
-                raise RuntimeError(
-                    "Repeated lecture ID. Check the API version and retry the export."
-                )
-            seen.add(lecture["id"])
-            yield lecture
-        if len(page) < limit:
-            return
 
 
 def export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest:
@@ -114,14 +82,14 @@ def _export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest
     lectures = sorted(
         (
             lecture
-            for lecture in _lectures(api)
+            for lecture in iter_lectures(api)
             if lecture["status"] == "ready" and lecture["visibility"] == "public"
         ),
         key=lambda lecture: (str(lecture["created_at"]), lecture["id"]),
     )
     courses = {
         course["id"]: course
-        for course in _json(api.get("/v1/courses"))
+        for course in json_body(api.get("/v1/courses"))
         if course["visibility"] == "public"
     }
     (out / "demo" / "videos").mkdir(parents=True)
@@ -134,7 +102,7 @@ def _export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest
         video = f"videos/{sha256}{suffix}"
         path = out / "demo" / video
         if not path.is_file():
-            url = _json(api.get(f"/v1/lectures/{lecture['id']}/media"))["url"]
+            url = json_body(api.get(f"/v1/lectures/{lecture['id']}/media"))["url"]
             if _download(http, url, path) != sha256:
                 raise ValueError(f"{lecture['title']}: the video doesn't match its SHA-256")
         course = courses.get(lecture["course_id"])
@@ -242,19 +210,19 @@ def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5
     if data is None:
         raise LookupError(f"No {MANIFEST_KEY} in the bucket: run `make cloud-seed` first.")
     manifest = Manifest.model_validate_json(data)
-    course_ids = {course["title"]: course["id"] for course in _json(api.get("/v1/courses"))}
+    course_ids = {course["title"]: course["id"] for course in json_body(api.get("/v1/courses"))}
     for course in manifest.courses:
         if course.title not in course_ids:
-            made = _json(api.post("/v1/courses", json=course.model_dump()))
+            made = json_body(api.post("/v1/courses", json=course.model_dump()))
             course_ids[course.title] = made["id"]
-    existing = {lecture["title"]: lecture for lecture in _lectures(api)}
+    existing = {lecture["title"]: lecture for lecture in iter_lectures(api)}
     pending: dict[str, str] = {}
     for entry in manifest.lectures:
         lecture = existing.get(entry.title)
         if lecture is not None and lecture["status"] == "ready":
             continue
         if lecture is None:
-            lecture = _json(
+            lecture = json_body(
                 api.post(
                     "/v1/lectures",
                     json={
@@ -271,16 +239,16 @@ def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5
             # Where the API expects the upload; the store copies the video there itself.
             key = source_key(uuid.UUID(lecture["id"]), entry.filename)
             storage.copy(f"demo/{entry.video}", key)
-            _json(api.post(f"/v1/lectures/{lecture['id']}/complete-upload"))
+            json_body(api.post(f"/v1/lectures/{lecture['id']}/complete-upload"))
         if lecture["status"] != "processing":
-            _json(api.post(f"/v1/lectures/{lecture['id']}/process"))
+            json_body(api.post(f"/v1/lectures/{lecture['id']}/process"))
         pending[lecture["id"]] = entry.title
         print(f"Processing {entry.title}", flush=True)
     made = list(pending.values())
     deadline = time.monotonic() + timeout_s
     while pending:
         for lecture_id, title in list(pending.items()):
-            status = _json(api.get(f"/v1/lectures/{lecture_id}"))["status"]
+            status = json_body(api.get(f"/v1/lectures/{lecture_id}"))["status"]
             if status == "failed":
                 raise RuntimeError(f"{title} failed to process: see its runs")
             if status == "ready":
@@ -292,11 +260,6 @@ def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5
                 raise TimeoutError(f"Still processing after {timeout_s:.0f} s: {titles}")
             time.sleep(poll_s)
     return made
-
-
-def _json(response: Response) -> Any:
-    response.raise_for_status()
-    return response.json()
 
 
 def _download(http: httpx.Client, url: str, path: Path) -> str:

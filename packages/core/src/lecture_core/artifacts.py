@@ -7,11 +7,17 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, JsonValue
 
 _SAFE_EXTENSION = re.compile(r"\.[a-z0-9]{1,8}")
+
+
+def file_sha256(path: Path) -> str:
+    """Hash large lecture files without loading them into memory."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def video_suffix(filename: str) -> str:
