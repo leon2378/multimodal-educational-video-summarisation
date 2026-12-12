@@ -19,6 +19,7 @@ from pathlib import Path
 from opentelemetry import metrics
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.metrics import CallbackOptions, Observation
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
@@ -56,6 +57,7 @@ class WorkerSettings(BaseSettings):
     worker_media_dir: Path = Path(tempfile.gettempdir()) / "lecture-media"
     worker_cpu_concurrency: int = 4
     worker_llm_concurrency: int = 4
+    worker_chapter_concurrency: int = Field(default=2, ge=1, le=8)
 
 
 def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
@@ -80,6 +82,11 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
         )
     if QUEUE_LLM in queues:
         resources.slide_reader = PipelineSettings().slide_reader
+        # Shared across every lecture on this worker. Separate from the activity pool,
+        # since a draft activity waits for its chapters.
+        resources.chapter_pool = ThreadPoolExecutor(
+            worker.worker_chapter_concurrency, thread_name_prefix="chapter"
+        )
         llm_settings = LLMSettings()
         prompts = Prompts.load(llm_settings.prompts_dir)
         resources.make_llm = lambda: LectureLLM(
@@ -207,6 +214,8 @@ async def run(queues: Sequence[str]) -> None:
     try:
         await asyncio.gather(*(worker.run() for worker in workers))
     finally:
+        if resources.chapter_pool is not None:
+            resources.chapter_pool.shutdown(wait=True, cancel_futures=True)
         observed.shutdown()
 
 

@@ -1,8 +1,11 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from lecture_core.notes import Concept, QuizQuestion
+from lecture_core.storage import LocalStorage
 from lecture_core.timeline import SlideDeck, SlideImage, SlideReading, SlideSpan, Timeline
 from lecture_llm.agents import (
     ChapterNotes,
@@ -14,6 +17,7 @@ from lecture_llm.agents import (
     Prompts,
     render,
 )
+from lecture_pipeline import stages
 from lecture_pipeline.assemble import (
     ChapterRange,
     assemble,
@@ -22,6 +26,7 @@ from lecture_pipeline.assemble import (
     merge_duplicate_concepts,
     unique_questions,
 )
+from lecture_pipeline.cache import StageCache, StageResult
 from lecture_pipeline.cli import run
 from lecture_pipeline.fuse import build_timeline, split_sentences
 from lecture_pipeline.settings import PipelineSettings
@@ -184,6 +189,40 @@ def test_a_skipped_slide_is_retried_on_its_own() -> None:
     assert [r.slide_id for r in readings] == [0, 1, 2]
     assert readings[1].title == "Slide 1"
     assert usage.requests == 2  # the batch, then slide 1 alone
+
+
+def test_concurrent_drafts_preserve_order_and_reuse_chapters_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStorage(tmp_path)
+    ctx = stages.Context(StageCache(store), store)
+    timeline = StageResult(
+        "a" * 64, build_timeline(TRANSCRIPT, DECK, [reading(0), reading(1)]), False
+    )
+    model = LectureLLM(FakeLLM().model, PROMPTS)
+    plan = stages.chapters(ctx, timeline, model)
+    barrier = threading.Barrier(2, timeout=10)
+
+    def new_client() -> LectureLLM:
+        barrier.wait()
+        return LectureLLM(FakeLLM().model, PROMPTS)
+
+    def interrupted(*args: object) -> None:
+        raise RuntimeError("overview interrupted")
+
+    with ThreadPoolExecutor(2) as pool, monkeypatch.context() as patch:
+        patch.setattr(model, "overview", interrupted)
+        with pytest.raises(RuntimeError, match="overview interrupted"):
+            stages.draft_notes(ctx, timeline, plan, model, pool=pool, thread_llm=new_client)
+
+    # Only the overview is billed again. The full usage still describes a cold run.
+    monkeypatch.setattr(model, "chapter_notes", interrupted)
+    result = stages.draft_notes(ctx, timeline, plan, model)
+    assert [c.chapter.title for c in result.output.chapters] == ["Memoisation", "Growth"]
+    assert result.output.usage.requests == 3
+    assert result.output.uncached_usage is not None
+    assert result.output.uncached_usage.requests == 1
+    assert stages.draft_notes(ctx, timeline, plan, model).cached
 
 
 def test_pipeline_runs_end_to_end_then_entirely_from_cache(

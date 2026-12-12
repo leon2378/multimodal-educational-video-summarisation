@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,6 +96,7 @@ class Resources:
     sessionmaker: async_sessionmaker[AsyncSession] | None = None
     # Called once per activity thread (see PipelineActivities._llm).
     make_llm: Callable[[], LectureLLM] | None = None
+    chapter_pool: ThreadPoolExecutor | None = None
     transcriber: Transcriber | None = None
     search: SearchResources | None = None
     # Cheap to create: the OCR models load on first use.
@@ -302,7 +304,15 @@ class PipelineActivities:
         timeline = self._load(request.timeline, Timeline)
         plan = self._load(request.chapters, stages.ChapterPlan)
         return _outcome(
-            "draft_notes", lambda: stages.draft_notes(self.ctx, timeline, plan, self._llm())
+            "draft_notes",
+            lambda: stages.draft_notes(
+                self.ctx,
+                timeline,
+                plan,
+                self._llm(),
+                pool=self.resources.chapter_pool,
+                thread_llm=self._llm,
+            ),
         )
 
     # Helpers
@@ -358,7 +368,7 @@ class PipelineActivities:
         by_stage = {
             "read_slides": readings.usage,
             "chapters": plan.usage,
-            "draft_notes": draft.usage,
+            "draft_notes": draft.uncached_usage or draft.usage,
         }
         return _Loaded(
             info=self._load(request.probe, MediaInfo).output,

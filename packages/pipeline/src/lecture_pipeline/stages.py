@@ -7,6 +7,7 @@ passing cache keys between them rather than payloads.
 import hashlib
 import io
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -64,6 +65,11 @@ class ChapterDraft(BaseModel):
     notes: ChapterNotes
 
 
+class ChapterResult(BaseModel):
+    notes: ChapterNotes
+    usage: Usage
+
+
 class NotesDraft(BaseModel):
     """The LLM's output, before assembly. Cached apart from assembly, so changes to how notes
     are put together never re-run the LLM."""
@@ -72,6 +78,9 @@ class NotesDraft(BaseModel):
     overview: Overview
     model: str
     usage: Usage
+    # Incremental cost when the stage reused only some chapters. Older drafts record
+    # just total usage and are still readable.
+    uncached_usage: Usage | None = None
 
 
 class NotesResult(BaseModel):
@@ -256,27 +265,63 @@ def draft_notes(
     timeline: StageResult[Timeline],
     plan: StageResult[ChapterPlan],
     llm: LectureLLM,
+    *,
+    pool: ThreadPoolExecutor | None = None,
+    thread_llm: Callable[[], LectureLLM] | None = None,
 ) -> StageResult[NotesDraft]:
     """Map (notes per chapter), then reduce (TL;DR and quiz across the lecture)."""
 
-    def compute(_key: str) -> NotesDraft:
-        usage = Usage()
-        drafts = []
-        for chapter in plan.output.chapters:
-            segments = timeline.output.segments[chapter.first : chapter.last + 1]
-            chapter_notes, used = llm.chapter_notes(timeline.output, segments)
-            usage = usage + used
-            drafts.append(ChapterDraft(chapter=chapter, notes=chapter_notes))
-        overview, used = llm.overview(timeline.output, [(d.chapter.title, d.notes) for d in drafts])
-        record_usage(usage + used, llm.model_name, "draft_notes")
-        return NotesDraft(
-            chapters=drafts, overview=overview, model=llm.model_name, usage=usage + used
+    if pool is not None and thread_llm is None:
+        raise ValueError("Concurrent chapter calls need a thread-local model")
+
+    def write(chapter: ChapterRange) -> StageResult[ChapterResult]:
+        # A retry or a change to the overview prompt can reuse completed chapters.
+        spec = StageSpec(
+            "chapter_note",
+            "1",
+            model=llm.model_name,
+            params={
+                "prompt": llm.prompts.chapter_notes.fingerprint,
+                "first": chapter.first,
+                "last": chapter.last,
+            },
         )
 
-    # Version 2: the output records the model.
+        def generate(_key: str) -> ChapterResult:
+            model = thread_llm() if thread_llm is not None else llm
+            segments = timeline.output.segments[chapter.first : chapter.last + 1]
+            notes, usage = model.chapter_notes(timeline.output, segments)
+            record_usage(usage, model.model_name, "draft_notes")
+            return ChapterResult(notes=notes, usage=usage)
+
+        return ctx.cache.run(spec, {"timeline": timeline.key}, ChapterResult, generate)
+
+    def compute(_key: str) -> NotesDraft:
+        usage = Usage()
+        fresh = Usage()
+        drafts = []
+        chapters = plan.output.chapters
+        # map preserves the plan order, even when a later chapter finishes first.
+        results = pool.map(write, chapters) if pool else map(write, chapters)
+        for chapter, result in zip(chapters, results, strict=True):
+            usage = usage + result.output.usage
+            if not result.cached:
+                fresh = fresh + result.output.usage
+            drafts.append(ChapterDraft(chapter=chapter, notes=result.output.notes))
+        overview, used = llm.overview(timeline.output, [(d.chapter.title, d.notes) for d in drafts])
+        record_usage(used, llm.model_name, "draft_notes")
+        return NotesDraft(
+            chapters=drafts,
+            overview=overview,
+            model=llm.model_name,
+            usage=usage + used,
+            uncached_usage=fresh + used,
+        )
+
+    # Version 3 records usage excluding reused chapters as well as the full cost.
     spec = StageSpec(
         "draft_notes",
-        "2",
+        "3",
         model=llm.model_name,
         params={
             "chapter_prompt": llm.prompts.chapter_notes.fingerprint,
