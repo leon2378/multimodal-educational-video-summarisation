@@ -5,7 +5,10 @@ so the API and workers load no neural models. BM25 sparse vectors are computed i
 FastEmbed: they're token statistics, and Qdrant applies the IDF weighting.
 """
 
+import hashlib
 import threading
+import time
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -72,8 +75,8 @@ class TEIEmbedder:
     On a laptop CPU, TEI embeds about 95 tokens a second, so a batch of 8 chunks takes around
     30 seconds; the timeout leaves room for a busy server.
 
-    Requests go one at a time, though the API's request threads share an embedder: TEI's CPU
-    server returned wrong vectors for requests sent while others were in flight (ADR 0008).
+    Requests go one at a time on CPU due to overlapping-request errors (ADR 0008). On GPU
+    a bounded number may be in flight so TEI can batch them on the server.
     `headers` go with every request, e.g. Modal's proxy auth.
 
     A passage longer than the server takes (its --max-batch-tokens) is refused rather than cut
@@ -88,13 +91,25 @@ class TEIEmbedder:
         timeout_s: float = 300,
         transport: httpx.BaseTransport | None = None,
         headers: Mapping[str, str] | None = None,
+        *,
+        concurrency: int = 1,
+        cache_size: int = 128,
+        cache_ttl_s: int = 300,
     ) -> None:
+        if concurrency < 1 or batch_size < 1 or min(cache_size, cache_ttl_s) < 0:
+            raise ValueError("Invalid embedding batch, concurrency or cache settings")
         self._batch_size = batch_size
         self._http = httpx.Client(
             base_url=url, timeout=timeout_s, transport=transport, headers=headers
         )
         self._model_id: str | None = None
-        self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(concurrency)
+        self._cache_size = cache_size
+        self._ttl = cache_ttl_s
+        self._cache: OrderedDict[bytes, tuple[float, list[float]]] = OrderedDict()
+        self._cache_lock = threading.Lock()
+        # Equal questions share a lock even on GPU. Keep the lock count bounded.
+        self._queries = [threading.Lock() for _ in range(64)]
 
     @property
     def model_id(self) -> str:
@@ -114,18 +129,38 @@ class TEIEmbedder:
         return vectors
 
     def embed_query(self, text: str) -> list[float]:
-        return self._embed([QUERY_INSTRUCTION + text], truncate=True)[0]
+        """Cache vectors only, scoped to this encoder. Permissions and search always run."""
+        prompt = QUERY_INSTRUCTION + text
+        if not self._ttl or not self._cache_size:
+            return self._embed([prompt], truncate=True)[0]
+        key = hashlib.sha256(prompt.encode()).digest()
+        with self._queries[key[0] % len(self._queries)]:
+            with self._cache_lock:
+                entry = self._cache.pop(key, None)
+                if entry is not None and time.monotonic() < entry[0]:
+                    self._cache[key] = entry
+                    return entry[1].copy()
+            vector = self._embed([prompt], truncate=True)[0]
+            with self._cache_lock:
+                self._cache[key] = (time.monotonic() + self._ttl, vector.copy())
+                if len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
+            return vector
 
     def close(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
         self._http.close()
 
     def _embed(self, texts: Sequence[str], truncate: bool) -> list[list[float]]:
-        with self._lock:
+        with self._slots:
             response = self._http.post(
                 "/embed", json={"inputs": list(texts), "normalize": True, "truncate": truncate}
             )
         response.raise_for_status()
         vectors: list[list[float]] = response.json()
+        if len(vectors) != len(texts) or any(not v for v in vectors):
+            raise httpx.DecodingError("Embedding server returned an incomplete batch")
         return vectors
 
 

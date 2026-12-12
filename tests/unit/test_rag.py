@@ -23,7 +23,7 @@ from lecture_rag.encoders import (
     embed_chunks,
 )
 from lecture_rag.index import SearchIndex, point_id
-from lecture_rag.search import Searcher, SearchMode
+from lecture_rag.search import Searcher, SearchMode, _shortlist
 from tests.unit.fakes import FakeDense, FakeReranker, FakeSparse
 
 LECTURE = uuid.UUID("00000000-0000-4000-8000-000000000001")
@@ -249,6 +249,15 @@ def test_tei_embedder_sends_its_headers_and_one_request_at_a_time() -> None:
 
     assert most_in_flight == 1
     assert headers == ["k"] * 4
+
+
+def test_adaptive_reranking_preserves_depth_and_flat_rankings(searcher: Searcher) -> None:
+    hits = searcher.search("binary search", mode=SearchMode.HYBRID)
+    flat = [hits[0].model_copy(update={"score": 0.03}) for _ in range(8)]
+    assert _shortlist(flat, 2) == flat
+    tail = hits[0].model_copy(update={"score": 0.015})
+    assert _shortlist([*flat, tail], 2) == flat
+    assert len(_shortlist([*flat, tail], 5)) == 9
 
 
 def test_tei_reranker_returns_scores_in_input_order() -> None:
