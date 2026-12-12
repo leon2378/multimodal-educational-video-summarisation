@@ -17,6 +17,56 @@ concurrency:
 # together. The uv version matches infra/docker/api.Dockerfile.
 
 jobs:
+  resolve:
+    name: Resolve dependency audit fixes
+    if: github.head_ref == 'refine/public-demo-and-pipeline'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
+        with:
+          package_json_file: apps/web/package.json
+      - name: Resolve affected Python packages
+        run: |
+          uv lock \
+            -P aiohttp==3.14.4 -P brotli==1.2.1 -P certifi==2026.10.18 \
+            -P filelock==4.3.0 -P msgpack==1.2.3 -P opentelemetry-api==1.45.2 \
+            -P pillow==13.0.0 -P pyasn1==0.6.5 -P pydantic-ai-slim==2.53.0 \
+            -P pypdf==6.21.4 -P setuptools==84.1.0 -P virtualenv==21.14.10
+          uv lock --check
+      - name: Resolve affected browser packages
+        if: always()
+        working-directory: apps/web
+        run: |
+          pnpm update --lockfile-only --no-frozen-lockfile --ignore-scripts --depth 10 next sharp source-map-js vite
+          pnpm audit --json | node -e 'let a=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(a.metadata, Object.keys(a.vulnerabilities || {})); for (let x of Object.values(a.advisories || {})) console.log(x.module_name, x.severity, x.patched_versions)'
+      - name: Review changes to public dependency files
+        if: always()
+        run: |
+          sha256sum uv.lock apps/web/package.json apps/web/pnpm-lock.yaml
+          echo "BEGIN LOCK CHANGES"
+          git -c color.ui=false diff --no-ext-diff --unified=0 -- uv.lock apps/web/package.json apps/web/pnpm-lock.yaml
+          echo "END LOCK CHANGES"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: candidate-lockfiles
+          retention-days: 1
+          path: |
+            uv.lock
+            apps/web/package.json
+            apps/web/pnpm-lock.yaml
+
   lint:
     name: Lint and type-check
     runs-on: ubuntu-24.04
