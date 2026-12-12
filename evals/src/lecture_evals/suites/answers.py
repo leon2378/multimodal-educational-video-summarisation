@@ -17,7 +17,6 @@ behind.
 
 import contextlib
 import html
-import math
 import statistics
 import time
 import uuid
@@ -36,8 +35,10 @@ from lecture_core.qa import Outline
 from lecture_core.timeline import SlideReading
 from lecture_evals.client import ask, delete_thread, find_lecture, get
 from lecture_evals.golden import GoldenQuestion, GoldenSet
+from lecture_evals.performance import percentiles
 from lecture_evals.runs import SuiteResult, file_sha256
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
+from lecture_llm.pricing import text_cost_usd
 from lecture_llm.qa import render_outline
 
 DEFAULT_DATASET = Path("evals/datasets/golden-qa/mit-6.0001-lecture-10.json")
@@ -74,6 +75,9 @@ class AnswerCheck(BaseModel):
     first_token_ms: int | None
     total_ms: int | None
     tokens: int | None
+    client_first_text_ms: float | None = None
+    client_total_ms: float | None = None
+    estimated_cost_usd: float | None = None
 
 
 class AnswersReport(BaseModel):
@@ -178,7 +182,8 @@ def evaluate(
     results = []
     answer_model = None
     for question in golden.questions:
-        events = ask(client, lecture_id, question.question)
+        response = ask(client, lecture_id, question.question)
+        events = response.events
         last = events[-1]
         answer = last.get("answer") or {}
         answer_model = answer.get("model") or answer_model
@@ -207,6 +212,15 @@ def evaluate(
                 judgement=judgement,
                 first_token_ms=answer.get("first_token_ms"),
                 total_ms=answer.get("total_ms"),
+                client_first_text_ms=response.first_text_ms,
+                client_total_ms=response.elapsed_ms,
+                estimated_cost_usd=text_cost_usd(
+                    answer.get("model") or "",
+                    usage.get("input_tokens", 0),
+                    usage.get("output_tokens", 0),
+                )
+                if usage
+                else None,
                 tokens=usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
                 if usage
                 else None,
@@ -266,20 +280,22 @@ def metrics(report: AnswersReport) -> dict[str, float]:
         else 0.0,
         "errors": float(sum(r.error is not None for r in results)),
     }
-    if first_tokens:
-        values["first_token_p50_ms"] = _percentile(first_tokens, 50)
-        values["first_token_p95_ms"] = _percentile(first_tokens, 95)
-    if totals:
-        values["total_p50_ms"] = _percentile(totals, 50)
+    timings: dict[str, Sequence[float]] = {
+        "first_token": first_tokens,
+        "total": totals,
+        "client_first_text": [
+            r.client_first_text_ms for r in results if r.client_first_text_ms is not None
+        ],
+        "client_total": [r.client_total_ms for r in results if r.client_total_ms is not None],
+    }
+    for name, samples in timings.items():
+        values.update({f"{name}_{key}": value for key, value in percentiles(samples).items()})
+    costs = [r.estimated_cost_usd for r in results if r.estimated_cost_usd is not None]
+    if costs:
+        values["estimated_usd_per_answer"] = statistics.fmean(costs)
     if tokens:
         values["tokens_per_answer"] = statistics.fmean(tokens)
     return values
-
-
-def _percentile(values: Sequence[int], percent: float) -> float:
-    """Nearest-rank percentile: the smallest value at least `percent` of values are below or at."""
-    ordered = sorted(values)
-    return float(ordered[max(math.ceil(percent / 100 * len(ordered)) - 1, 0)])
 
 
 def run(
@@ -340,6 +356,8 @@ def _label(r: AnswerCheck) -> str:
 
 
 def _show(name: str, value: float) -> str:
+    if name == "estimated_usd_per_answer":
+        return f"${value:.6f}"
     if name.endswith("_ms"):
         return f"{value / 1000:.1f} s"
     if name in {"errors", "tokens_per_answer"}:

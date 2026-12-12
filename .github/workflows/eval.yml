@@ -156,6 +156,9 @@ jobs:
       - name: Process Lecture 10 and run the gate
         run: uv run lecture-eval --prepare --gate --modes dense,bm25,hybrid --pause 2 | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Compare first and repeated searches with four clients
+        run: uv run python -m lecture_evals.performance --clients 4 --rounds 2 | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the stage cache
         if: always()
         continue-on-error: true

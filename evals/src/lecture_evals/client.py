@@ -1,7 +1,9 @@
 """The eval suites call the running API like any client, so what they score is what users get."""
 
 import json
+import time
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -26,17 +28,31 @@ def find_lecture(client: httpx.Client, lecture: GoldenLecture) -> uuid.UUID:
     return uuid.UUID(max(matches, key=lambda found: found["updated_at"])["id"])
 
 
-def ask(client: httpx.Client, lecture_id: uuid.UUID, question: str) -> list[dict[str, Any]]:
-    """Ask in a new thread and collect the answer's server-sent events."""
-    events = []
+@dataclass(frozen=True)
+class TimedAnswer:
+    events: list[dict[str, Any]]
+    first_text_ms: float | None
+    elapsed_ms: float
+
+
+def ask(client: httpx.Client, lecture_id: uuid.UUID, question: str) -> TimedAnswer:
+    """Time the entire HTTP request, including the initial database work and stream."""
+    events: list[dict[str, Any]] = []
+    first = None
+    started = time.perf_counter()
     with client.stream(
         "POST", f"/v1/lectures/{lecture_id}/ask", json={"question": question}
     ) as response:
         response.raise_for_status()
         for line in response.iter_lines():
             if line.startswith("data: "):
-                events.append(json.loads(line.removeprefix("data: ")))
-    return events
+                event = json.loads(line.removeprefix("data: "))
+                if first is None and event["type"] == "delta" and event["text"].strip():
+                    first = (time.perf_counter() - started) * 1000
+                events.append(event)
+    if not events or events[-1]["type"] not in {"done", "error"}:
+        raise RuntimeError("Answer stream ended before a terminal event")
+    return TimedAnswer(events, first, (time.perf_counter() - started) * 1000)
 
 
 def delete_thread(client: httpx.Client, thread_id: str) -> None:
