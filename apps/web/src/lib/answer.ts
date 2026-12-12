@@ -131,13 +131,17 @@ export function resolveCitation(
   scope: Scope,
 ): { lectureId: string | null; valid: boolean | null; title: string | null } {
   const checked = citations?.find((c) => c.label === cite.label);
-  const containing = sources?.find(
+  const matches = sources?.filter(
     (s) =>
       (cite.lecture === null || s.lecture_label === cite.lecture) &&
       s.start_s - 1 <= cite.seconds &&
       cite.seconds <= s.end_s + 1,
   );
-  const lectureId = checked?.lecture_id ?? containing?.lecture_id ?? (scope.kind === "lecture" ? scope.id : null);
+  // Match the API while streaming. A bare time shared by two lectures has no reliable target.
+  const first = matches?.[0];
+  const containing = matches?.some((s) => s.lecture_id !== first?.lecture_id) ? undefined : first;
+  const inferred = containing?.lecture_id ?? (scope.kind === "lecture" ? scope.id : null);
+  const lectureId = checked?.lecture_id !== undefined ? checked.lecture_id : inferred;
   const valid = checked ? checked.valid : sources ? containing !== undefined : null;
   const title = sources?.find((s) => s.lecture_id === lectureId)?.lecture_title ?? null;
   return { lectureId, valid, title };

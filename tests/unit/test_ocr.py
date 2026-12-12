@@ -161,6 +161,9 @@ def _deck_with_images(tmp_path: Path) -> tuple[stages.Context, StageResult[Slide
 
 def test_routed_reading_sends_only_the_routed_slides_to_the_llm(tmp_path: Path) -> None:
     ctx, deck = _deck_with_images(tmp_path)
+    # Only slide 1 needs the vision model. The other two must not be fetched again after OCR.
+    for slide_id in (0, 2):
+        (tmp_path / deck.output.slides[slide_id].image_key).unlink()
     texts = StageResult(
         key="ocr",
         output=DeckOcr(model="test", slides=[text_slide(0), text_slide(1, ink=0.2), text_slide(2)]),

@@ -6,7 +6,6 @@ metrics against evals/thresholds.json, which is the CI eval gate's contract.
 """
 
 import asyncio
-import hashlib
 import json
 import subprocess
 import uuid
@@ -15,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from lecture_core.artifacts import file_sha256 as file_sha256
 from lecture_core.db import create_engine, create_sessionmaker
 from lecture_core.models import EvalRun
 from lecture_core.settings import Settings
@@ -33,10 +33,6 @@ class SuiteResult(BaseModel):
 class Bound(BaseModel):
     min: float | None = None
     max: float | None = None
-
-
-def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def load_thresholds(path: Path) -> dict[str, dict[str, Bound]]:

@@ -14,6 +14,7 @@ from typing import Literal
 from PIL import Image
 from pydantic import BaseModel, JsonValue
 
+from lecture_core.artifacts import file_sha256 as file_sha256
 from lecture_core.notes import StudyNotes
 from lecture_core.timeline import SlideDeck, SlideImage, SlideReading, Timeline, Transcript
 from lecture_llm.agents import ChapterNotes, LectureLLM, Overview, Usage
@@ -77,14 +78,6 @@ class NotesResult(BaseModel):
     notes: StudyNotes
     # Items the model cited to segments that don't exist.
     dropped: list[str]
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def probe(ctx: Context, video: Path, video_sha256: str) -> StageResult[media.MediaInfo]:
@@ -179,8 +172,12 @@ def read_slides(
     }
 
     def with_vlm(slide_ids: set[int]) -> tuple[dict[int, SlideReading], Usage]:
-        images = [(s.id, _require(ctx.store, s.image_key)) for s in deck.output.slides]
-        readings, usage = llm.read_slides([image for image in images if image[0] in slide_ids])
+        images = [
+            (s.id, _require(ctx.store, s.image_key))
+            for s in deck.output.slides
+            if s.id in slide_ids
+        ]
+        readings, usage = llm.read_slides(images)
         record_usage(usage, llm.model_name, "read_slides")
         return {reading.slide_id: reading for reading in readings}, usage
 

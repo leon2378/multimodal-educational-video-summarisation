@@ -6,21 +6,19 @@ from typing import Any
 
 import httpx
 
+from lecture_core.client import iter_lectures, json_body
 from lecture_evals.golden import GoldenLecture
 
 
 def get(client: httpx.Client, path: str, params: dict[str, Any] | None = None) -> Any:
-    response = client.get(path, params=params)
-    response.raise_for_status()
-    return response.json()
+    return json_body(client.get(path, params=params))
 
 
 def find_lecture(client: httpx.Client, lecture: GoldenLecture) -> uuid.UUID:
     """The most recently processed lecture made from the dataset's video, found by its hash."""
-    lectures: list[dict[str, Any]] = get(client, "/v1/lectures")
     matches = [
         found
-        for found in lectures
+        for found in iter_lectures(client)
         if found["content_hash"] == lecture.video_sha256 and found["status"] == "ready"
     ]
     if not matches:

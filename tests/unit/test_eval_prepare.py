@@ -65,7 +65,9 @@ def _api(
         path = request.url.path
         calls.append(f"{request.method} {path}")
         if path == "/v1/lectures" and request.method == "GET":
-            return httpx.Response(200, json=lectures)
+            offset = int(request.url.params.get("offset", "0"))
+            limit = int(request.url.params.get("limit", "50"))
+            return httpx.Response(200, json=lectures[offset : offset + limit])
         if path == "/v1/lectures":
             upload = {
                 "url": "http://storage/lectures/v.mp4",
@@ -73,6 +75,7 @@ def _api(
             }
             return httpx.Response(201, json={"lecture": {"id": str(LECTURE_ID)}, "upload": upload})
         if path == "/lectures/v.mp4":
+            assert request.headers["Content-Length"] == str(len(VIDEO))
             assert request.content == VIDEO
             return httpx.Response(200)
         if path == f"/v1/lectures/{LECTURE_ID}":
@@ -112,6 +115,19 @@ def test_a_processed_lecture_is_used_as_it_is(tmp_path: Path) -> None:
 
     assert prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0) == LECTURE_ID
     assert calls == ["GET /v1/lectures"]
+
+
+def test_prepare_reuses_a_processed_lecture_on_a_later_page(tmp_path: Path) -> None:
+    ready = {
+        "id": str(LECTURE_ID),
+        "content_hash": LECTURE.video_sha256,
+        "status": "ready",
+        "updated_at": "2026-09-30T00:00:00Z",
+    }
+    newer = [{"id": str(i), "content_hash": None} for i in range(100)]
+    client, calls = _api([], lectures=[*newer, ready])
+    assert prepare.process(client, LECTURE, tmp_path / "v.mp4") == LECTURE_ID
+    assert calls == ["GET /v1/lectures", "GET /v1/lectures"]
 
 
 def test_failed_processing_says_why(tmp_path: Path) -> None:

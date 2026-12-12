@@ -21,7 +21,7 @@ infra/terraform/cloud.tfvars
 *.tfstate.*
 *.tfplan
 
-# Lecture media never goes in git. Datasets are tracked with DVC from Phase 4.
+# Keep local lecture media and generated outputs out of git.
 data/
 *.mp4
 *.mkv

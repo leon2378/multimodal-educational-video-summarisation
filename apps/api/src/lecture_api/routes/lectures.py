@@ -164,13 +164,17 @@ async def create_lecture_from_url(
 
 @router.get("")
 async def list_lectures(
-    session: SessionDep, viewer: ViewerDep, limit: Annotated[int, Query(ge=1, le=100)] = 50
+    session: SessionDep,
+    viewer: ViewerDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[LectureOut]:
     """The lectures the caller may read: the public ones, and their own."""
     result = await session.scalars(
         select(Lecture)
         .where(readable(Lecture, viewer))
-        .order_by(Lecture.created_at.desc())
+        .order_by(Lecture.created_at.desc(), Lecture.id.desc())
+        .offset(offset)
         .limit(limit)
     )
     return [LectureOut.model_validate(lecture) for lecture in result]

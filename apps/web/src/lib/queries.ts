@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { API_URL, ApiError, type ProgressEvent, api, unwrap } from "./api";
+import { API_URL, ApiError, type Lecture, type ProgressEvent, api, unwrap } from "./api";
 import type { Scope } from "./scope";
 import { streamEvents } from "./stream";
 
@@ -21,10 +21,24 @@ const PRESIGNED = 30 * 60 * 1000;
 /** Results change only when a lecture is processed again, which invalidates its queries. */
 const RESULTS = 10 * 60 * 1000;
 
+/** Filtering, counts and the command palette need every visible lecture. */
+export async function listLectures(signal?: AbortSignal): Promise<Lecture[]> {
+  const limit = 100;
+  const lectures = new Map<string, Lecture>();
+  for (let offset = 0; ; offset += limit) {
+    const page = unwrap(await api.GET("/v1/lectures", { params: { query: { limit, offset } }, signal }));
+    const before = lectures.size;
+    for (const lecture of page) lectures.set(lecture.id, lecture);
+    if (page.length < limit) return [...lectures.values()];
+    // Older servers ignore offset. Avoid requesting the first page indefinitely.
+    if (lectures.size === before) throw new Error("The API returned the same lecture page twice.");
+  }
+}
+
 export function useLectures() {
   return useQuery({
     queryKey: ["lectures"],
-    queryFn: async () => unwrap(await api.GET("/v1/lectures")),
+    queryFn: ({ signal }) => listLectures(signal),
     // Poll only while something is processing, so the library shows it finish.
     refetchInterval: (query) =>
       query.state.data?.some((lecture) => lecture.status === "processing") ? 5000 : false,

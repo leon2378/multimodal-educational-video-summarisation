@@ -60,9 +60,14 @@ media in S3 or R2 behind a CDN; and a deploy on each tag. Since then:
 - **Secrets in Secret Manager**: one secret with the storage settings, written by Terraform,
   and one with the app's own (Gemini, Clerk, Modal), stored from `infra/cloud.env`. The VM's
   startup script writes them into the stack's `.env`; nothing secret is in the VM's metadata.
-- **The demo lectures come from the stage cache**: `lecture-demo export` writes the local
-  stack's public, processed lectures (their videos and a manifest) and the stage cache, which
-  are copied to the bucket once. On a VM's first boot, `lecture-demo load` makes the lectures
+- **Demo exports** start from ready public videos. The exporter checks each stored stage key
+  against its inputs, version, parameters and model. All inputs must trace to the same public
+  video. Only the audio and slide images named by those entries accompany them. Identical
+  videos share cached results, even when one copy is private.
+- **Seeding** uses a fresh export directory on every run, uploads the manifest last and leaves
+  unrelated objects in the bucket. Review old exports separately. See the
+  [preview instructions](../reference.md#check-an-export-before-uploading).
+- **On a VM's first boot**, `lecture-demo load` makes the lectures
   through the API, the bucket copying each video into place, and processes them; every stage
   comes from the cache, as in the eval gate: no GPU time and no Gemini calls. The API runs with
   sign-in off for this step, so the lectures are public (ADR 0009), then restarts with it on.

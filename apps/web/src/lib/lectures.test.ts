@@ -7,6 +7,34 @@ import { courseKey, lectureKey } from "./queries";
 const lecture = (id: string, course_id: string | null = null) => ({ id, course_id, title: id }) as Lecture;
 const course = (id: string, lecture_count: number) => ({ id, lecture_count }) as Course;
 
+describe("listLectures", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("includes older lectures in the library without duplicating rows that move between pages", async () => {
+    const first = Array.from({ length: 100 }, (_, i) => lecture(String(i)));
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json([lecture("99"), lecture("100")]));
+    vi.stubGlobal("fetch", fetch);
+    vi.resetModules();
+    const { listLectures } = await import("./queries");
+
+    expect(await listLectures()).toEqual([...first, lecture("100")]);
+    expect(fetch.mock.calls.map(([request]) => new URL(request.url).searchParams.get("offset"))).toEqual(["0", "100"]);
+  });
+
+  it("stops if a server ignores the offset", async () => {
+    const first = Array.from({ length: 100 }, (_, i) => lecture(String(i)));
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json(first)));
+    vi.stubGlobal("fetch", fetch);
+    vi.resetModules();
+    const { listLectures } = await import("./queries");
+
+    await expect(listLectures()).rejects.toThrow("same lecture page");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("deleteLecture", () => {
   afterEach(() => vi.unstubAllGlobals());
 

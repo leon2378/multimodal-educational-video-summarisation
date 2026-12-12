@@ -501,7 +501,7 @@ function AnswerText({
                 "mx-0.5 font-mono text-[0.8em]",
                 valid === false ? "text-destructive line-through" : "text-muted-foreground",
               )}
-              title={valid === false ? "This time isn't in the passages the answer was given" : undefined}
+                title={valid === false ? "This citation doesn't identify a time in a single lecture" : undefined}
             >
               {inline.label.replace(/^\[|\]$/g, "")}
             </span>

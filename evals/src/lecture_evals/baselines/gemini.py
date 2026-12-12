@@ -31,6 +31,7 @@ from google.genai import errors, types
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lecture_core.artifacts import file_sha256
 from lecture_core.notes import (
     Chapter,
     Concept,
@@ -163,7 +164,7 @@ class Generation:
 def run_baseline(client: genai.Client, options: Options) -> tuple[Path, BaselineResult]:
     started_at = datetime.now(UTC)
     prompt = options.prompt.read_text(encoding="utf-8")
-    video_sha256 = _sha256(options.video)
+    video_sha256 = file_sha256(options.video)
     duration_s = _probe_duration(options.video)
 
     upload_started = time.monotonic()
@@ -421,14 +422,6 @@ def _usage(meta: types.GenerateContentResponseUsageMetadata | None) -> TokenUsag
         output=meta.candidates_token_count or 0,
         thinking=meta.thoughts_token_count or 0,
     )
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _probe_duration(video: Path) -> float | None:

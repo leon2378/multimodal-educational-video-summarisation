@@ -112,20 +112,21 @@ def find_citations(
                 at_s = parse_timestamp(time)
             except ValueError:
                 continue
-            passage = next(
-                (
-                    p
-                    for p in passages
-                    if (lecture is None or p.label == lecture)
-                    and p.start_s - _TOLERANCE_S <= at_s <= p.end_s + _TOLERANCE_S
-                ),
-                None,
-            )
+            matches = [
+                p
+                for p in passages
+                if (lecture is None or p.label == lecture)
+                and p.start_s - _TOLERANCE_S <= at_s <= p.end_s + _TOLERANCE_S
+            ]
+            # A bare time can fall in two lectures. Retrieval order can't decide which one
+            # the answer meant. Overlapping segments of one lecture still point to one video.
+            passage = matches[0] if len({p.lecture_id for p in matches}) == 1 else None
             lecture_id: uuid.UUID | None = None
             if passage is not None:
                 lecture_id = passage.lecture_id
             elif (
-                lecture is None
+                not matches
+                and lecture is None
                 and outline is not None
                 and any(abs(c.start_s - at_s) <= _TOLERANCE_S for c in outline.chapters)
             ):
