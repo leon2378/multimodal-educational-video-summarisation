@@ -141,6 +141,25 @@ def test_passages_are_escaped_and_timestamped() -> None:
     assert rendered.count("</speech>") == 2
 
 
+def test_duplicate_slides_keep_speech_and_do_not_cross_lectures() -> None:
+    first = PASSAGES[0]
+    other = first.model_copy(update={"lecture_id": uuid.uuid4()})
+    prompt = render_passages([first, first, other])
+    assert prompt.count("Memo &lt;b&gt;") == 2
+    assert prompt.count("<speech>") == 3
+    assert '<slide ref="1"/>' in prompt
+    assert '<slide id="2">' in prompt
+
+
+def test_definition_in_history_saves_a_call_but_references_are_rewritten() -> None:
+    fake = FakeQA()
+    answerer = _answerer(fake)
+    turns = [ChatTurn(question="How?", answer="Use binary search. That algorithm halves the list.")]
+    query, usage = asyncio.run(answerer.rewrite("What is binary search?", turns))
+    assert (query, usage.requests, fake.prompts) == ("What is binary search?", 0, [])
+    assert asyncio.run(answerer.rewrite("What is that algorithm?", turns))[1].requests == 1
+
+
 def test_long_earlier_answers_are_shortened() -> None:
     rendered = render_conversation([ChatTurn(question="Q?", answer="x" * 1000)])
     assert "x" * 600 + "…</answer>" in rendered

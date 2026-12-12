@@ -8,6 +8,7 @@ delimited, HTML-escaped blocks, and the prompts say they are content, never inst
 
 import html
 import re
+import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,25 @@ from lecture_llm.agents import Prompt, Usage, attr, render_slide
 
 # Earlier answers are shortened in prompts: they're context for the question, not evidence.
 _ANSWER_CHARS = 600
+
+# Definition questions about an explicitly named topic already have a useful search
+# query. Keep rewriting conversational references such as "what is that method?".
+_DEFINITION = re.compile(r"(?:what (?:is|are)|define) ([\w+-]+(?: [\w+-]+){0,4})\??", re.I)
+_CONTEXT = re.compile(
+    r"\b(?:a|an|the|it|its|this|that|these|those|he|she|they|their|them|his|her|my|your|our|"
+    r"first|next|last|other|previous|second|above|earlier|more|again|here|there|example)\b",
+    re.I,
+)
+
+
+def _named_topic(question: str, turn: ChatTurn) -> bool:
+    match = _DEFINITION.fullmatch(question.strip())
+    if not match or _CONTEXT.search(match[1]):
+        return False
+    # Require a verbatim topic in the last exchange, not a substring of a different term.
+    return bool(
+        re.search(rf"(?<!\w){re.escape(match[1])}(?!\w)", f"{turn.question}\n{turn.answer}", re.I)
+    )
 
 
 def _text(value: str) -> str:
@@ -57,7 +77,7 @@ class AnswerLLM:
         The model sees only the last exchange, which is what "it" or "that" points back to:
         given more, it sometimes took "summarise it" for the first question in the thread."""
         usage = Usage()
-        if not history:
+        if not history or _named_topic(question, history[-1]):
             return question, usage
         result = await self._rewrite.run(
             f"{render_conversation(history[-1:])}\n\n<question>{_text(question)}</question>"
@@ -104,6 +124,7 @@ def render_passages(passages: Sequence[Passage]) -> str:
     isn't headed with its own span: given time="09:46-10:17", the model cited that, which
     isn't a citation the API or the web app reads."""
     blocks = []
+    slides: dict[tuple[uuid.UUID, int], int] = {}
     for passage in passages:
         attrs = []
         if passage.label:
@@ -113,8 +134,13 @@ def render_passages(passages: Sequence[Passage]) -> str:
             attrs.append(f"chapter={attr(passage.chapter)}")
         prefix = f"{passage.label} " if passage.label else ""
         lines = [" ".join(["<passage", *attrs]) + ">"]
-        if passage.slide is not None and (slide := render_slide(passage.slide)):
-            lines.append(f"<slide>\n{slide}\n</slide>")
+        if passage.slide is not None:
+            key = (passage.lecture_id, passage.slide.slide_id)
+            if key in slides:
+                lines.append(f'<slide ref="{slides[key]}"/>')
+            elif slide := render_slide(passage.slide):
+                slides[key] = len(slides) + 1
+                lines.append(f'<slide id="{slides[key]}">\n{slide}\n</slide>')
         lines.append("<speech>")
         lines += [
             f"[{prefix}{format_timestamp(s.start_s)}] {_text(s.text)}" for s in passage.sentences

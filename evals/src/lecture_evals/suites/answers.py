@@ -38,7 +38,6 @@ from lecture_evals.golden import GoldenQuestion, GoldenSet
 from lecture_evals.performance import percentiles
 from lecture_evals.runs import SuiteResult, file_sha256
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
-from lecture_llm.pricing import text_cost_usd
 from lecture_llm.qa import render_outline
 
 DEFAULT_DATASET = Path("evals/datasets/golden-qa/mit-6.0001-lecture-10.json")
@@ -214,13 +213,7 @@ def evaluate(
                 total_ms=answer.get("total_ms"),
                 client_first_text_ms=response.first_text_ms,
                 client_total_ms=response.elapsed_ms,
-                estimated_cost_usd=text_cost_usd(
-                    answer.get("model") or "",
-                    usage.get("input_tokens", 0),
-                    usage.get("output_tokens", 0),
-                )
-                if usage
-                else None,
+                estimated_cost_usd=answer.get("cost_usd"),
                 tokens=usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
                 if usage
                 else None,

@@ -119,6 +119,26 @@ def test_a_failed_answer_is_saved_and_reported(
     assert follow_up[-1]["type"] == "done"
 
 
+def test_history_finds_recent_successes_behind_failed_requests(
+    processing_client: TestClient, processed_lecture: str, fake_qa: FakeQA
+) -> None:
+    def send(question: str, thread: str | None = None) -> str:
+        return str(ask(processing_client, processed_lecture, question, thread)[0]["thread_id"])
+
+    thread = send("oldest")
+    for text in ("recent1", "recent2", "recent3"):
+        send(text, thread)
+    fake_qa.fail = True
+    for _ in range(4):
+        send("unsuccessful", thread)
+    fake_qa.fail = False
+    send("Why?", thread)
+    prompt = fake_qa.prompts[-1]
+    assert "oldest" not in prompt
+    assert "unsuccessful" not in prompt
+    assert prompt.index("recent1") < prompt.index("recent2") < prompt.index("recent3")
+
+
 def test_asking_needs_a_processed_lecture_and_its_own_thread(
     processing_client: TestClient, processed_lecture: str, synthetic_video: Path
 ) -> None:
