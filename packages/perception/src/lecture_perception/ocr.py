@@ -162,6 +162,8 @@ class RoutingConfig:
     side_by_side: int = 3
     # Mean confidence below this, or fewer words than min_words, and OCR isn't trusted.
     min_confidence: float = 0.93
+    # A long, badly read line can disappear in a deck of otherwise confident text.
+    min_line_confidence: float = 0.80
     min_words: int = 5
 
 
@@ -182,7 +184,10 @@ def route(deck: DeckOcr, config: RoutingConfig) -> dict[int, list[str]]:
         words = sum(len(line.text.split()) for line in slide.lines)
         if words < config.min_words:
             why.append("little text")
-        elif np.mean([line.score for line in slide.lines]) < config.min_confidence:
+        elif np.mean([line.score for line in slide.lines]) < config.min_confidence or any(
+            line.score < config.min_line_confidence and len(line.text.split()) >= 3
+            for line in _above_footer(slide)
+        ):
             why.append("low confidence")
         if why:
             reasons[slide.slide_id] = why
@@ -251,6 +256,36 @@ def reading_from_ocr(ocr: SlideOcr) -> SlideReading:
         code="",
         reader="ocr",
     )
+
+
+def recover_slide(vision: SlideReading, ocr: SlideOcr, reading: SlideReading) -> SlideReading:
+    """Keep the visual interpretation, recovering a missing title and confident text lines.
+
+    Only restore clearly omitted prose. Reordering table cells, annotations or formula
+    fragments could change their meaning. Never paste a second copy of code or equations.
+    """
+    title = vision.title or reading.title
+    content = [vision.text] if vision.text else []
+    if not vision.code and not vision.latex and not _rows_side_by_side(ocr):
+        seen = set(
+            re.findall(r"\w+", f"{title} {vision.text} {vision.figure_description}".casefold())
+        )
+        body = set(reading.text.splitlines())
+        for line in sorted(_above_footer(ocr), key=lambda item: item.top):
+            if line.score < 0.97 or abs(line.angle) > 5:
+                continue
+            bullet, clean = _clean(line.text)
+            text = f"- {clean}" if bullet else clean
+            words = set(re.findall(r"\w+", clean.casefold()))
+            if (
+                text in body
+                and len(words) >= 4
+                and len(words - seen) >= 0.8 * len(words)
+                and not re.search(r"[=<>^{}\\]", text)
+            ):
+                content.append(text)
+                seen.update(words)
+    return vision.model_copy(update={"title": title, "text": "\n".join(content)})
 
 
 def _clean(text: str) -> tuple[bool, str]:

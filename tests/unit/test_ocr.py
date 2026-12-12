@@ -18,6 +18,7 @@ from lecture_perception.ocr import (
     SlideOcr,
     ink_outside_text,
     reading_from_ocr,
+    recover_slide,
     route,
     slide_area,
 )
@@ -126,6 +127,38 @@ def test_slides_with_more_than_text_go_to_the_vision_llm() -> None:
         7: ["little text"],
         8: ["columns"],
     }
+
+
+def test_a_confident_average_cannot_hide_an_unreadable_sentence() -> None:
+    deck = DeckOcr(
+        model="test",
+        slides=[slide(1, [*text_slide(1).lines, line("hard to read", 240, score=0.75)])],
+    )
+    assert route(deck, RoutingConfig()) == {1: ["low confidence"]}
+
+
+def test_recover_omitted_prose_without_duplicating_code_or_uncertain_lines() -> None:
+    ocr = slide(
+        1,
+        [
+            line("TITLE", 5, height=40),
+            line("divide the problem in half", 85),
+            line("discard every remaining duplicate", 125),
+            line("possibly a guessed word", 165, score=0.70),
+        ],
+    )
+    reading = reading_from_ocr(ocr)
+    vision = reading.model_copy(
+        update={"title": "", "text": "divide the problem in half", "reader": "vlm"}
+    )
+    fixed = recover_slide(vision, ocr, reading)
+    assert fixed.title == "TITLE"
+    assert fixed.text.splitlines() == [
+        "divide the problem in half",
+        "discard every remaining duplicate",
+    ]
+    code = vision.model_copy(update={"code": "print(1)"})
+    assert recover_slide(code, ocr, reading).text == code.text
 
 
 def test_an_ocr_reading_has_the_title_then_the_text_with_bullets() -> None:

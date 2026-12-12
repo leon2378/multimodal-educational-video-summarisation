@@ -22,7 +22,14 @@ from lecture_llm.agents import ChapterNotes, LectureLLM, Overview, Usage
 from lecture_llm.telemetry import record_usage
 from lecture_perception import media
 from lecture_perception.asr import Transcriber
-from lecture_perception.ocr import DeckOcr, RoutingConfig, SlideOCR, reading_from_ocr, route
+from lecture_perception.ocr import (
+    DeckOcr,
+    RoutingConfig,
+    SlideOCR,
+    reading_from_ocr,
+    recover_slide,
+    route,
+)
 from lecture_perception.slides import DetectorConfig, detect_slides
 from lecture_pipeline.assemble import ChapterRange, assemble, chapter_ranges
 from lecture_pipeline.cache import ArtifactStore, StageCache, StageResult, StageSpec, files_prefix
@@ -210,11 +217,9 @@ def read_slides(
         usage = Usage()
         if routed:
             from_vlm, usage = with_vlm(set(routed))
-            for slide_id, reading in from_vlm.items():
-                # Now and then the vision LLM returns a whole batch without titles; OCR has them.
-                if not reading.title and readings[slide_id].title:
-                    reading = reading.model_copy(update={"title": readings[slide_id].title})
-                readings[slide_id] = reading
+            for ocr in ocr_texts.slides:
+                if (vision := from_vlm.get(ocr.slide_id)) is not None:
+                    readings[ocr.slide_id] = recover_slide(vision, ocr, readings[ocr.slide_id])
         return SlideReadings(
             readings=[readings[s.id] for s in deck.output.slides], usage=usage, routed=routed
         )
@@ -223,7 +228,10 @@ def read_slides(
     if mode == "routed":
         params |= {**vlm_params, **asdict(routing)}
     spec = StageSpec(
-        "read_slides", "3", model=llm.model_name if mode == "routed" else None, params=params
+        "read_slides",
+        "4" if mode == "routed" else "3",
+        model=llm.model_name if mode == "routed" else None,
+        params=params,
     )
     return ctx.cache.run(spec, {"slides": deck.key, "ocr": texts.key}, SlideReadings, compute)
 
