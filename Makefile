@@ -163,4 +163,4 @@ audit: ## Check locked dependencies for known vulnerabilities
 	uv export --locked --all-packages --all-extras --no-emit-workspace --format requirements-txt --output-file $$req -q && \
 	uv run pip-audit --disable-pip --requirement $$req; status=$$?; rm -f $$req; exit $$status
 
-check: lint typecheck test ## What CI runs, minus the image build
+check: lint typecheck test ## Lint, type-check and run the Python tests

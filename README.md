@@ -4,50 +4,46 @@
 [![eval gate](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/workflows/eval.yml/badge.svg)](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/workflows/eval.yml)
 [![release](https://img.shields.io/github/v/tag/leon2378/multimodal-educational-video-summarisation?sort=semver&label=release)](https://github.com/leon2378/multimodal-educational-video-summarisation/tags)
 
-Turns lecture videos into study material: a transcript and slides in step with the video,
-chapters, study notes and a quiz, search, and a Q&A chat whose answers cite the moment in the
-lecture they come from, about one lecture or a whole course.
+Turn a lecture recording into searchable study notes, slides, a synchronised transcript and
+a quiz. Ask a question about one lecture or a whole course, then click a citation such as
+`[L2 12:34]` to play the relevant passage.
 
-![A lecture page: the video with its chapter bar and slide strip, beside the study notes](docs/screenshots/02-lecture-notes.png)
+[Quick start](#quick-start) · [Results](#results) · [Architecture](docs/architecture.md) · [API and commands](docs/reference.md) · [Design decisions](docs/adr/README.md)
+
+![Video, chapter bar and slides alongside study notes](docs/screenshots/02-lecture-notes.png)
 
 ## Quick start
 
-**Run it on your machine.** You need Docker (on Windows, inside WSL2), make, an NVIDIA GPU for
-speech recognition, and a [Gemini API key](https://aistudio.google.com/apikey):
+The full stack uses Docker Compose, Make, an NVIDIA GPU for speech recognition and reranking,
+and a [Gemini API key](https://aistudio.google.com/apikey). On Windows, enable Docker Desktop's
+WSL2 integration and clone into the Linux filesystem. To run tests without a GPU, skip to
+[development](#run-it-locally).
 
 ```bash
 git clone https://github.com/leon2378/multimodal-educational-video-summarisation.git lecture-summariser
 cd lecture-summariser
-echo 'GEMINI_API_KEY=<your key>' > .env
-make speech-model up app gpu-worker   # the speech model (1.6 GB), then the whole stack in Docker
+cp -n .env.example .env
 ```
 
-Open http://localhost:3000 and add a lecture: drop a video file, or paste a link to one, such
-as an MIT OpenCourseWare lecture on YouTube. A 50-minute lecture is ready in about two minutes;
-the first run also downloads the images and models, several GB. Locally, sign-in is off.
-
-**Put the demo online** for a session, once its [one-time setup](#deploying-the-demo) is done:
+Uncomment `GEMINI_API_KEY` in `.env` and set its value. The first run downloads the 1.6 GB
+speech model and several GB of container images and other models.
 
 ```bash
-make deploy tag=v0.6.9   # a Google Cloud VM with the whole stack, up in about 10 minutes
-make destroy             # delete it after; it costs about $0.07 an hour while it exists
+make speech-model up app gpu-worker
 ```
+
+Open [the library](http://localhost:3000) and drop in an MP4 or paste a video link.
+Local sign-in is off, so lectures are public within the local stack. Use material you can
+share with the configured model provider. Run `make down` to stop the services and keep the data.
 
 ## Features
 
-- **Any lecture in**: drop a video, which uploads straight to storage in parts and resumes if
-  interrupted, or paste a link: YouTube, Vimeo, a Zoom share and the many sites yt-dlp knows.
-- **Processed in minutes**: speech recognition, the slides found and read, then chapters, study
-  notes, formulas and a quiz, each tied to a timestamp.
-- **Study in step with the video**: the notes, a transcript that follows playback, the slides
-  with their formulas typeset, and a quiz. Every timestamp plays the video from there.
-- **Search**: dense and keyword search, fused and reranked, in a lecture, a course or the whole
-  library (Ctrl+K).
-- **Ask, with citations**: streamed answers cite `[mm:ss]`, each citation checked against what
-  was retrieved; follow-ups are understood; a whole course can be asked, citing `[L2 12:34]`.
-- **Accounts**: public demo lectures, private uploads, daily quotas and a daily LLM budget.
-- **Measured**: eval suites gate every change in CI, and Grafana shows the time and cost of
-  every answer and processing run.
+- Upload directly to storage and resume an interrupted transfer, or import a supported link with yt-dlp.
+- Follow playback in the transcript, jump between chapters and check quiz answers against the video.
+- Search speech and slide text with `Ctrl+K`. Combine keyword and embedding search with optional reranking.
+- Ask follow-up questions with streamed answers. A course timestamp that matches multiple lectures
+  needs a lecture label before it becomes a link.
+- Enable [Clerk and quotas](docs/reference.md#sign-in-and-quotas) for private uploads and public demos.
 
 ## Screenshots
 
@@ -60,46 +56,47 @@ make destroy             # delete it after; it costs about $0.07 an hour while i
 
 The lectures are MIT OpenCourseWare's 6.0001, Fall 2016 (CC BY-NC-SA 4.0).
 
+## Results
+
+The [v0.6.9 measurements](docs/results.md) use MIT 6.0001 Lecture 10, a 51-minute recording.
+They describe a single lecture. The answer judge has yet to be calibrated against human grades.
+
+| Measure | Result |
+|---|---|
+| Speech recognition | 2.8% word error rate against human captions |
+| Study notes | 9 of 10 checkable concepts cited within 10 seconds |
+| Slide text | Word F1 of 0.86 against the slide PDF |
+| Retrieval | Recall@5 of 0.97 with hybrid search and 1.00 with reranking on 33 questions |
+| Answers | Judge scores of 1.00 for correctness and faithfulness. All three unanswerable questions declined |
+| Citations | 1.00 within retrieved material and 0.97 near the reference answer |
+| LLM cost | About $0.04 to process the lecture and $0.0015 per answer at the measured prices |
+
+The [baseline comparison](docs/results.md) covers single-call Gemini, OCR routing,
+frame detection and CPU/GPU benchmarks. CI evaluates hybrid retrieval without the GPU reranker.
+
 ## How it works
 
-```mermaid
-flowchart LR
-  web["Web app<br>Next.js"] -- "upload in parts" --> s3[("Object storage")]
-  web -- "REST, server-sent events" --> api["API<br>FastAPI"]
-  api --> pg[("Postgres")]
-  api -- "start a workflow" --> tmp["Temporal"]
-  tmp --> cpu["CPU worker"]
-  tmp --> gpu["GPU worker"]
-  cpu --> gemini["Gemini"]
-  cpu --> qdrant[("Qdrant")]
-  api -- "search, ask" --> qdrant
-  api --> gemini
-  cpu --- s3
-  gpu --- s3
-```
-
-What a lecture goes through, one Temporal activity per stage:
+Temporal runs speech recognition alongside slide detection. OCR handles text-only slides.
+The vision model receives only the images selected for a second reading.
 
 ```mermaid
 flowchart TD
-  video(["Video"]) --> asr["Speech recognition<br>faster-whisper, GPU"]
+  video(["Video"]) --> asr["Speech recognition faster-whisper, GPU"]
   video --> detect["Slide detection"] --> ocr["OCR, every slide"]
   ocr -- "text only" --> readings["Slide readings"]
-  ocr -- "figures, annotations,<br>tables, code" --> vlm["Vision LLM"] --> readings
-  asr --> timeline["Timeline: speech and slides aligned"]
+  ocr -- "figures, annotations, tables, code" --> vlm["Vision LLM"] --> readings
+  asr --> timeline["Aligned speech and slides"]
   readings --> timeline
   timeline --> chapters["Chapters"] --> notes["Notes, formulas, quiz"]
   timeline --> index["Embedded and indexed for search"]
 ```
 
-- **Cached by stage**: each stage's output is stored under a key made from its inputs, version
-  and settings, so a changed prompt re-runs only the stages after it.
-- **OCR first**: the vision LLM reads only the slides OCR can't, at about half the cost of
-  reading them all, and with fewer slides left untitled.
-- **Grounded answers**: a question is searched, answered from the passages found and the
-  lecture's outline, and every `[mm:ss]` in the answer is checked against them.
+Each stage caches its output by input, model, parameters and version. Changing a notes prompt
+can reuse the transcript, slides and timeline. For Q&A, the API checks citation times against
+retrieved passages and, for one lecture, the chapter starts. This verifies where a citation
+points. The [answer evaluation](#evals) separately checks whether the evidence supports the claim.
 
-| | Built with |
+| Component | Built with |
 |---|---|
 | **Web** | Next.js 16, shadcn/ui, KaTeX |
 | **API** | FastAPI, SQLAlchemy and Alembic on Postgres, Clerk |
@@ -107,276 +104,85 @@ flowchart TD
 | **Search** | Qdrant, Text Embeddings Inference (Qwen3-Embedding-0.6B, bge-reranker-v2-m3), BM25 |
 | **Infrastructure** | Docker Compose, SeaweedFS, Terraform on Google Cloud, Modal GPUs, GitHub Actions |
 | **Quality** | eval suites with an LLM judge, OpenTelemetry, Grafana, Langfuse |
-| **ML** | RF-DETR frame detector; ONNX Runtime and TensorRT benchmarks |
+| **ML** | RF-DETR frame detector, ONNX Runtime and TensorRT benchmarks |
 
-More in [docs/architecture.md](docs/architecture.md) (each stage, and what it learned on the
-way), [docs/results.md](docs/results.md), [the decisions](docs/adr/README.md) and
-[the original plan](docs/blueprint.md).
-
-## Results
-
-On MIT 6.0001 Lecture 10 (51 minutes), the lecture with eval datasets, as the CI eval gate
-scored the latest release:
-
-| | |
-|---|---|
-| **Speech recognition** | 2.8% word error rate against the human captions, about 45 times real time on a laptop RTX 3060 |
-| **Study notes** | 9 of 10 checkable concepts cited within 10 s of where they're said (one Gemini call on the whole video: 3 of 4, at five times the cost) |
-| **Slide text** | word F1 0.86 against the slide PDF |
-| **Search** | Recall@5 0.97 with hybrid search, 1.00 with the reranker, on 33 golden questions |
-| **Answers** | correct 1.00 and faithful 1.00 by an LLM judge, citations inside what was retrieved 1.00 and near the answer 0.97; all 3 questions the lecture doesn't cover declined |
-| **Cost** | about $0.04 of LLM calls to process the lecture, and $0.0015 an answer, at Gemini's paid-tier prices |
-
-The comparisons behind each choice are in [docs/results.md](docs/results.md).
+See the [system architecture](docs/architecture.md), [project layout](docs/reference.md#project-layout)
+and [architecture decisions](docs/adr/README.md) for the service boundaries and trade-offs.
 
 ## Run it locally
 
-Develop inside WSL2, with the repo on the Linux filesystem (not under `/mnt/c/`, which is slow).
-You need Docker Desktop with WSL integration, [uv](https://docs.astral.sh/uv/), make, and Node
-24 only to work on the web app outside Docker.
+With [uv](https://docs.astral.sh/uv/) and Make, run the Python checks without a GPU,
+a Gemini key or a running Docker daemon.
 
 ```bash
-make install        # Python dependencies (uv picks Python 3.12) and git hooks
-make speech-model   # the speech model, pinned and checked
-make up             # Postgres, SeaweedFS, Temporal, Qdrant and the embedding server
-make app            # the API, the web app and the CPU worker in Docker: http://localhost:3000
-make gpu-worker     # speech recognition and the reranker, on the GPU
+uv sync --locked
+make lint typecheck test-unit
 ```
 
-- **Settings**: only `GEMINI_API_KEY` in `.env`; the defaults match the Compose stack, and
-  [.env.example](.env.example) lists the rest.
-- **Working on it**: `make api`, `make worker` and `make web` run each part on the host with
-  reloads; after changing the API, `make openapi` regenerates the web app's typed client.
-- **Useful pages**: the API's docs on http://localhost:8000/docs, the Temporal UI on :8233.
-- **Without the stack**: `make process video=... title=...` runs the pipeline on a local file and
-  writes the notes as Markdown and JSON.
+For development, `make install` also sets up Git hooks. With Docker running, `make check`
+includes integration tests against Postgres, SeaweedFS, Temporal and Qdrant. Use `make audit`
+for the dependency audit.
 
-## Deploying the demo
+| Task | Command |
+|---|---|
+| Run backing services | `make up` |
+| Start the API, web app and CPU worker | `make app` |
+| Start speech recognition and the reranker | `make gpu-worker` |
+| Run a service on the host | `make api`, `make worker` or `make web` |
+| Regenerate the typed web client | `make openapi` |
+| Process a local file in the GPU container | `make process video=data/lectures/lecture.mp4 title="Lecture"` |
 
-`make deploy tag=...` (or the deploy workflow in GitHub Actions) makes one Google Cloud VM that
-runs the whole stack behind HTTPS at `https://<its IP, with dashes>.sslip.io`, and loads the
-public lectures from the stage cache, with no transcription or LLM calls. Uploads are
-transcribed on a GPU in Modal. `make destroy` deletes the VM, and the bucket stays
-([ADR 0010](docs/adr/0010-on-demand-demo-on-google-cloud-and-modal.md)). Pushing a version tag
-builds the images, scans them for vulnerabilities and pushes them to GHCR.
+For the web app outside Docker use Node 24 and the pnpm version in
+[package.json](apps/web/package.json). From `apps/web` run `pnpm install --frozen-lockfile`,
+`pnpm run typecheck`, `pnpm test` and `pnpm build`.
 
-<details>
-<summary><b>The one-time setup</b> (Google Cloud, Modal, GitHub)</summary>
-
-<br>
-
-With the Google Cloud CLI, Terraform and a Modal account:
-
-1. `gcloud auth login` and `gcloud auth application-default login`; copy
-   `infra/terraform/cloud.tfvars.example` to `cloud.tfvars` and name your project in it. Set a
-   budget alert on its billing account.
-2. `make cloud-base`: the APIs Terraform needs, its state bucket, then the bucket, secrets,
-   network and deploy access.
-3. Modal: `uv run modal token new`, `make modal-model` once, then `make modal`; and a proxy auth
-   token for the embedding server, from Modal's dashboard.
-4. Copy `infra/cloud.env.example` to `infra/cloud.env`, fill it in (Gemini, Clerk, Modal) and run
-   `make cloud-secrets`.
-5. With the local stack running and the lectures processed, `make cloud-seed` copies the public
-   lectures and the stage cache to the bucket. If the pipeline changed since, process them again
-   first, or the VM recomputes those stages on its first boot.
-6. On GitHub, add the repository variables `CLERK_PUBLISHABLE_KEY` and, from `make cloud-base`'s
-   outputs, `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOYER`.
-   Push a tag; once its release has run, make the three `lecture-summariser-*` packages public.
-
-</details>
+[API walkthrough](docs/reference.md#api-walkthrough) · [All commands](docs/reference.md#commands) · [Grafana and Langfuse](docs/reference.md#observability) · [Settings](.env.example)
 
 ## Evals
 
-The suites score the running stack through the API, as a user would reach it, on MIT 6.0001
-Lecture 10, and `make eval` fails if a metric drops past its threshold:
+The five suites exercise the running API against the [evaluation datasets](evals/datasets)
+and [thresholds](evals/thresholds.json).
 
-| Suite | Measures | Against |
-|---|---|---|
-| `retrieval` | Recall@5, MRR@10 and nDCG@10 for each search mode | 33 golden questions with answer spans |
-| `answers` | correctness and faithfulness (an LLM judge), citations, declining what isn't covered | the same questions, plus 3 the lecture doesn't answer |
-| `asr` | word error rate, technical terms recalled, real-time factor | the human captions |
-| `notes` | concepts cited near where they're said, timestamp and chapter checks | the human captions |
-| `slides` | word precision, recall and F1 of the slide text | the lecture's slide PDF |
-
-<details>
-<summary><b>Running them</b>, and the gate in CI</summary>
-
-<br>
-
-```bash
-make eval                                 # every suite, recorded in Postgres, checked against the thresholds
-uv run lecture-eval --suites asr,notes    # some of them
-uv run lecture-eval --prepare --gate      # on a fresh stack: fetch the media, process the lecture, gate
-```
-
-Each run writes every question, answer and verdict to `data/evals/` and records an `eval_runs`
-row. In CI, `.github/workflows/eval.yml` runs the same gate on GitHub's runner, without a GPU or
-the reranker, on every push that could change a score and every Monday. The stage cache carries
-over, so a run takes about 9 minutes and $0.12 of Gemini calls; it needs a `GEMINI_API_KEY`
-secret. The captions and slide PDF aren't in git: each dataset names its files with their URL
-and SHA-256, and `--prepare` downloads them. The answer judge isn't calibrated against hand
-grades yet, so its scores are a trend.
-
-</details>
-
-## Reference
-
-<details>
-<summary><b>The API</b>: upload, process, search and ask from the shell</summary>
-
-<br>
-
-http://localhost:8000/docs lists every endpoint.
-
-```bash
-# Create a lecture: the response has a presigned URL to upload the file to, straight to storage.
-curl -s -X POST localhost:8000/v1/lectures -H 'Content-Type: application/json' \
-  -d '{"title": "Test lecture", "filename": "lecture.mp4", "content_type": "video/mp4"}'
-curl -X PUT -H 'Content-Type: video/mp4' --data-binary @lecture.mp4 "$UPLOAD_URL"
-curl -s -X POST "localhost:8000/v1/lectures/$ID/complete-upload"
-
-curl -s -X POST "localhost:8000/v1/lectures/$ID/process"   # GET .../events streams the progress
-curl -s "localhost:8000/v1/lectures/$ID/notes"             # also /transcript, /slides, /timeline, /runs
-curl -s "localhost:8000/v1/search?q=why+are+constants+ignored&lecture_id=$ID"
-curl -sN -X POST "localhost:8000/v1/lectures/$ID/ask" -H 'Content-Type: application/json' \
-  -d '{"question": "Why do we ignore constants in big O notation?"}'
-```
-
-- **Uploads in parts** resume: `POST /v1/lectures/{id}/upload-parts` with the file's size
-  returns a URL for each 16 MiB part ([ADR 0012](docs/adr/0012-resumable-uploads-in-parts.md)).
-- **From a link**: `POST /v1/lectures/from-url`. The worker downloads it in a process that can
-  only reach the public internet ([ADR 0011](docs/adr/0011-lectures-from-any-link.md)).
-  Downloading from YouTube goes against its terms, and copyright stays with the owner, which is
-  on whoever gives the link. YouTube often refuses servers; such a link fails with the reason.
-- **Search** takes `mode`: `dense`, `bm25`, `hybrid` or `rerank`.
-- **Answers** stream as server-sent events (`start`, `sources`, `delta`s, `done`). Pass
-  `thread_id` to ask a follow-up; `POST /v1/feedback` rates an answer.
-- **Courses**: `POST /v1/courses`, then set a lecture's `course_id`; search and ask then work
-  across its lectures.
-
-</details>
-
-<details>
-<summary><b>Sign-in and quotas</b></summary>
-
-<br>
-
-Sign-in is off until `AUTH_ISSUER` names a Clerk instance; then the API checks Clerk's session
-tokens against its published keys, holding no Clerk secret
-([ADR 0009](docs/adr/0009-clerk-sign-in-and-quotas.md)).
-
-| | Without an account | Signed in | Admin |
-|---|---|---|---|
-| Read and search the public lectures | yes | yes | yes |
-| Ask questions | no | 30 a day, 5 a minute | no limit |
-| Upload lectures, private to you | no | 3 a day, up to 1 GB each | no limit |
-| Make courses | no | private ones | public ones too |
-| Make a lecture public | no | no | yes |
-| Delete a lecture | no | your own | any |
-
-Everyone together stops at $2 of LLM spend a day, after which questions and processing wait for
-00:00 UTC. To turn it on, put in `.env`: `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES` (the web app's
-origin), `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` and `ADMIN_USERS` (your Clerk
-user id), then `make app`.
-
-</details>
-
-<details>
-<summary><b>Observability</b></summary>
-
-<br>
-
-```bash
-make observability                         # Grafana, Tempo, Prometheus and Loki in one container
-echo 'OTEL_ENDPOINT=http://otel-lgtm:4318' >> .env
-make app && make gpu-worker                # recreate the services with the setting
-```
-
-Grafana, on http://localhost:3001, tracks time to first token, LLM cost and processing time per
-lecture-hour, answers rated helpful, each stage's time and cache hits, and every eval run. Each
-request is one trace, from the API through the workflow's activities to each LLM call. With
-`LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, the LLM calls also go to Langfuse
-([ADR 0006](docs/adr/0006-opentelemetry-to-grafana-and-langfuse.md)).
-
-</details>
-
-<details>
-<summary><b>Commands</b></summary>
-
-<br>
-
-| Command | What it does |
+| Suite | What it checks |
 |---|---|
-| `make speech-model` | Download the speech model into `data/models/` and check it |
-| `make up` / `make down` / `make reset` | Start or stop the services (on the GPU if there is one) / also delete their data |
-| `make app` / `make gpu-worker` | Build and run the API, web app and CPU worker / speech recognition and the reranker |
-| `make api` / `make worker` / `make web` | Run the API, a CPU worker or the web app on the host, with reloads |
-| `make process video=... title=...` | Run the pipeline on a local file |
-| `make openapi` | Regenerate the web app's typed API client |
-| `make eval` / `make eval-retrieval` | Run the eval suites and check the thresholds / score search only |
-| `make observability` | Grafana with traces, metrics and logs |
-| `make detector-data` / `make detector-train` / `make bench` | Label frames and train the frame detector / benchmark the models |
-| `make modal-model` / `make modal` | The speech model into Modal / deploy to Modal's GPUs |
-| `make cloud-base` / `make cloud-secrets` / `make cloud-seed` | Set up the demo in Google Cloud |
-| `make deploy tag=...` / `make destroy` | Make the demo's VM for a release, or delete it |
-| `make migrate` / `make revision m="..."` | Apply migrations / make one after changing the models |
-| `make check` | Lint, type-check and test, as CI does (`make lint`, `fmt`, `typecheck`, `test`, `audit`) |
+| `retrieval` | Recall@5, MRR@10 and nDCG@10 against 33 questions with answer spans |
+| `answers` | Correctness, faithfulness, citations and refusals across 39 questions, including three about lecture structure and three unanswerable questions |
+| `asr` | Word error rate, technical terms and real-time factor against human captions |
+| `notes` | Concept timestamps and chapter boundaries |
+| `slides` | Word precision, recall and F1 against the slide PDF |
 
-</details>
-
-<details>
-<summary><b>Layout</b></summary>
-
-<br>
-
-```
-apps/api/            FastAPI service: routes, schemas, sign-in, quotas, the demo's export and load
-apps/web/            Next.js web app, with a typed client generated from openapi.json
-packages/core/       settings, models, migrations, storage, the timeline and notes formats
-packages/perception/ media, slide detection, OCR, speech recognition, downloads from links
-packages/llm/        Pydantic AI agents: reading slides, chapters, notes, answers
-packages/pipeline/   stages, the stage cache, a local runner, the Temporal workflow and workers
-packages/rag/        chunks, embeddings, the Qdrant index, hybrid search
-evals/               eval suites, datasets, thresholds, the Gemini baseline
-ml/                  the frame detector and the speed benchmarks
-prompts/             versioned prompts
-infra/               Compose files, Dockerfiles, Grafana, Caddy, Modal and Terraform
-tests/               unit tests, and integration tests on real services in containers
-docs/                architecture, results, blueprint, ADRs and screenshots
+```bash
+uv run lecture-eval --prepare --gate     # fetch missing media, process and score
+make eval                                # score an already prepared stack
+uv run lecture-eval --suites asr,notes    # run selected suites
 ```
 
-Integration tests start real Postgres, SeaweedFS, Temporal and Qdrant with testcontainers and
-drive the whole flow through the API. CI also lints, type-checks, builds the web app and the
-images, and audits the dependencies.
+The [evaluation workflow](.github/workflows/eval.yml) runs on relevant changes and on Mondays.
+It uses `GEMINI_API_KEY` and can incur API charges. A cached run has taken about nine minutes
+and $0.12 in Gemini calls. Reports go to `data/evals/` and run summaries to Postgres.
 
-</details>
+## Deploying the demo
 
-## Design decisions
+Complete the [one-time cloud setup](docs/reference.md#cloud-setup) first. A version tag builds
+and scans the images for GHCR. The demo runs on one Google Cloud VM with GPU work on Modal.
 
-| Decision | Why |
-|---|---|
-| Slides go to the vision LLM by a rule, not the trained frame detector | The detector routes worse than the rule (F1 0.79 against 0.85) |
-| The reranker and the embedding model run on the GPU | On a laptop CPU the reranker took 77 s a query ([ADR 0008](docs/adr/0008-where-the-models-run.md)) |
-| The player streams the uploaded MP4, not HLS | Range requests are enough for the lectures so far |
-| The search index stores lecture ids, not course ids | A lecture moves between courses without re-indexing |
-| Every eval suite runs in CI, on every push that could change a score | The stage cache makes the full suite cheap |
-| No permanent demo: a VM made for a session | A session costs cents ([ADR 0010](docs/adr/0010-on-demand-demo-on-google-cloud-and-modal.md)) |
-| Asking on the demo needs an account | Every LLM call belongs to a user with a quota ([ADR 0009](docs/adr/0009-clerk-sign-in-and-quotas.md)) |
-| Eval runs in Postgres and Grafana, no MLflow | A handful of training runs don't need a registry |
+```bash
+make cloud-seed          # upload ready public lectures and their verified cache entries
+make deploy tag=v0.6.9   # example release
+make destroy             # remove the VM and uploaded originals after the session
+```
 
-All the decisions, with their context, are in [docs/adr](docs/adr/README.md).
+The storage bucket persists. Seeding uses a fresh snapshot and keeps unrelated objects
+in place. [Preview the export](docs/reference.md#check-an-export-before-uploading) before
+seeding a shared environment. The [deployment decision](docs/adr/0010-on-demand-demo-on-google-cloud-and-modal.md)
+covers costs and the startup sequence.
 
 ## Status
 
-All six phases of [the plan](docs/blueprint.md) are built, and the demo has been deployed and
-tested in the cloud. Not built yet:
-
-- HLS streaming, for other formats and adaptive bitrate
-- An endpoint to re-run one stage (processing again re-runs only what changed already)
-- Turning answers rated unhelpful into eval cases
-- The frame detector in the pipeline, until it routes as well as the rule
-- An ADR for running at scale: managed services, and GPU workers scaled on the queue
-- A demo export that leaves out private lectures' cached results
+The six phases in the [original plan](docs/blueprint.md) are implemented. Remaining work includes
+adaptive streaming, rerunning one stage on demand, turning feedback into evaluation cases and
+documenting how to scale the workers. The trained frame detector remains experimental while the
+routing rule performs better. See [known limitations](docs/architecture.md#known-limitations).
 
 ## Data and licensing
 

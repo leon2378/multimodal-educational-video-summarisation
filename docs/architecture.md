@@ -116,7 +116,9 @@ straight from storage through presigned URLs, cached for half an hour so images 
 every refetch. Colours are CSS variables in `globals.css`, one set per theme; a script in
 `<head>` sets the theme before the first paint.
 
-- **Library** (`/`): upload in parts straight to storage (`lib/upload.ts`): four parts at a
+- **Library** (`/`) and the command palette share a list of visible lectures. The browser
+  fetches pages of 100, ordered by creation time and ID, and deduplicates lectures by ID.
+  Uploads go straight to storage (`lib/upload.ts`) in parts, four at a
   time, each tried again after a pause, and fresh URLs from `upload-parts` for any that expired
   or that joining finds missing; progress counts the parts storage has and those on their way.
   Then it starts processing and opens the lecture. An upload that stops is continued from the
@@ -262,9 +264,8 @@ lectures.
   third. It shows each sentence as `[L3 12:34]` and cites the same way
   (`prompts/qa/course-answer.v1.md`). The check maps the label back to the lecture's passages,
   and each source carries its lecture's label and title, so the web app can open the right
-  lecture at the cited moment (`/lectures/{id}?t=seconds`). Labels first followed the order the
-  passages came up in, so an answer's L2 could sit beside the course page's "Lecture 2", a
-  different lecture.
+  lecture at the cited moment (`/lectures/{id}?t=seconds`). When a label is missing, the
+  streaming UI and API accept the time only if all matching passages identify one lecture.
 
 On a course holding Lecture 10 and a short Lecture 1 exercise, "why was nothing shown on the
 console in the print exercise?" was answered from the exercise with a valid citation that opens
@@ -606,9 +607,10 @@ choices are [ADR 0010](adr/0010-on-demand-demo-on-google-cloud-and-modal.md).
   presigned URLs go straight to the bucket, which allows any origin to use them. The bucket
   clears uploads in parts left unfinished for 7 days, whose parts would otherwise be billed
   unseen.
-- **The demo lectures**: `lecture-demo export` (on a dev machine, against the local stack)
-  writes the public, processed lectures and their course to `demo/` (videos and a manifest) and
-  the stage cache to `artifacts/`, as laid out in the bucket. On the VM's first boot, with
+- **The demo lectures** come from a [fresh export](reference.md#check-an-export-before-uploading).
+  The exporter writes ready public lectures and their public courses to `demo/`, then selects
+  cache entries whose inputs trace to one of those videos. It copies only referenced audio and
+  slide files alongside their JSON in `artifacts/`. On the VM's first boot, with
   sign-in off, `lecture-demo load` makes each course and lecture through the API, has the
   bucket copy the video to where the API expects the upload, confirms it and processes it:
   every stage is a cache hit, so the four lectures take about 20 seconds. Then the API
@@ -676,10 +678,9 @@ choices are [ADR 0010](adr/0010-on-demand-demo-on-google-cloud-and-modal.md).
 
 ## Next
 
-The blueprint's features not built yet: HLS streaming, an endpoint to re-run one stage,
-answers rated unhelpful turned into eval cases, an ADR for running at scale, and a demo export
-that leaves out private lectures' cached results. The frame detector joins the pipeline once it
-routes slides as well as the rule.
+Remaining work includes HLS streaming, an endpoint to re-run one stage, turning answers rated
+unhelpful into eval cases and an ADR for running at scale. The frame detector joins the
+pipeline once it routes slides as well as the rule.
 
 The detector finds slides (AP 1.00) and people (0.99) on the held-out lectures, and a slide
 playing a video, which the brightness test misses; but trained on ten lectures it still routes

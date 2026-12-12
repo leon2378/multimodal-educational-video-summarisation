@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-09-27
-- Code: `packages/pipeline/src/lecture_pipeline/cache.py`
+- Code: `packages/core/src/lecture_core/artifacts.py` and `packages/pipeline/src/lecture_pipeline/cache.py`
 
 ## Context
 
@@ -25,10 +25,10 @@ key = sha256(canonical_json({stage, version, model, params, inputs}))
 - Canonical JSON (sorted keys, no whitespace, no NaN) makes the key independent of dict order.
 - Outputs are Pydantic models. They're stored at `artifacts/{stage}/{key}.json` inside an envelope
   that records the stage, version, model, params, inputs and creation time.
-- Object storage is the source of truth. A `stage_artifacts` table in Postgres will index it once the
-  workflow needs to query artifacts (Phase 2); it can always be rebuilt from storage.
-- Stages that produce large binaries (HLS renditions, frames, slide images) write them under
-  `media/`, `frames/` or `slides/`. Their JSON artifact lists those keys and hashes.
+- Object storage is the source of truth. Workers pass keys between Temporal activities.
+- Audio and slide images live under `artifacts/{stage}/{key}/`. The JSON entry references
+  these files and is written last. The [demo exporter](0010-on-demand-demo-on-google-cloud-and-modal.md)
+  checks the key against the recorded inputs before copying an entry and its files.
 
 ## Alternatives considered
 
