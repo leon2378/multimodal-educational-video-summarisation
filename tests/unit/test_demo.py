@@ -56,7 +56,9 @@ def _api(lectures: list[dict[str, object]], video: bytes = VIDEO) -> httpx.Clien
         if request.url.host == "storage":
             return httpx.Response(200, content=video)
         if request.url.path == "/v1/lectures":
-            return httpx.Response(200, json=lectures)
+            start = int(request.url.params.get("offset", "0"))
+            limit = int(request.url.params.get("limit", "50"))
+            return httpx.Response(200, json=lectures[start : start + limit])
         if request.url.path == "/v1/courses":
             return httpx.Response(200, json=courses)
         if request.url.path.endswith("/media"):
@@ -88,6 +90,13 @@ def test_export_writes_the_public_ready_lectures_and_the_stage_cache(tmp_path: P
     assert saved == manifest
     assert (tmp_path / "artifacts/asr/k.json").is_file()
     assert not (tmp_path / "raw").exists()
+
+
+def test_export_finds_a_public_lecture_after_a_full_page_of_private_ones(tmp_path: Path) -> None:
+    lectures = [_lecture(f"Private {i}", visibility="private") for i in range(100)]
+    with _api([*lectures, _lecture("Older")]) as api:
+        manifest = export(api, FakeStore({}), tmp_path, api)
+    assert [entry.title for entry in manifest.lectures] == ["Older"]
 
 
 def test_export_refuses_a_video_that_doesnt_match_its_hash(tmp_path: Path) -> None:

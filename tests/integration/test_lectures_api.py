@@ -64,6 +64,15 @@ def test_upload_flow(client: TestClient) -> None:
     assert httpx2.get(media["url"]).content == FAKE_VIDEO
 
 
+def test_listing_lectures_continues_from_the_requested_offset(client: TestClient) -> None:
+    for title in ("Older", "Newer"):
+        create_lecture(client, title)
+    first_two = client.get("/v1/lectures?limit=2").json()
+    assert len(first_two) == 2
+    assert client.get("/v1/lectures?limit=1&offset=1").json() == first_two[1:]
+    assert client.get("/v1/lectures?offset=-1").status_code == 422
+
+
 def test_media_needs_an_upload(client: TestClient) -> None:
     lecture_id = create_lecture(client)["lecture"]["id"]
     assert client.get(f"/v1/lectures/{lecture_id}/media").status_code == 409

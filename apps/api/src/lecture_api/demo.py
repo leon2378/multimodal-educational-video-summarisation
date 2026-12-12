@@ -73,13 +73,32 @@ class Store(Protocol):
     def download_file(self, key: str, path: Path) -> None: ...
 
 
+def _lectures(api: Api) -> Iterator[dict[str, Any]]:
+    """Visit every page, even when a whole page is private or still processing."""
+    limit = 100
+    seen: set[str] = set()
+    while True:
+        page: list[dict[str, Any]] = _json(
+            api.get(f"/v1/lectures?limit={limit}&offset={len(seen)}")
+        )
+        for lecture in page:
+            if lecture["id"] in seen:
+                raise RuntimeError(
+                    "Repeated lecture ID. Check the API version and retry the export."
+                )
+            seen.add(lecture["id"])
+            yield lecture
+        if len(page) < limit:
+            return
+
+
 def export(api: Api, storage: Store, out: Path, http: httpx.Client) -> Manifest:
     """`http` fetches the videos from storage, through the URLs the API presigns."""
     # Oldest first, so they're made again in the order they were added.
     lectures = sorted(
         (
             lecture
-            for lecture in _json(api.get("/v1/lectures"))
+            for lecture in _lectures(api)
             if lecture["status"] == "ready" and lecture["visibility"] == "public"
         ),
         key=lambda lecture: str(lecture["created_at"]),
@@ -143,7 +162,7 @@ def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5
         if course.title not in course_ids:
             made = _json(api.post("/v1/courses", json=course.model_dump()))
             course_ids[course.title] = made["id"]
-    existing = {lecture["title"]: lecture for lecture in _json(api.get("/v1/lectures"))}
+    existing = {lecture["title"]: lecture for lecture in _lectures(api)}
     pending: dict[str, str] = {}
     for entry in manifest.lectures:
         lecture = existing.get(entry.title)
