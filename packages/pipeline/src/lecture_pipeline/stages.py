@@ -179,8 +179,12 @@ def read_slides(
     }
 
     def with_vlm(slide_ids: set[int]) -> tuple[dict[int, SlideReading], Usage]:
-        images = [(s.id, _require(ctx.store, s.image_key)) for s in deck.output.slides]
-        readings, usage = llm.read_slides([image for image in images if image[0] in slide_ids])
+        images = [
+            (s.id, _require(ctx.store, s.image_key))
+            for s in deck.output.slides
+            if s.id in slide_ids
+        ]
+        readings, usage = llm.read_slides(images)
         record_usage(usage, llm.model_name, "read_slides")
         return {reading.slide_id: reading for reading in readings}, usage
 
