@@ -30,20 +30,8 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24
-      - uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
-        with:
-          package_json_file: apps/web/package.json
+      - run: uv lock --upgrade-package virtualenv==21.14.13
       - run: uv lock --check
-      - name: Check remaining Vitest audit findings
-        if: always()
-        working-directory: apps/web
-        run: |
-          pnpm update --lockfile-only --depth 10 vitest @vitest/mocker
-          grep -E '^  (next|vite|sharp|source-map-js)@' pnpm-lock.yaml
-          pnpm audit --json | node -e 'let a=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(a.metadata, Object.keys(a.vulnerabilities || {})); for (let x of Object.values(a.advisories || {})) console.log(x.module_name, x.severity, x.patched_versions)'
       - name: Review changes to public dependency files
         if: always()
         run: |

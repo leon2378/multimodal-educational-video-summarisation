@@ -492,7 +492,7 @@ def _timed[T: BaseModel](
 
 
 def _measured(info: StageInfo) -> StageInfo:
-    attributes = {"stage": info.stage, "cached": info.cached}
+    attributes: dict[str, str | bool] = {"stage": info.stage, "cached": info.cached}
     metrics.stage_duration.record(info.seconds, attributes)
     metrics.stage_runs.add(1, attributes)
     return info
