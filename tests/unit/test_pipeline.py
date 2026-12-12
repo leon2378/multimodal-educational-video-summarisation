@@ -6,7 +6,15 @@ import pytest
 
 from lecture_core.notes import Concept, QuizQuestion
 from lecture_core.storage import LocalStorage
-from lecture_core.timeline import SlideDeck, SlideImage, SlideReading, SlideSpan, Timeline
+from lecture_core.timeline import (
+    SlideDeck,
+    SlideImage,
+    SlideReading,
+    SlideSpan,
+    Timeline,
+    TimelineSegment,
+    Word,
+)
 from lecture_llm.agents import (
     ChapterNotes,
     CitedQuestion,
@@ -22,6 +30,7 @@ from lecture_pipeline.assemble import (
     ChapterRange,
     assemble,
     chapter_ranges,
+    concept_time,
     locate,
     merge_duplicate_concepts,
     unique_questions,
@@ -101,6 +110,33 @@ def test_chapter_plan_is_repaired() -> None:
 def test_locate_finds_where_a_term_is_said(phrase: str, expected: float | None) -> None:
     words = TRANSCRIPT.segments[1].words  # "today memoisation stores the results of subproblems"
     assert locate(words, phrase) == (pytest.approx(expected) if expected else None)
+
+
+def test_concept_time_prefers_a_whole_phrase_only_within_the_chapter() -> None:
+    def segment(i: int, start: float, text: str) -> TimelineSegment:
+        words = [
+            Word(text=t, start_s=start + n, end_s=start + n + 0.5, probability=1)
+            for n, t in enumerate(text.split())
+        ]
+        return TimelineSegment(
+            id=f"s{i}",
+            start_s=start,
+            end_s=words[-1].end_s,
+            transcript=text,
+            slide_id=None,
+            words=words,
+        )
+
+    cited = segment(0, 0, "linear search")
+    before = segment(1, 10, "a linear")
+    after = segment(2, 12, "algorithm")
+    assert concept_time(cited, [cited, before, after], "linear algorithms") == 11
+    assert concept_time(cited, [cited, before], "linear algorithm") == 0
+    assert (
+        concept_time(cited, [cited, before, segment(2, 20, "algorithm")], "linear algorithm") == 0
+    )
+    local = segment(3, 25, "another linear algorithm")
+    assert concept_time(local, [before, after, local], "linear algorithm") == 26
 
 
 def test_duplicate_concepts_keep_the_fullest_definition() -> None:

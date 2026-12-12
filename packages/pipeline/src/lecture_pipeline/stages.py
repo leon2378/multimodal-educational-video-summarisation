@@ -348,10 +348,9 @@ def notes(
         )
         return NotesResult(notes=study_notes, dropped=dropped)
 
-    # Bump the version when assembly logic changes; the LLM draft stays cached. Version 3: repeated
-    # quiz questions dropped.
+    # Version 4 favours complete nearby phrases over prefix-only timestamps.
     return ctx.cache.run(
-        StageSpec("notes", "3"),
+        StageSpec("notes", "4"),
         {"timeline": timeline.key, "draft": draft.key},
         NotesResult,
         compute,
