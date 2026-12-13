@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { type StudyNotes } from "@/lib/api";
@@ -77,28 +77,54 @@ interface BrowserTranslator {
 }
 
 export function TranslateNotes({ notes, title }: { notes: StudyNotes; title: string }) {
+  const blocks = useMemo(() => notesToMarkdown(notes, title).split("\n\n"), [notes, title]);
+  return <TranslateText label="notes" blocks={blocks} />;
+}
+
+export function TranslateText({ label, blocks, onTranslated }: {
+  label: "notes" | "transcript";
+  blocks: string[];
+  onTranslated?: (lines: string[]) => void;
+}) {
   const [source, setSource] = useState("en");
   const [target, setTarget] = useState("es");
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    setResult("");
+    onTranslated?.([]);
+    return () => pending.current?.abort();
+  }, [blocks, onTranslated]);
+
+  function reset() {
+    setResult("");
+    onTranslated?.([]);
+  }
   async function translate() {
     const api = (window as Window & { Translator?: BrowserTranslator }).Translator;
     if (!api) {
       setResult("This browser does not offer on-device translation.");
       return;
     }
+    reset();
     setBusy(true);
-    setResult("");
     const controller = new AbortController();
     pending.current = controller;
     try {
       const model = await api.create({ sourceLanguage: source, targetLanguage: target, signal: controller.signal });
-      const paragraphs = notesToMarkdown(notes, title).split("\n\n");
-      const translated = [];
-      for (const paragraph of paragraphs) translated.push(await model.translate(paragraph));
-      setResult(translated.join("\n\n"));
+      const translated: string[] = [];
+      for (const block of blocks) {
+        if (controller.signal.aborted) return;
+        translated.push(block.trim() ? await model.translate(block) : "");
+      }
+      if (controller.signal.aborted) return;
+      if (onTranslated) {
+        onTranslated(translated);
+        setResult("Translation shown beneath each original line.");
+      } else {
+        setResult(translated.join("\n\n"));
+      }
     } catch {
       if (!controller.signal.aborted) setResult("Translation unavailable. Check the languages and browser support.");
     } finally {
@@ -108,15 +134,16 @@ export function TranslateNotes({ notes, title }: { notes: StudyNotes; title: str
   }
   return (
     <details className="mt-3 text-sm">
-      <summary className="cursor-pointer font-medium">Translate notes</summary>
+      <summary className="cursor-pointer font-medium">Translate {label}</summary>
       <p className="mt-2 text-xs text-muted-foreground">Use language codes such as en, hi, es or fr. Your browser may download a language model.</p>
       <div className="my-3 flex flex-wrap items-end gap-3">
         <label>From <input className="w-14 rounded border bg-background p-1" value={source} disabled={busy}
-          maxLength={12} onChange={(e) => { setSource(e.target.value); setResult(""); }} /></label>
+          maxLength={12} onChange={(e) => { setSource(e.target.value); reset(); }} /></label>
         <label>To <input className="w-14 rounded border bg-background p-1" value={target} disabled={busy}
-          maxLength={12} onChange={(e) => { setTarget(e.target.value); setResult(""); }} /></label>
+          maxLength={12} onChange={(e) => { setTarget(e.target.value); reset(); }} /></label>
         {busy ? <Button size="xs" onClick={() => pending.current?.abort()}>Cancel</Button> :
           <Button size="xs" disabled={!source || !target || source === target} onClick={() => void translate()}>Translate</Button>}
+        {result && <Button size="xs" variant="ghost" onClick={reset}>Clear</Button>}
       </div>
       <p role="status" className="whitespace-pre-wrap">{busy ? "Translating…" : result}</p>
     </details>

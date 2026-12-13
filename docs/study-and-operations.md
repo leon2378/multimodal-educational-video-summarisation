@@ -15,8 +15,9 @@ In **Notes**, download Markdown, use **Print / PDF** to save a PDF through the p
 dialog or export a tab-separated Anki import file. Translation uses the browser's
 Translator API when supported. Choose the source and target language codes. A language
 pack may download on first use. Whisper detects the spoken language by default, or set
-`WHISPER_LANGUAGE` on the speech worker. Translated notes do not replace the transcript
-or change indexed evidence.
+`WHISPER_LANGUAGE` on the speech worker. **Translate transcript** keeps the original
+text and its playback links visible alongside the translation. Translations stay in the
+tab and leave indexed evidence unchanged.
 
 Below the player, open a PDF or PPTX as a local reference. The file stays in the tab and
 is excluded from search and Q&A. PowerPoint displays slide text in numeric file order.

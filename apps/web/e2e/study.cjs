@@ -21,6 +21,13 @@ async function test(page) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(12000);
+  // Exercise the translation controls without downloading a browser language pack.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "Translator", {
+      configurable: true,
+      value: { create: async () => ({ translate: async (line) => "Translated " + line }) },
+    });
+  });
   await page.route("http://localhost:8000/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" };
@@ -33,6 +40,10 @@ async function test(page) {
     }
     const data = {
       ["/v1/lectures/" + id]: lecture,
+      ["/v1/lectures/" + id + "/transcript"]: [
+        { index: 0, start_s: 5, end_s: 10, text: "Base case" },
+        { index: 1, start_s: 10, end_s: 20, text: "Return value" },
+      ],
       ["/v1/lectures/" + id + "/notes"]: { notes, run_id: run, model: "test" },
       ["/v1/lectures/" + id + "/media"]: { url: "data:video/mp4;base64,AAAA" },
       "/v1/lectures": [lecture], "/v1/me": { signed_in: true, auth: false, admin: true, user: null, quotas: null },
@@ -44,6 +55,12 @@ async function test(page) {
   await page.getByText(notes.tldr).waitFor();
   const ask = page.getByRole("tab", { name: "Ask" });
   assert.equal(await ask.isDisabled(), true);
+  await page.getByRole("tab", { name: "Transcript" }).click();
+  await page.getByText("Translate transcript", { exact: true }).click();
+  await page.getByRole("button", { name: "Translate", exact: true }).click();
+  await page.getByText("Translated Return value", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  assert.equal(await page.getByText("Translated Return value", { exact: true }).count(), 0);
   await page.getByRole("tab", { name: "Quiz" }).click();
   await page.getByText(/Flashcards · 2 due/).click();
   await page.getByText("Reveal card", { exact: true }).click();
