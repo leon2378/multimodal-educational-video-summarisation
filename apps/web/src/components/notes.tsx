@@ -10,6 +10,7 @@ import type { StudyNotes } from "@/lib/api";
 import { notesToMarkdown, slugify } from "@/lib/notes";
 import { anki } from "@/lib/study";
 import { toast } from "sonner";
+import { TranslateNotes } from "./materials";
 
 import { Latex, SectionLabel, TimeChip, useStoredState } from "./common";
 
@@ -112,6 +113,7 @@ export const NotesPanel = memo(function NotesPanel({
             }>Export Anki</Button>
           )}
         </div>
+        <TranslateNotes notes={notes} title={title} />
       </section>
 
       <section>

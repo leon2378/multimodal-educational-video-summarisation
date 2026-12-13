@@ -86,6 +86,7 @@ import { ProcessingPanel, RunsDialog, type RefreshStage, refreshStages, useStart
 import { stageLabel } from "@/lib/stages";
 import { deckKey } from "@/lib/study";
 import { Flashcards } from "./review";
+import { Materials } from "./materials";
 import { Filmstrip, SlidesPanel } from "./slides";
 import { TranscriptPanel } from "./transcript";
 
@@ -244,6 +245,7 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
         {slides.data && slides.data.length > 0 && (
           <Filmstrip slides={slides.data} current={slideAt(slides.data, time)} onSeek={seek} />
         )}
+        {study && <Materials key={id} />}
         {ready && <KeyHints />}
       </div>
 
