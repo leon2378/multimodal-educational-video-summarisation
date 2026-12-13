@@ -55,6 +55,7 @@ class WorkerSettings(BaseSettings):
 
     # Source videos are downloaded here once per worker, named by their SHA-256.
     worker_media_dir: Path = Path(tempfile.gettempdir()) / "lecture-media"
+    detailed_slides: bool = False
     chunk_overlap_words: int = Field(default=0, ge=0, le=40)
     worker_cpu_concurrency: int = 4
     worker_llm_concurrency: int = 4
@@ -66,6 +67,7 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
     settings = Settings()
     worker = WorkerSettings()
     resources = Resources(storage=ObjectStorage(settings), media_dir=worker.worker_media_dir)
+    resources.detailed_slides = worker.detailed_slides
     if QUEUE_CPU in queues:
         engine = create_engine(settings)
         if traced:

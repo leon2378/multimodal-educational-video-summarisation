@@ -44,7 +44,7 @@ from lecture_llm.pricing import text_cost_usd
 from lecture_perception import fetch, media
 from lecture_perception.asr import Transcriber
 from lecture_perception.media import MediaError, MediaInfo
-from lecture_perception.ocr import DeckOcr, SlideOCR
+from lecture_perception.ocr import DeckOcr, RoutingConfig, SlideOCR
 from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
 from lecture_pipeline.cache import StageCache, StageResult
@@ -105,6 +105,7 @@ class Resources:
     slide_reader: stages.SlideReaderMode = "routed"
     fetch: FetchSettings = field(default_factory=FetchSettings)
     overlap_words: int = 0
+    detailed_slides: bool = False
 
 
 # What a fetched video is stored as, by the extension yt-dlp gave it.
@@ -194,7 +195,11 @@ class PipelineActivities:
         return _outcome(
             "slides",
             lambda: stages.slides(
-                self.ctx, video, request.video_sha256, info.output, DetectorConfig()
+                self.ctx,
+                video,
+                request.video_sha256,
+                info.output,
+                DetectorConfig(title_changes=self.resources.detailed_slides),
             ),
         )
 
@@ -319,9 +324,10 @@ class PipelineActivities:
         deck = self._load(request.slides, SlideDeck)
         texts = self._load(request.ocr, DeckOcr)
         mode = self.resources.slide_reader
+        routing = RoutingConfig(check_symbols=self.resources.detailed_slides)
         return _outcome(
             "read_slides",
-            lambda: stages.read_slides(self.ctx, deck, self._llm(), texts, mode),
+            lambda: stages.read_slides(self.ctx, deck, self._llm(), texts, mode, routing),
         )
 
     @activity.defn(name="plan_chapters")

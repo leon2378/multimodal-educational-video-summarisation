@@ -165,6 +165,7 @@ class RoutingConfig:
     # A long, badly read line can disappear in a deck of otherwise confident text.
     min_line_confidence: float = 0.80
     min_words: int = 5
+    check_symbols: bool = False
 
 
 def route(deck: DeckOcr, config: RoutingConfig) -> dict[int, list[str]]:
@@ -185,7 +186,11 @@ def route(deck: DeckOcr, config: RoutingConfig) -> dict[int, list[str]]:
         if words < config.min_words:
             why.append("little text")
         elif np.mean([line.score for line in slide.lines]) < config.min_confidence or any(
-            line.score < config.min_line_confidence and len(line.text.split()) >= 3
+            line.score < config.min_line_confidence
+            and (
+                len(line.text.split()) >= 3
+                or (config.check_symbols and re.search(r"[=+*/^()<>]", line.text))
+            )
             for line in _above_footer(slide)
         ):
             why.append("low confidence")

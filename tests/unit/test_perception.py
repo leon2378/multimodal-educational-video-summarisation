@@ -172,3 +172,16 @@ def test_sample_frames_at_one_per_second(video: Path) -> None:
 def test_detection_works_on_the_encoded_video(video: Path) -> None:
     detection = detect_slides(sample_frames(video, 1.0), probe(video).duration_s)
     assert [s.slide_id for s in detection.spans] == [0, 1, 0]
+
+
+def test_replaced_titles_split_but_reveals_stay_together() -> None:
+    first = Image.new("L", (400, 240), color=255)
+    first.paste(0, (60, 24, 130, 36))
+    built = first.copy()
+    built.paste(0, (100, 140, 270, 150))
+    second = built.copy()
+    second.paste(255, (60, 24, 130, 36))
+    second.paste(0, (210, 24, 280, 36))
+    frames = list(enumerate([first, first, built, built, second, second, first, first]))
+    result = detect_slides(frames, 8, DetectorConfig(title_changes=True, change_share=0.5))
+    assert [span.slide_id for span in result.spans] == [0, 1, 0]
