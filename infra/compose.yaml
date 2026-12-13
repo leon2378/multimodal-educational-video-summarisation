@@ -134,11 +134,10 @@ services:
       retries: 120  # the first start downloads the model
 
   # The reranker runs on the GPU: on a laptop CPU it took 77 s to rerank 30 passages (ADR 0005).
-  # It holds about 1.5 GB of VRAM next to speech recognition's 2.3 GB peak. This image is for
-  # RTX 30-series cards (compute capability 8.6); other GPUs need the matching tag from the TEI
-  # README, or cpu-1.9.4 with SEARCH_MODE=hybrid.
+  # It holds about 1.5 GB of VRAM next to speech recognition's 2.3 GB peak. Make selects the
+  # GPU image tag by compute capability. The CPU overlay uses hybrid search.
   reranker:
-    image: ghcr.io/huggingface/text-embeddings-inference:86-1.9.4
+    image: ghcr.io/huggingface/text-embeddings-inference:${TEI_GPU_TAG:-86-1.9.4}
     profiles: [gpu]
     command: ["--model-id", "BAAI/bge-reranker-v2-m3", "--revision", "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e", "--max-batch-tokens", "4096"]
     ports:

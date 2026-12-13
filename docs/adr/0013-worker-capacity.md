@@ -15,6 +15,13 @@ vary CPU activity slots from one to `WORKER_CPU_CONCURRENCY` with CPU and memory
 of 75%. This controls work inside one process. It does not provision machines or replicate
 LLM or GPU workers.
 
+Make and the benchmark query the first NVIDIA GPU's compute capability. They select
+the corresponding [TEI 1.9.4 build](https://github.com/huggingface/text-embeddings-inference/blob/v1.9.4/.github/workflows/matrix.json).
+For example, RTX 50-series devices with compute capability 12.0 use the experimental
+`120-1.9.4` image. For direct Docker Compose commands set `TEI_GPU_TAG` in your shell
+first. The same override works on mixed-GPU machines. The published measurements
+were taken on a different card. Verify the selected tag and benchmark on the target host.
+
 ## Capacity checks
 
 1. Benchmark the same prepared lecture with `make perf`. Record first-pass and repeated

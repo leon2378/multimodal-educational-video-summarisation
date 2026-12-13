@@ -22,6 +22,7 @@ import httpx
 
 from lecture_bench import asr, detector, embeddings
 from lecture_bench.gpu import PeakMemory
+from lecture_bench.tei import gpu_tag
 from lecture_core.settings import Settings
 from lecture_evals.client import find_lecture
 from lecture_evals.golden import GoldenSet
@@ -35,7 +36,7 @@ API = "http://localhost:8000"
 # started by the benchmark on ports of its own, so it doesn't matter which one the stack runs.
 TEI_IMAGES = {
     "cpu": ("ghcr.io/huggingface/text-embeddings-inference:cpu-1.9.4", 8084),
-    "gpu": ("ghcr.io/huggingface/text-embeddings-inference:86-1.9.4", 8083),
+    "gpu": ("ghcr.io/huggingface/text-embeddings-inference:{tag}", 8083),
 }
 TEI_ARGS = [
     "--model-id",
@@ -204,6 +205,8 @@ def _detector(run: Path, dataset: Path) -> int:
 def _tei_server(device: str) -> Iterator[str]:
     """The embedding model on its own TEI server, for as long as the block runs."""
     image, port = TEI_IMAGES[device]
+    if device == "gpu":
+        image = image.format(tag=gpu_tag())
     name = f"lecture-bench-embeddings-{device}"
     subprocess.run(  # noqa: S603 - fixed argv, no shell
         [  # noqa: S607 - docker from PATH
