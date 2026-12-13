@@ -117,11 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("a positive repeat budget needs at least two rounds")
     golden = GoldenSet.load(args.golden)
     # Different wording from the quality suite so it hasn't already primed these queries.
-    questions = [
-        f"In this lecture, {q.question}"
-        for q in golden.questions
-        if q.answerable and q.kind != "structure"
-    ]
+    questions = [f"In this lecture, {q.question}" for q in golden.retrieval_questions]
     with httpx.Client(base_url=args.api_url, timeout=90) as client:
         lecture = find_lecture(client, golden.lecture)
         runs = get(client, f"/v1/lectures/{lecture}/runs")

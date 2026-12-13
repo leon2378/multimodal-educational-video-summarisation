@@ -64,6 +64,8 @@ def _result(ranks: list[int], relevant_segments: int = 1) -> QuestionResult:
 def test_the_committed_golden_set_is_valid() -> None:
     golden = GoldenSet.load(REPO_ROOT / "evals/datasets/golden-qa/mit-6.0001-lecture-10.json")
     assert sum(q.answerable for q in golden.questions) >= 30
+    assert len(golden.retrieval_questions) == 33
+    assert all(q.answerable and q.kind != "structure" for q in golden.retrieval_questions)
     assert golden.questions[0].spans[0] == Span(start_s=129, end_s=140)
 
 

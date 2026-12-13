@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     embedding_concurrency: int = Field(default=1, ge=1, le=16)
     embedding_batch_size: int = Field(default=8, ge=1, le=32)
     adaptive_rerank: bool = False
+    rerank_depth: int = Field(default=30, ge=1, le=30)
+    reranker_concurrency: int = Field(default=1, ge=1, le=16)
     reranker_url: str = "http://localhost:8082"
     # The search mode when a request doesn't name one. "rerank" ranks best but needs the
     # reranker on a GPU (Compose sets it); on a laptop CPU it takes over a minute a query.

@@ -21,6 +21,7 @@ class SearchServices:
     sparse: BM25Encoder
     reranker: TEIReranker
     adaptive_rerank: bool = False
+    rerank_depth: int = 30
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "SearchServices":
@@ -40,13 +41,19 @@ class SearchServices:
                 },
             ),
             sparse=BM25Encoder(),
-            reranker=TEIReranker(settings.reranker_url),
+            reranker=TEIReranker(settings.reranker_url, concurrency=settings.reranker_concurrency),
             adaptive_rerank=settings.adaptive_rerank,
+            rerank_depth=settings.rerank_depth,
         )
 
     def searcher(self) -> Searcher:
         return Searcher(
-            self.index, self.dense, self.sparse, self.reranker, adaptive=self.adaptive_rerank
+            self.index,
+            self.dense,
+            self.sparse,
+            self.reranker,
+            adaptive=self.adaptive_rerank,
+            rerank_depth=self.rerank_depth,
         )
 
     def close(self) -> None:

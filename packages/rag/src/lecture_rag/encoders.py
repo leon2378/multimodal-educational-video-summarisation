@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat, StrictInt, TypeAdapter, ValidationError
 
 from lecture_rag.chunks import Chunk
 
@@ -161,6 +161,14 @@ class TEIEmbedder:
         return vectors
 
 
+class _Rank(BaseModel):
+    index: StrictInt
+    score: FiniteFloat
+
+
+_RANKS = TypeAdapter(list[_Rank])
+
+
 class TEIReranker:
     """A cross-encoder (bge-reranker-v2-m3) served by TEI. It reads the query and passage
     together, so it's slower than comparing embeddings but much sharper."""
@@ -169,20 +177,35 @@ class TEIReranker:
     batch_size = 32
 
     def __init__(
-        self, url: str, timeout_s: float = 120, transport: httpx.BaseTransport | None = None
+        self,
+        url: str,
+        timeout_s: float = 120,
+        transport: httpx.BaseTransport | None = None,
+        *,
+        concurrency: int = 1,
     ) -> None:
+        if concurrency < 1:
+            raise ValueError("Reranker concurrency must be positive")
+        self._slots = threading.BoundedSemaphore(concurrency)
         self._http = httpx.Client(base_url=url, timeout=timeout_s, transport=transport)
 
     def rerank(self, query: str, texts: Sequence[str]) -> list[float]:
         scores = [0.0] * len(texts)
         for start in range(0, len(texts), self.batch_size):
             batch = list(texts[start : start + self.batch_size])
-            response = self._http.post(
-                "/rerank", json={"query": query, "texts": batch, "truncate": True}
-            )
+            with self._slots:
+                response = self._http.post(
+                    "/rerank", json={"query": query, "texts": batch, "truncate": True}
+                )
             response.raise_for_status()
-            for item in response.json():
-                scores[start + item["index"]] = item["score"]
+            try:
+                ranked = _RANKS.validate_json(response.content)
+            except ValidationError as error:
+                raise httpx.DecodingError("Invalid reranker scores") from error
+            if sorted(item.index for item in ranked) != list(range(len(batch))):
+                raise httpx.DecodingError("Expected one reranker score per passage")
+            for item in ranked:
+                scores[start + item.index] = item.score
         return scores
 
     def close(self) -> None:

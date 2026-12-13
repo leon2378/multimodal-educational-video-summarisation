@@ -9,6 +9,7 @@ services:
   api:
     environment:
       EMBEDDING_CONCURRENCY: ${EMBEDDING_CONCURRENCY:-4}
+      RERANKER_CONCURRENCY: ${RERANKER_CONCURRENCY:-4}
   embeddings:
     image: ghcr.io/huggingface/text-embeddings-inference:${TEI_GPU_TAG:-86-1.9.4}
     deploy:
