@@ -8,7 +8,7 @@ Turn a lecture recording into searchable study notes, slides, a synchronised tra
 a quiz. Ask a question about one lecture or a whole course, then click a citation such as
 `[L2 12:34]` to play the relevant passage.
 
-[Quick start](#quick-start) · [Results](#results) · [Architecture](docs/architecture.md) · [API and commands](docs/reference.md) · [Design decisions](docs/adr/README.md)
+[Quick start](#quick-start) · [Results](#results) · [Performance](docs/performance.md) · [Architecture](docs/architecture.md) · [API and commands](docs/reference.md) · [Design decisions](docs/adr/README.md)
 
 ![Video, chapter bar and slides alongside study notes](docs/screenshots/02-lecture-notes.png)
 
@@ -73,6 +73,14 @@ They describe a single lecture. The answer judge has yet to be calibrated agains
 
 The [baseline comparison](docs/results.md) covers single-call Gemini, OCR routing,
 frame detection and CPU/GPU benchmarks. CI evaluates hybrid retrieval without the GPU reranker.
+
+### Search latency
+
+In a [four-client CPU test](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49032243704),
+the median hybrid search took **2,100 ms** on the first pass and **34 ms** when the same
+33 questions were repeated. The API reused query embeddings and checked permissions and
+searched the index on every request. All 66 searches returned hits. New questions still
+need inference. See [the baseline comparison and reproduction steps](docs/performance.md).
 
 ## How it works
 
@@ -154,6 +162,7 @@ and [thresholds](evals/thresholds.json).
 ```bash
 uv run lecture-eval --prepare --gate     # fetch missing media, process and score
 make eval                                # score an already prepared stack
+make perf                                # compare first and repeat searches without chat calls
 uv run lecture-eval --suites asr,notes    # run selected suites
 ```
 

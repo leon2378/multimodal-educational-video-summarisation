@@ -190,7 +190,14 @@ Code in `packages/rag`; the choice of Qdrant is [ADR 0005](adr/0005-qdrant-for-h
    (a search takes about 0.4 s with the embedding model there too, 0.8 s with it on the CPU),
    and `hybrid` without a GPU, where reranking takes over a minute.
 
-`retrieval-eval` (`make eval-retrieval`) asks the golden questions in
+The API caches dense query vectors in memory. Cache keys are SHA-256 digests of the exact
+prefixed query. Repeated queries still go through authorisation, lecture filtering and Qdrant.
+The CPU client serialises requests within one encoder. The GPU overlay permits four in flight
+for dynamic batching. The optional adaptive reranker trims the list at a steep drop in
+reciprocal rank scores after at least twice the requested result count. See the
+[performance settings](performance.md#settings).
+
+`lecture-eval` (`make eval-retrieval`) asks the golden questions in
 `evals/datasets/golden-qa/` through the API and scores each mode: Recall@5, MRR@10 and nDCG@10.
 A hit counts when its segment overlaps an answer span by at least 3 seconds.
 
@@ -201,14 +208,18 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
 
 1. `POST /v1/lectures/{id}/ask` saves the question, in a new thread or the one named by
    `thread_id`, and returns a stream of server-sent events.
-2. A follow-up is rewritten to stand on its own ("why does that help?" becomes "why does
+2. Context-dependent follow-ups are rewritten for search ("why does that help?" becomes "why does
    memoisation help?"), because search sees only the question. The model gets the last exchange,
    which is what "it" or "that" points back to: given the last 3, it sometimes took "summarise
    it" for the thread's first question. A question that already stands on its own, like "what
    was the last topic?", is left as it is (`prompts/qa/rewrite.v2.md`), and only the first line
-   of the reply is kept, without any tag copied from the prompt. A first question skips this
-   call.
-3. Search (`SEARCH_MODE`) gives the top 6 segments. Their sentences come from the lecture's
+   of the reply is kept, without any tag copied from the prompt. First questions and simple
+   definition requests naming a topic from the last exchange skip the call. The API reads
+   backwards until it finds up to three complete exchanges, skipping failed answers.
+3. Search (`SEARCH_MODE`) returns up to six segments by default. For a single lecture, the API
+   fits whole passages into a soft character budget, keeping at least the top three when
+   available. Sources and citation checks use that same selection. The model sees each slide
+   once per lecture, followed by references if it recurs. Sentences come from the lecture's
    transcript rows and their slides from its slide readings, so the model sees each sentence with
    its `[mm:ss]`. A passage isn't headed with its span: given `time="09:46-10:17"`, the model
    cited `[09:46-10:17]` in all three answers to "What is Big O notation?", which neither the
@@ -317,10 +328,10 @@ on demand.
   embedding 3); with the cache a run takes about 9 minutes, 15 s of it processing and 3 minutes
   the suites, mostly the answers suite's LLM calls. The rest is preparing the runner and
   starting the stack.
-- **The LLM** is Gemini on the paid tier, through the `GEMINI_API_KEY` repository secret: a run
-  makes 72 calls (36 answers and their grades), about $0.12. The free tier's 500 requests a day
-  are shared with development, and ran out during the first run, after a day of labelling
-  slides. Pull requests from forks don't get the secret, so the job skips them.
+- **The LLM** uses the `GEMINI_API_KEY` repository secret. Gemini generates answers and
+  grades them for 39 questions. Rebuilding uncached slides or notes can add calls. Fork PRs
+  lack the secret and skip this job. The [search benchmark](performance.md) calls only the
+  running API, independently of the chat model.
 - **Results** go to the job summary (each suite's tables and whether it's within its bounds) and
   the reports to a workflow artifact. The `eval_runs` rows stay in the runner's database.
 
@@ -349,7 +360,7 @@ on demand.
   | `lecture_llm_tokens_total`, `lecture_llm_cost_usd_total` | model, purpose (stage or `qa`), direction | `lecture_llm.telemetry.record_usage` after each LLM stage and answer |
   | `lecture_qa_first_token_milliseconds`, `lecture_qa_duration_milliseconds`, `lecture_qa_answers_total` | scope (lecture or course), outcome | the ask route |
   | `lecture_feedback_total` | rating | the feedback route |
-  | `lecture_gpu_memory_used_bytes` | | the GPU worker, through NVML |
+  | `lecture_gpu_memory_used_bytes`, `lecture_gpu_busy_ratio` | | the GPU worker, through NVML |
 
 - Costs come from `lecture_llm.pricing` (paid-tier prices, dated). Answers carry `cost_usd`;
   a pipeline run's `llm_usage` holds the cost of the LLM calls behind its notes, cached ones
@@ -388,7 +399,14 @@ so a second run only redoes stages whose inputs, version, model, params or promp
 | ocr | perception (`ocr`) | RapidOCR (PP-OCRv6 small, ONNX Runtime) on every slide: text lines with boxes and confidence, and how much ink isn't text |
 | read_slides | perception (`ocr`) + llm | Title and text from OCR; slides with figures, annotations, text side by side or doubtful OCR go to the vision LLM, 8 per request, for title, text, figure, LaTeX, code (`SLIDE_READER`, [below](#ocr-and-routing-phase-5a)) |
 | timeline | pipeline (`fuse`) | One segment per slide span, split at 90 s. Speech before the first slide gets no slide |
-| chapters, notes | llm + pipeline (`assemble`) | Chapter plan, notes per chapter, then TL;DR and quiz. Output cites segment ids, converted to times. Concepts get the time the term is first said, from word timestamps |
+| chapters, notes | llm + pipeline (`assemble`) | Chapter plan, notes per chapter, then TL;DR and quiz. Output cites segment ids, converted to times. Concepts prefer a complete phrase near the cited segment, using word timestamps |
+
+A shared pool drafts two chapters at a time by default. The worker caches each chapter by
+timeline, segment range, prompt and model, then assembles drafts in plan order before asking
+for the overview. Retrying the overview can reuse completed chapters. Concept timing looks at
+up to two neighbouring segments each way in the same chapter, within 180 seconds, and rejects
+phrases spanning pauses longer than two seconds. A partial match in the cited segment or its
+start time remains the fallback.
 
 - **Interfaces**: speech models sit behind `Transcriber`, and LLM calls go through Pydantic AI, so
   the model is a setting (`LLM_MODEL`, `WHISPER_*`).
@@ -441,10 +459,12 @@ Every slide is OCR'd, and only the slides OCR can't handle go to the vision LLM
   - 2 or more lines at over 8°: annotations written across the slide;
   - 3 or more rows with text side by side: a table, or code with notes beside it, which OCR
     reads a line at a time across both, so they come out interleaved;
-  - a mean OCR confidence under 0.93, or fewer than 5 words.
+  - mean OCR confidence below 0.93, a line of at least three words below 0.80, or fewer
+    than five words overall.
 
-  On Lecture 10 that's 14 of 24 slides; the reasons are kept with the readings. Every slide
-  the vision LLM described a figure on is among them, except one with only faint arrows. Text
+  The original rule sent 14 of 24 slides from Lecture 10 to vision. The readings include the
+  reasons. Those slides include every one where the model described a figure except one
+  with only faint arrows. Text
   side by side was added after a table on the demo came out as one jumbled column (Lecture 11,
   "Complexity of common Python functions"): in the MIT lectures it sends 8 more slides to the
   vision LLM, which had 3 to 11 such rows each, while every other slide OCR read had none.
@@ -459,7 +479,9 @@ Every slide is OCR'd, and only the slides OCR can't handle go to the vision LLM
   with " | " between its cells; v1 said nothing about tables, and the merge example in Lecture
   12 came out a column at a time. v1 asked for "" for an empty field, which the model sometimes
   wrote as two quote marks; asked for an empty string, it sometimes writes None. A reading is
-  tidied as it's read, so either becomes empty.
+  tidied as it's read, so either becomes empty. In routed mode, confident OCR lines may restore
+  missing prose. Recovery skips slides with code, LaTeX or side-by-side text and ignores
+  rotated lines, footers, formula fragments and lines with confidence below 0.97.
 - **Modes**: `SLIDE_READER` is `routed` (the default), `vlm` (every slide, as before 5a) or
   `ocr`. `vlm` keeps the cache key slide reading always had, so lectures read before 5a aren't
   read again.
