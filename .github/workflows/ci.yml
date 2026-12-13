@@ -103,6 +103,17 @@ jobs:
       - run: pnpm run test
         if: ${{ !cancelled() }}
       - run: pnpm run build
+      - name: Study a lecture in Chrome with Playwright
+        timeout-minutes: 4
+        run: |
+          npm install --prefix "$RUNNER_TEMP/e2e" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          cp -r .next/static .next/standalone/.next/
+          if [ -d public ]; then cp -r public .next/standalone/; fi
+          HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:3000/ -o /dev/null
+          NODE_PATH="$RUNNER_TEMP/e2e/node_modules" node e2e/study.cjs
       - run: pnpm audit --audit-level high
 
   image:
