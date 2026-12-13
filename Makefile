@@ -16,7 +16,7 @@ WHISPER_DIR := data/models/faster-whisper-large-v3-turbo
 WHISPER_REVISION := 0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf
 
 .DEFAULT_GOAL := help
-.PHONY: help install speech-model up app observability gpu-worker worker web openapi down reset migrate revision api process eval eval-retrieval detector-data detector-train bench modal-model modal cloud-base cloud-secrets cloud-seed deploy destroy test test-unit lint fmt typecheck audit check
+.PHONY: help install speech-model up app observability gpu-worker worker web openapi down reset migrate revision api process eval eval-retrieval perf detector-data detector-train bench modal-model modal cloud-base cloud-secrets cloud-seed deploy destroy test test-unit lint fmt typecheck audit check
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-15s %s\n", $$1, $$2}'
@@ -81,6 +81,9 @@ eval: ## Run every eval suite against the running stack, record it, and check th
 
 eval-retrieval: ## Score search only, on the golden Q&A set
 	uv run lecture-eval --suites retrieval
+
+perf: ## Compare first and repeated hybrid searches on a prepared Lecture 10
+	uv run python -m lecture_evals.performance
 
 detector-data: ## Label frames for the frame detector from the lectures' videos and slide PDFs
 	uv sync --inexact --package lecture-detector --extra train

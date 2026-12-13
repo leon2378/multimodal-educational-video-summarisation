@@ -1,5 +1,5 @@
 {
-  "_about": "The eval gate: `lecture-eval --gate` fails when a metric falls outside its bounds. Bounds sit a little below what the pipeline scores on MIT 6.0001 Lecture 10, so a regression trips them but run-to-run noise doesn't. Latency isn't gated: it depends on the machine and on Gemini's free tier. CI (.github/workflows/eval.yml) has no GPU and runs search without the reranker, so it gates the hybrid bounds and leaves out the rerank ones (lecture-eval --modes).",
+  "_about": "The quality gate uses MIT 6.0001 Lecture 10. CI runs on CPU and checks hybrid retrieval. The rerank bounds apply when the GPU reranker is selected. A separate workflow step checks repeat search p95. Gemini response times are reported only.",
   "retrieval": {
     "rerank.recall_at_5": {"min": 0.95},
     "rerank.mrr_at_10": {"min": 0.8},

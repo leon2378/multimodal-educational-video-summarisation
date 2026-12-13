@@ -27,7 +27,8 @@ from lecture_evals.suites import answers, asr, notes, retrieval, slides
 from lecture_llm.models import LLMConfigError, make_model
 from lecture_llm.settings import LLMSettings
 
-SUITES = ("retrieval", "answers", "asr", "notes", "slides")
+# Ask first so retrieval hasn't already cached a vector for every answerable question.
+SUITES = ("answers", "retrieval", "asr", "notes", "slides")
 THRESHOLDS = Path("evals/thresholds.json")
 DEFAULT_OUT = Path("data/evals")
 

@@ -5,8 +5,8 @@ name: eval
 # speech recognition runs on the CPU and search without the reranker (infra/compose.eval.yaml).
 # The stage cache is kept between runs, so only the stages whose inputs changed run again: the
 # first run took 39 minutes (20 of them transcribing the lecture on the CPU), later ones about 9.
-# LLM calls use the GEMINI_API_KEY repository secret, on Gemini's paid tier: 72 calls a run,
-# about $0.12.
+# Gemini uses the paid GEMINI_API_KEY. Costs vary with prompt length and stage cache hits.
+# The separate search benchmark makes no Gemini calls.
 #
 # Actions are pinned to commit SHAs, as in ci.yml.
 
@@ -157,7 +157,10 @@ jobs:
         run: uv run lecture-eval --prepare --gate --modes dense,bm25,hybrid --pause 2 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Compare first and repeated searches with four clients
-        run: uv run python -m lecture_evals.performance --clients 4 --rounds 2 | tee -a "$GITHUB_STEP_SUMMARY"
+        # A generous ceiling for repeats on a shared runner. New queries include CPU inference.
+        run: |
+          uv run python -m lecture_evals.performance --clients 4 --rounds 2 \
+            --repeat-p95-ms 500 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the stage cache
         if: always()
