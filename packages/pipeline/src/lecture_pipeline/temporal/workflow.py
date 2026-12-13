@@ -30,6 +30,7 @@ with workflow.unsafe.imports_passed_through():
         DraftInput,
         FailInput,
         FetchInput,
+        FinishInput,
         IndexInput,
         IngestOutcome,
         PersistInput,
@@ -115,25 +116,12 @@ class ProcessLecture:
             QUEUE_CPU,
             minutes=10,
         )
-        embeddings, (chapters, draft, notes) = await asyncio.gather(
-            self._stage("embed", "embed_segments", timeline, QUEUE_CPU, minutes=30),
-            self._notes(timeline),
-        )
-        # Indexed before the lecture is marked ready, so a ready lecture is searchable.
-        self._progress.done.append(
-            await self._step(
-                ["index"],
-                "index_lecture",
-                IndexInput(lecture_id=request.lecture_id, embeddings=embeddings, notes=notes),
-                StageInfo,
-                QUEUE_CPU,
-                minutes=10,
-            )
-        )
-        await self._step(
-            ["save"],
-            "persist_results",
-            PersistInput(
+        # Keep old histories replayable when an in-flight worker is upgraded.
+        early = workflow.patched("study-before-search-v1")
+
+        async def study() -> PersistInput:
+            chapters, draft, notes = await self._notes(timeline)
+            materials = PersistInput(
                 lecture_id=request.lecture_id,
                 run_id=request.run_id,
                 video_sha256=ingest.video_sha256,
@@ -146,11 +134,44 @@ class ProcessLecture:
                 draft=draft,
                 notes=notes,
                 stages=self._progress.done,
-            ),
-            type(None),
-            QUEUE_CPU,
-            minutes=5,
+                preview=early,
+            )
+            if early:
+                started = workflow.now()
+                await self._step(
+                    ["save"], "persist_results", materials, type(None), QUEUE_CPU, minutes=5
+                )
+                elapsed = (workflow.now() - started).total_seconds()
+                self._progress.done.append(StageInfo(stage="save", seconds=elapsed, cached=False))
+            return materials
+
+        embeddings, materials = await asyncio.gather(
+            self._stage("embed", "embed_segments", timeline, QUEUE_CPU, minutes=30),
+            study(),
         )
+        # Indexed before the lecture is marked ready, so a ready lecture is searchable.
+        self._progress.done.append(
+            await self._step(
+                ["index"],
+                "index_lecture",
+                IndexInput(
+                    lecture_id=request.lecture_id, embeddings=embeddings, notes=materials.notes
+                ),
+                StageInfo,
+                QUEUE_CPU,
+                minutes=10,
+            )
+        )
+        if early:
+            finish = FinishInput(
+                lecture_id=request.lecture_id, run_id=request.run_id, stages=self._progress.done
+            )
+            await self._step(["finish"], "finish_run", finish, type(None), QUEUE_CPU, minutes=5)
+        else:
+            materials.stages = self._progress.done
+            await self._step(
+                ["save"], "persist_results", materials, type(None), QUEUE_CPU, minutes=5
+            )
 
     async def _slides(
         self, request: ProcessInput, ingest: IngestOutcome

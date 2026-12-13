@@ -101,9 +101,12 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
   // A lecture from a link has no video to play until its download has stored one.
   const downloading = lecture.data?.source_url != null && lecture.data.size_bytes === null;
   const media = useMedia(id, status !== undefined && status !== "awaiting_upload" && !downloading);
-  const transcript = useTranscript(id, ready);
-  const slides = useSlides(id, ready);
-  const notes = useNotes(id, ready);
+  const preview = status === "processing" && progress?.progress?.status === "running"
+    && progress.progress.done.some((item) => item.stage === "save") ? progress.run_id : null;
+  const study = ready || Boolean(preview);
+  const transcript = useTranscript(id, study, preview);
+  const slides = useSlides(id, study, preview);
+  const notes = useNotes(id, study, preview);
   useDocumentTitle(lecture.data?.title);
 
   const video = useRef<HTMLVideoElement>(null);
@@ -125,8 +128,8 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
   usePlayerKeys(video);
   // Notes and answers may hold formulas: have KaTeX ready by the time they show.
   useEffect(() => {
-    if (ready) void loadKatex();
-  }, [ready]);
+    if (study) void loadKatex();
+  }, [study]);
   const onDeleted = useCallback(() => {
     setDeleted(true);
     router.replace("/");
@@ -229,8 +232,8 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
       </div>
 
       <aside className="h-[80dvh] min-h-[28rem] lg:sticky lg:top-[5.5rem] lg:h-[calc(100dvh-7.5rem)]">
-        {ready ? (
-          notes.data && transcript.data && slides.data ? (
+        {study ? (
+          notes.data && (!preview || notes.data.run_id === preview) && transcript.data && slides.data ? (
             <StudyPanel
               lecture={info}
               notes={notes.data.notes}
@@ -519,6 +522,11 @@ function StudyPanel({
       onValueChange={setSelected}
       className="h-full gap-0 overflow-hidden rounded-xl border bg-card shadow-sm"
     >
+      {lecture.status === "processing" && (
+        <p role="status" className="border-b bg-muted/50 px-4 py-2 text-sm">
+          Study materials are ready. Search and Ask will open when indexing finishes.
+        </p>
+      )}
       <div className="overflow-x-auto border-b px-2 scrollbar-none">
         <TabsList variant="line" className="h-11 w-full justify-start gap-0">
           <TabsTrigger value="notes" className={trigger}>
@@ -533,7 +541,7 @@ function StudyPanel({
           <TabsTrigger value="quiz" className={trigger}>
             <GraduationCapIcon /> Quiz
           </TabsTrigger>
-          <TabsTrigger value="ask" className={trigger}>
+          <TabsTrigger value="ask" className={trigger} disabled={lecture.status !== "ready"}>
             <MessagesSquareIcon /> Ask
           </TabsTrigger>
         </TabsList>
@@ -543,6 +551,7 @@ function StudyPanel({
       </TabsContent>
       <TabsContent value="transcript" forceMount className={tab}>
         <TranscriptPanel
+          searchable={lecture.status === "ready"}
           lectureId={lecture.id}
           lines={transcript}
           chapters={notes.chapters}
@@ -564,7 +573,7 @@ function StudyPanel({
         <QuizPanel lectureId={lecture.id} quiz={notes.quiz} onSeek={onSeek} />
       </TabsContent>
       <TabsContent value="ask" forceMount className={tab}>
-        <AskPanel scope={scope} onOpen={onOpen} suggestions={suggestions} />
+        {lecture.status === "ready" && <AskPanel scope={scope} onOpen={onOpen} suggestions={suggestions} />}
       </TabsContent>
     </Tabs>
   );

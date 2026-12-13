@@ -82,6 +82,13 @@ class PersistInput(BaseModel):
     draft: StageRef
     notes: StageRef
     stages: list[StageInfo]
+    preview: bool = False
+
+
+class FinishInput(BaseModel):
+    lecture_id: uuid.UUID
+    run_id: uuid.UUID
+    stages: list[StageInfo]
 
 
 class FailInput(BaseModel):

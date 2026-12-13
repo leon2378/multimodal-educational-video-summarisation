@@ -10,9 +10,11 @@ import functools
 import http.server
 import json
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
@@ -21,6 +23,7 @@ from qdrant_client import QdrantClient, models
 
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage, source_key
+from lecture_pipeline import stages as pipeline_stages
 from tests.integration.helpers import ask, upload_lecture, wait_for
 
 pytestmark = pytest.mark.integration
@@ -73,9 +76,43 @@ def test_upload_process_and_read_results(
 
     (run,) = client.get(f"/v1/lectures/{lecture_id}/runs").json()
     assert run["status"] == "succeeded"
-    stages = {s["stage"] for s in run["stages"]}
-    assert stages >= {"probe", "asr", "slides", "notes", "embed", "index"}
+    completed = {s["stage"] for s in run["stages"]}
+    assert completed >= {"probe", "asr", "slides", "notes", "embed", "index"}
     assert run["llm_usage"]["requests"] > 0
+
+
+def test_study_material_precedes_search(
+    processing_client: TestClient, synthetic_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    original = pipeline_stages.embed
+
+    def pause(*args: Any, **kwargs: Any) -> Any:
+        assert release.wait(45)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_stages, "embed", pause)
+    client = processing_client
+    lecture = upload_lecture(client, synthetic_video.read_bytes(), "Preview")
+    url = f"/v1/lectures/{lecture}"
+    run = client.post(f"{url}/process").json()
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            notes = client.get(f"{url}/notes")
+            if notes.status_code == 200:
+                break
+            time.sleep(0.1)
+        assert notes.json()["run_id"] == run["id"]
+        assert client.get(url).json()["status"] == "processing"
+        assert client.get(f"{url}/transcript").json()
+        assert client.get(f"{url}/slides").json()
+        result = client.get("/v1/search", params={"q": "memoisation", "lecture_id": lecture})
+        assert result.json()["hits"] == []
+        assert client.post(f"{url}/ask", json={"question": "What?"}).status_code == 409
+    finally:
+        release.set()
+    assert wait_for(client, lecture)["status"] == "ready"
 
 
 def test_progress_stream_ends_with_the_run(

@@ -62,27 +62,27 @@ export function useMedia(id: string, enabled: boolean) {
   });
 }
 
-export function useTranscript(id: string, enabled: boolean) {
+export function useTranscript(id: string, enabled: boolean, preview: string | null = null) {
   return useQuery({
-    queryKey: key(id, "transcript"),
+    queryKey: preview ? key(id, "transcript", preview) : key(id, "transcript"),
     queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/transcript", path(id))),
     enabled,
     staleTime: RESULTS,
   });
 }
 
-export function useSlides(id: string, enabled: boolean) {
+export function useSlides(id: string, enabled: boolean, preview: string | null = null) {
   return useQuery({
-    queryKey: key(id, "slides"),
+    queryKey: preview ? key(id, "slides", preview) : key(id, "slides"),
     queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/slides", path(id))),
     enabled,
     staleTime: PRESIGNED,
   });
 }
 
-export function useNotes(id: string, enabled: boolean) {
+export function useNotes(id: string, enabled: boolean, preview: string | null = null) {
   return useQuery({
-    queryKey: key(id, "notes"),
+    queryKey: preview ? key(id, "notes", preview) : key(id, "notes"),
     queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/notes", path(id))),
     enabled,
     staleTime: RESULTS,
@@ -181,7 +181,7 @@ export function useThread(threadId: string | null) {
  *  fetch, since EventSource can't send the session token; a dropped connection reconnects, as
  *  EventSource would, until the run ends. */
 export function useProgress(id: string, active: boolean): ProgressEvent | null {
-  const [event, setEvent] = useState<ProgressEvent | null>(null);
+  const [event, setEvent] = useState<{ id: string; data: ProgressEvent } | null>(null);
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -197,7 +197,7 @@ export function useProgress(id: string, active: boolean): ProgressEvent | null {
             { headers: { Accept: "text/event-stream" }, signal: controller.signal },
             (data) => {
               attempt = 0;
-              setEvent(data);
+              setEvent({ id, data });
               if (!fetched && data.progress?.done.some((info) => info.stage === "fetch")) {
                 fetched = true;
                 // A lecture from a link: its video, and the title the site gave it, are in now.
@@ -220,7 +220,7 @@ export function useProgress(id: string, active: boolean): ProgressEvent | null {
     return () => controller.abort();
   }, [id, active, queryClient]);
 
-  return event;
+  return active && event?.id === id ? event.data : null;
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

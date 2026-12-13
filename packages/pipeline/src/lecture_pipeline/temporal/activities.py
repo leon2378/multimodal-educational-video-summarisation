@@ -54,6 +54,7 @@ from lecture_pipeline.temporal.contracts import (
     DraftInput,
     FailInput,
     FetchInput,
+    FinishInput,
     IndexInput,
     IngestOutcome,
     PersistInput,
@@ -235,41 +236,60 @@ class PipelineActivities:
 
     @activity.defn(name="persist_results")
     async def persist_results(self, request: PersistInput) -> None:
-        """Replace the lecture's results in one transaction and mark it ready."""
+        """Publish all study material atomically. A retry must not duplicate the charge."""
         loaded = await asyncio.to_thread(self._load_for_persist, request)
         async with self._sessionmaker()() as session, session.begin():
-            lecture_id = request.lecture_id
+            run = await session.get(PipelineRun, request.run_id, with_for_update=True)
+            if run is None or run.status != RunStatus.RUNNING or run.llm_usage is not None:
+                return
+            lecture = await session.get(Lecture, request.lecture_id)
+            if lecture is None or run.lecture_id != lecture.id:
+                raise ApplicationError("Invalid processing run", non_retryable=True)
             for table in (TranscriptSegmentRow, SlideRow, TimelineSegmentRow, SummaryRow):
-                await session.execute(delete(table).where(table.lecture_id == lecture_id))
+                await session.execute(delete(table).where(table.lecture_id == lecture.id))
             session.add_all(_result_rows(request, loaded))
-
-            lecture = await session.get(Lecture, lecture_id)
-            if lecture is not None:
+            lecture.content_hash = request.video_sha256
+            lecture.duration_s = loaded.info.duration_s
+            run.stages = [info.model_dump() for info in request.stages]
+            run.llm_usage = loaded.usage
+            if loaded.spent_usd:
+                session.add(
+                    UsageEvent(
+                        user_id=lecture.owner_id, kind=UsageKind.LLM, cost_usd=loaded.spent_usd
+                    )
+                )
+            if not request.preview:
                 lecture.status = LectureStatus.READY
-                lecture.content_hash = request.video_sha256
-                lecture.duration_s = loaded.info.duration_s
-            run = await session.get(PipelineRun, request.run_id)
-            if run is not None:
                 run.status = RunStatus.SUCCEEDED
                 run.finished_at = datetime.now(UTC)
-                run.stages = [info.model_dump() for info in request.stages]
-                run.llm_usage = loaded.usage
-            if loaded.spent_usd:
-                # The quotas' ledger, which deleting the lecture leaves alone.
-                owner = lecture.owner_id if lecture is not None else None
-                session.add(
-                    UsageEvent(user_id=owner, kind=UsageKind.LLM, cost_usd=loaded.spent_usd)
-                )
+
+    @activity.defn(name="finish_run")
+    async def finish_run(self, request: FinishInput) -> None:
+        """Only make a lecture searchable once both its study material and index exist."""
+        async with self._sessionmaker()() as session, session.begin():
+            run = await session.get(PipelineRun, request.run_id, with_for_update=True)
+            if run is None or run.status != RunStatus.RUNNING:
+                return
+            lecture = await session.get(Lecture, request.lecture_id)
+            if lecture is None or run.lecture_id != lecture.id or run.llm_usage is None:
+                raise ApplicationError("Study material was not saved", non_retryable=True)
+            lecture.status = LectureStatus.READY
+            run.status = RunStatus.SUCCEEDED
+            run.finished_at = datetime.now(UTC)
+            run.stages = [info.model_dump() for info in request.stages]
 
     @activity.defn(name="mark_failed")
     async def mark_failed(self, request: FailInput) -> None:
         async with self._sessionmaker()() as session, session.begin():
-            run = await session.get(PipelineRun, request.run_id)
-            if run is not None:
-                run.status = RunStatus.FAILED
-                run.finished_at = datetime.now(UTC)
-                run.error = request.error
-                run.stages = [info.model_dump() for info in request.stages]
+            run = await session.get(PipelineRun, request.run_id, with_for_update=True)
+            if run is None or run.status != RunStatus.RUNNING:
+                return
+            if run.lecture_id != request.lecture_id:
+                raise ApplicationError("Invalid processing run", non_retryable=True)
+            run.status = RunStatus.FAILED
+            run.finished_at = datetime.now(UTC)
+            run.error = request.error
+            run.stages = [info.model_dump() for info in request.stages]
             lecture = await session.get(Lecture, request.lecture_id)
             if lecture is not None:
                 lecture.status = LectureStatus.FAILED

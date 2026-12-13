@@ -18,6 +18,7 @@ type Chapters = StudyNotes["chapters"];
  *  `current` is the index of the line playing. */
 export const TranscriptPanel = memo(function TranscriptPanel({
   lectureId,
+  searchable,
   lines,
   chapters,
   current,
@@ -26,6 +27,7 @@ export const TranscriptPanel = memo(function TranscriptPanel({
   onOpen,
 }: {
   lectureId: string;
+  searchable: boolean;
   lines: TranscriptLine[];
   chapters: Chapters;
   current: number;
@@ -53,9 +55,11 @@ export const TranscriptPanel = memo(function TranscriptPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b p-3">
-        <SearchBox placeholder="Search this lecture" onSearch={setQuery} />
-      </div>
+      {searchable && (
+        <div className="border-b p-3">
+          <SearchBox placeholder="Search this lecture" onSearch={setQuery} />
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scroller}

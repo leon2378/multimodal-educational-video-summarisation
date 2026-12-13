@@ -144,6 +144,7 @@ def build_workers(
                     activities.embed_segments,
                     activities.index_lecture,
                     activities.persist_results,
+                    activities.finish_run,
                     activities.mark_failed,
                 ],
                 activity_executor=ThreadPoolExecutor(settings.worker_cpu_concurrency),
