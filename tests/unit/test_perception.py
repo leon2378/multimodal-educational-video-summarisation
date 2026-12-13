@@ -35,6 +35,19 @@ def test_slides_and_camera_shots_are_told_apart() -> None:
     assert not is_slide(gray(synthetic.camera()), config)
 
 
+def test_brightness_uses_the_centre_and_includes_the_exact_share() -> None:
+    config = DetectorConfig(bright_level=200, slide_bright_share=0.5)
+    pixels = np.full((9, 13), 255, dtype=np.uint8)
+    centre = pixels[1:-1, 2:-2]
+    centre[:] = 200
+    centre.flat[:31] = 201
+    assert not is_slide(pixels, config)
+    centre.flat[31] = 201
+    assert is_slide(pixels, config)
+    assert is_slide(np.array([[201, 200]], dtype=np.uint8), config)
+    assert not is_slide(np.empty((0, 0), dtype=np.uint8), config)
+
+
 def test_a_build_step_is_close_and_a_new_slide_is_far() -> None:
     a, built, b = (
         difference_hash(gray(image))

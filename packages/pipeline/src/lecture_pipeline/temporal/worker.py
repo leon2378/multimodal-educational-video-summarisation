@@ -104,12 +104,13 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
             model_id=pipeline.whisper_model_id,
             device=pipeline.whisper_device,
             compute_type=pipeline.whisper_compute_type,
+            batch_size=pipeline.whisper_batch_size,
             language=pipeline.whisper_language,
         )
         resources.transcriber = (
             ModalTranscriber(config, pipeline.modal_asr_app)
             if pipeline.transcriber == "modal"
-            else FasterWhisperTranscriber(config)
+            else FasterWhisperTranscriber(config, keep_loaded=pipeline.whisper_keep_loaded)
         )
     return resources
 
@@ -237,6 +238,8 @@ async def run(queues: Sequence[str]) -> None:
     try:
         await asyncio.gather(*(worker.run() for worker in workers))
     finally:
+        if resources.transcriber is not None:
+            resources.transcriber.close()
         if resources.chapter_pool is not None:
             resources.chapter_pool.shutdown(wait=True, cancel_futures=True)
         observed.shutdown()
