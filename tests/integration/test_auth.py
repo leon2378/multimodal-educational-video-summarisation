@@ -7,6 +7,7 @@ tests/unit/test_auth.py). Subjects are unique to each test, so quotas start from
 import asyncio
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -163,6 +164,22 @@ def test_uploads_are_limited_per_day_except_for_admins(api: TestClient) -> None:
     assert (usage["uploads_today"], usage["uploads_per_day"]) == (2, 2)
     for _ in range(3):
         new_lecture(api, "admin")
+
+
+def test_parallel_uploads_cannot_both_claim_the_last_slot(api: TestClient) -> None:
+    alice = who("alice")
+    new_lecture(api, alice)
+
+    def upload(_: int) -> int:
+        response = api.post(
+            "/v1/lectures",
+            json={"title": "x", "filename": "x.mp4", "content_type": "video/mp4"},
+            headers=as_(alice),
+        )
+        return response.status_code
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert sorted(pool.map(upload, range(3))) == [201, 429, 429]
 
 
 def test_a_file_over_the_size_limit_doesnt_use_up_an_upload(api: TestClient) -> None:

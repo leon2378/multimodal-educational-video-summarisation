@@ -1,0 +1,29 @@
+# One process per CPU TEI endpoint. Concurrent calls can mix up responses in 1.9.4.
+# Wait for the first model download before starting the second server on the same volume.
+services:
+  api:
+    environment:
+      SEARCH_MODE: hybrid
+      EMBEDDING_CONCURRENCY: "1"
+  cpu-worker:
+    environment:
+      EMBEDDINGS_URL: http://embeddings-index:80
+      EMBEDDING_CONCURRENCY: "1"
+    depends_on:
+      embeddings-index:
+        condition: service_healthy
+  embeddings-index:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9.4
+    command: ["--model-id", "Qwen/Qwen3-Embedding-0.6B", "--revision", "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3", "--max-batch-tokens", "4096"]
+    ports:
+      - "127.0.0.1:8083:80"
+    volumes:
+      - tei-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:80/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 120  # the first start downloads the model
+    depends_on:
+      embeddings:
+        condition: service_healthy

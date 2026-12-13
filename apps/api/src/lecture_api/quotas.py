@@ -4,8 +4,9 @@ Counted per UTC day from the usage ledger (`usage_events`), which records each l
 question asked and LLM bill as it happens: a user's questions and lectures, and the day's LLM
 spend, from each answer's tokens (priced by lecture_llm.pricing) and each processing run's
 recorded cost (written by the worker). Deleting a lecture or a conversation leaves the ledger
-alone, so it gives nothing back. A limit answers 429 with Retry-After. The checks are soft: two
-requests at the same moment can both pass. Admins and the local user have no limits
+alone, so it gives nothing back. A limit answers 429 with Retry-After. Lock each user through
+the ledger insert. The shared budget counts settled bills, so in-flight calls may exceed it.
+Admins and the local user have no limits
 (docs/adr/0009-clerk-sign-in-and-quotas.md).
 """
 
@@ -20,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lecture_api.auth import Viewer
-from lecture_core.models import UsageEvent, UsageKind
+from lecture_core.models import UsageEvent, UsageKind, User
 from lecture_core.settings import Settings
 from lecture_llm.pricing import text_cost_usd
 
@@ -44,6 +45,7 @@ async def check_question(
 ) -> None:
     if viewer.user is None or not viewer.limited:
         return
+    await session.scalar(select(User.id).where(User.id == viewer.user.id).with_for_update())
     now = now or datetime.now(UTC)
     asked = await _questions_since(session, viewer.user.id, now - timedelta(minutes=1))
     if asked >= settings.quota_questions_per_minute:
@@ -66,6 +68,7 @@ async def check_upload(
 ) -> None:
     if viewer.user is None or not viewer.limited:
         return
+    await session.scalar(select(User.id).where(User.id == viewer.user.id).with_for_update())
     now = now or datetime.now(UTC)
     uploaded = await _uploads_since(session, viewer.user.id, _day_start(now))
     if uploaded >= settings.quota_uploads_per_day:
