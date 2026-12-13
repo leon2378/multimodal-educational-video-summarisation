@@ -8,19 +8,49 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { StudyNotes } from "@/lib/api";
 import { notesToMarkdown, slugify } from "@/lib/notes";
+import { anki } from "@/lib/study";
+import { toast } from "sonner";
 
 import { Latex, SectionLabel, TimeChip, useStoredState } from "./common";
 
 type Seek = (seconds: number) => void;
 
-export function downloadNotes(notes: StudyNotes, title: string) {
-  const blob = new Blob([notesToMarkdown(notes, title)], { type: "text/markdown;charset=utf-8" });
+function download(text: string, file: string, mime: string) {
+  const blob = new Blob([text], { type: mime + ";charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${slugify(title)}.md`;
+  link.download = file;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+export function downloadNotes(notes: StudyNotes, title: string) {
+  download(notesToMarkdown(notes, title), slugify(title) + ".md", "text/markdown");
+}
+
+function printNotes(notes: StudyNotes, title: string) {
+  const popup = window.open("", "_blank");
+  if (!popup) {
+    toast.error("Allow pop-ups to print these notes.");
+    return;
+  }
+  popup.opener = null;
+  const page = popup.document;
+  page.title = title;
+  const article = page.createElement("article");
+  article.style.cssText = "font: 12pt/1.6 system-ui; max-width: 46rem; margin: auto; overflow-wrap:anywhere";
+  for (const line of notesToMarkdown(notes, title).split("\n")) {
+    if (!line) continue;
+    const heading = line.match(/^(#{1,3}) /);
+    const element = page.createElement(heading ? "h" + heading[1]!.length : "p");
+    element.textContent = line.slice(heading?.[0].length ?? 0).replaceAll("**", "");
+    element.style.breakInside = "avoid";
+    if (heading) element.style.breakAfter = "avoid";
+    article.append(element);
+  }
+  page.body.append(article);
+  popup.print();
 }
 
 /** The summary, chapters (the one playing marked), key concepts and formulas. */
@@ -74,6 +104,14 @@ export const NotesPanel = memo(function NotesPanel({
           </div>
         </div>
         <p className="leading-relaxed">{notes.tldr}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="xs" variant="outline" onClick={() => printNotes(notes, title)}>Print / PDF</Button>
+          {notes.concepts.length + notes.quiz.length > 0 && (
+            <Button size="xs" variant="outline" onClick={() =>
+              download(anki(notes), slugify(title) + "-anki.txt", "text/plain")
+            }>Export Anki</Button>
+          )}
+        </div>
       </section>
 
       <section>
@@ -165,6 +203,7 @@ export const QuizPanel = memo(function QuizPanel({
   onSeek: Seek;
 }) {
   const [marks, setMarks] = useStoredState<Record<number, Mark>>(`quiz:${lectureId}`, {});
+  const [practice, setPractice] = useState(false);
   const [shown, setShown] = useState<Set<number>>(new Set());
   const top = useRef<HTMLDivElement>(null);
   const knew = Object.values(marks).filter((mark) => mark === "knew").length;
@@ -173,6 +212,7 @@ export const QuizPanel = memo(function QuizPanel({
 
   const mark = (index: number, value: Mark) => setMarks({ ...marks, [index]: value });
   const reset = () => {
+    setPractice(false);
     setMarks({});
     setShown(new Set());
     top.current?.scrollIntoView({ block: "nearest" });
@@ -208,10 +248,17 @@ export const QuizPanel = memo(function QuizPanel({
         </p>
       </div>
 
+      {(review > 0 || practice) && (
+        <Button size="sm" variant="outline" onClick={() => { setPractice(!practice); setShown(new Set()); }}>
+          {practice ? "All questions" : "Practise missed questions (" + review + ")"}
+        </Button>
+      )}
+      {practice && review === 0 && <p role="status">All missed questions reviewed.</p>}
       <ol className="flex flex-col gap-3">
         {quiz.map((question, index) => {
           const marked = marks[index];
-          const open = shown.has(index) || marked !== undefined;
+          if (practice && marked !== "review") return null;
+          const open = shown.has(index) || (!practice && marked !== undefined);
           return (
             <li
               key={index}

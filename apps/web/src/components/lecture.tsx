@@ -84,6 +84,8 @@ import { NotesPanel, QuizPanel, downloadNotes } from "./notes";
 import { ChapterRail, KeyHints, usePlayerKeys } from "./player";
 import { ProcessingPanel, RunsDialog, type RefreshStage, refreshStages, useStartProcessing } from "./processing";
 import { stageLabel } from "@/lib/stages";
+import { deckKey } from "@/lib/study";
+import { Flashcards } from "./review";
 import { Filmstrip, SlidesPanel } from "./slides";
 import { TranscriptPanel } from "./transcript";
 
@@ -529,6 +531,9 @@ function StudyPanel({
   const scope = useMemo(() => ({ kind: "lecture", id: lecture.id }) as const, [lecture.id]);
   const suggestions = useMemo(() => suggest(notes), [notes]);
   const [selected, setSelected] = useState("notes");
+  const { user, pending } = useAccount();
+  const revision = useMemo(() => deckKey([notes.quiz, notes.concepts]), [notes]);
+  const deck = [user?.id ?? "local", lecture.id, revision].join(":");
   const tab = "min-h-0 flex-1 data-[state=inactive]:hidden";
   // Words only where the panel is narrow (a phone, or beside the video on a smaller laptop),
   // so all five tabs fit.
@@ -588,7 +593,12 @@ function StudyPanel({
         />
       </TabsContent>
       <TabsContent value="quiz" forceMount className={`${tab} overflow-y-auto`}>
-        <QuizPanel lectureId={lecture.id} quiz={notes.quiz} onSeek={onSeek} />
+        {!pending && (
+          <div key={deck}>
+            <Flashcards deck={deck} notes={notes} onSeek={onSeek} />
+            <QuizPanel lectureId={deck} quiz={notes.quiz} onSeek={onSeek} />
+          </div>
+        )}
       </TabsContent>
       <TabsContent value="ask" forceMount className={tab}>
         {lecture.status === "ready" && <AskPanel scope={scope} onOpen={onOpen} suggestions={suggestions} />}
