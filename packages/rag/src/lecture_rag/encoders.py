@@ -23,10 +23,7 @@ if TYPE_CHECKING:
 
 # Qwen3-Embedding works best with a task instruction on the query (not on the passages, so
 # changing it doesn't mean re-embedding anything).
-QUERY_INSTRUCTION = (
-    "Instruct: Given a student's question about a lecture, retrieve the passage of the lecture "
-    "that answers it\nQuery:"
-)
+QUERY_INSTRUCTION = "Instruct: Retrieve the lecture passage answering the question.\nQuery:"
 
 
 class SparseVector(BaseModel):
