@@ -294,7 +294,8 @@ def test_pipeline_runs_end_to_end_then_entirely_from_cache(
     assert result.dropped == ["concept 'ghost': unknown segment 's999'"] * 2
     assert (result.run.slides, result.run.timeline_segments) == (2, 4)
     assert result.run.parallel_asr is parallel
-    assert result.run.elapsed_s is not None and result.run.elapsed_s >= 0
+    assert result.run.elapsed_s is not None
+    assert result.run.elapsed_s >= 0
     assert result.run.llm_usage.requests == len(fake_llm.calls)
 
     calls = len(fake_llm.calls)
