@@ -62,7 +62,7 @@ export type StageState = "done" | "running" | "pending";
 export interface RunSummary {
   done: number;
   total: number;
-  /** 0 to 100. A finished run is 100 even though "save" is never reported done. */
+  /** A finished run is 100%, including older runs without a separate save event. */
   percent: number;
   state: (stage: string) => StageState;
   info: (stage: string) => StageInfo | undefined;

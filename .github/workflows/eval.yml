@@ -70,9 +70,6 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
-      - name: Make room
-        # SDKs the runner ships with and this job doesn't use; images and models need the space.
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       - run: uv sync --locked
       - name: Check Python before spending the evaluation budget
         if: github.event_name == 'pull_request'
@@ -80,6 +77,10 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
           uv run mypy
+
+      - name: Make room
+        # SDKs the runner ships with and this job doesn't use; images and models need the space.
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
 
       - name: Restore the speech model
         id: whisper

@@ -15,7 +15,7 @@ from lecture_evals.golden import GoldenQuestion, GoldenSet
 
 def draft(base: GoldenSet, queries: Iterable[str | None]) -> GoldenSet:
     seen = {q.question.casefold() for q in base.questions}
-    questions = []
+    questions: list[GoldenQuestion] = []
     for query in queries:
         text = " ".join((query or "").split())
         if not text or text.casefold() in seen:
