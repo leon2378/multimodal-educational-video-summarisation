@@ -16,6 +16,7 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from lecture_core.processing import (
+        CANCEL_SIGNAL,
         PROGRESS_QUERY,
         QUEUE_CPU,
         QUEUE_GPU,
@@ -36,6 +37,7 @@ with workflow.unsafe.imports_passed_through():
         PersistInput,
         ReadSlidesInput,
         SlidesInput,
+        StageInput,
         StageOutcome,
         StageRef,
         TimelineInput,
@@ -46,10 +48,22 @@ with workflow.unsafe.imports_passed_through():
 NON_RETRYABLE = ["MediaError", "FetchError"]
 
 
+class _Stopped(Exception):
+    pass
+
+
 @workflow.defn(name=WORKFLOW)
 class ProcessLecture:
     def __init__(self) -> None:
         self._progress = Progress()
+        self._stops: set[str] = set()
+        self._run_id = ""
+        self._revisions: dict[str, str] = {}
+
+    @workflow.signal(name=CANCEL_SIGNAL)
+    def cancel_run(self, run_id: str) -> None:
+        # A delayed request for an earlier run must never stop its replacement.
+        self._stops.add(run_id)
 
     @workflow.query(name=PROGRESS_QUERY)
     def progress(self) -> Progress:
@@ -57,10 +71,12 @@ class ProcessLecture:
 
     @workflow.run
     async def run(self, request: ProcessInput) -> Progress:
+        self._run_id = str(request.run_id)
+        self._revisions = request.revisions
         try:
             await self._pipeline(request)
-        except ActivityError as error:
-            message = str(error.cause or error)
+        except (ActivityError, _Stopped) as error:
+            message = str(error.cause or error) if isinstance(error, ActivityError) else str(error)
             self._progress.status, self._progress.error = "failed", message
             self._progress.running = []
             await workflow.execute_activity(
@@ -164,7 +180,10 @@ class ProcessLecture:
         )
         if early:
             finish = FinishInput(
-                lecture_id=request.lecture_id, run_id=request.run_id, stages=self._progress.done
+                lecture_id=request.lecture_id,
+                run_id=request.run_id,
+                stages=self._progress.done,
+                revisions=request.revisions,
             )
             await self._step(["finish"], "finish_run", finish, type(None), QUEUE_CPU, minutes=5)
         else:
@@ -221,11 +240,13 @@ class ProcessLecture:
         self,
         label: str,
         activity: str,
-        arg: Any,
+        arg: StageInput,
         queue: str,
         minutes: int,
         heartbeat_minutes: int | None = None,
     ) -> StageRef:
+        if label in self._revisions:
+            arg = arg.model_copy(update={"revision": self._revisions[label]})
         outcome = await self._step(
             [label], activity, arg, StageOutcome, queue, minutes, heartbeat_minutes
         )
@@ -242,6 +263,9 @@ class ProcessLecture:
         minutes: int,
         heartbeat_minutes: int | None = None,
     ) -> T:
+        # Replacement of the index is the commit point. Once started, always finish it.
+        if self._run_id in self._stops and activity != "finish_run":
+            raise _Stopped("Processing cancelled at a stage boundary.")
         self._progress.running += labels
         try:
             result: T = await workflow.execute_activity(

@@ -106,3 +106,14 @@ def test_compute_gets_the_key_for_its_files() -> None:
 
     assert seen == [result.key]
     assert store.objects[f"artifacts/asr/{result.key}/audio.flac"] == b"fLaC"
+
+
+def test_refresh_is_isolated_and_idempotent() -> None:
+    store = InMemoryStore()
+    default, refresh = StageCache(store), StageCache(store, "revision-one")
+    original = default.run(ASR, INPUTS, Transcript, lambda _: Transcript(text="original"))
+    replaced = refresh.run(ASR, INPUTS, Transcript, lambda _: Transcript(text="new"))
+    assert original.key != replaced.key
+    retry = refresh.get(ASR, INPUTS, Transcript)
+    assert retry is not None and retry.output.text == "new"
+    assert default.load("asr", original.key, Transcript).output.text == "original"

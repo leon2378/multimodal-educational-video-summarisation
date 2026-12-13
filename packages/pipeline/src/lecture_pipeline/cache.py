@@ -47,13 +47,18 @@ class StageResult[T: BaseModel]:
 
 
 class StageCache:
-    def __init__(self, store: ArtifactStore) -> None:
+    def __init__(self, store: ArtifactStore, revision: str | None = None) -> None:
         self._store = store
+        self._revision = revision
+
+    def _inputs(self, inputs: Mapping[str, str]) -> Mapping[str, str]:
+        # Only the selected stage gets a new namespace. Retries keep the same one.
+        return {**inputs, "revision": self._revision} if self._revision else inputs
 
     def get[T: BaseModel](
         self, spec: StageSpec, inputs: Mapping[str, str], output_type: type[T]
     ) -> StageResult[T] | None:
-        return self._read(spec.name, cache_key(spec, inputs), output_type)
+        return self._read(spec.name, cache_key(spec, self._inputs(inputs)), output_type)
 
     def load[T: BaseModel](self, stage: str, key: str, output_type: type[T]) -> StageResult[T]:
         """A stored result by its key: how Temporal activities hand results to each other."""
@@ -78,6 +83,7 @@ class StageCache:
         Two workers racing on the same key both compute and write the same artifact.
         That wastes work but is safe, since the output depends only on the key.
         """
+        inputs = self._inputs(inputs)
         key = cache_key(spec, inputs)
         if (hit := self._read(spec.name, key, output_type)) is not None:
             return hit

@@ -82,7 +82,8 @@ import { StatusBadge, loadKatex, useDocumentTitle } from "./common";
 import { DeleteLectureDialog, deleteBlocked } from "./delete-lecture";
 import { NotesPanel, QuizPanel, downloadNotes } from "./notes";
 import { ChapterRail, KeyHints, usePlayerKeys } from "./player";
-import { ProcessingPanel, RunsDialog, useStartProcessing } from "./processing";
+import { ProcessingPanel, RunsDialog, type RefreshStage, refreshStages, useStartProcessing } from "./processing";
+import { stageLabel } from "@/lib/stages";
 import { Filmstrip, SlidesPanel } from "./slides";
 import { TranscriptPanel } from "./transcript";
 
@@ -186,6 +187,7 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
       <div className="flex min-w-0 flex-col gap-5">
         <LectureHeader
           lecture={info}
+          activeRun={status === "processing" ? progress?.run_id : null}
           notes={notes.data?.notes}
           slideCount={slides.data?.length}
           time={time}
@@ -256,12 +258,14 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
 
 function LectureHeader({
   lecture,
+  activeRun,
   notes,
   slideCount,
   time,
   onDeleted,
 }: {
   lecture: Lecture;
+  activeRun: string | null | undefined;
   notes: StudyNotes | undefined;
   slideCount: number | undefined;
   time: number;
@@ -274,7 +278,8 @@ function LectureHeader({
   const [history, setHistory] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const { start } = useStartProcessing(lecture.id);
+  const { start, stop, busy } = useStartProcessing(lecture.id);
+  const [refresh, setRefresh] = useState<RefreshStage | "">("");
   const ready = lecture.status === "ready";
   // Someone else's public lecture reads the same, without the controls that change it.
   const mine = account.canChange(lecture);
@@ -380,8 +385,13 @@ function LectureHeader({
                 <HistoryIcon /> Processing history
               </DropdownMenuItem>
               {((ready && mine) || (account.auth && account.admin)) && <DropdownMenuSeparator />}
+              {mine && activeRun && (
+                <DropdownMenuItem disabled={busy} onSelect={() => void stop(activeRun)}>
+                  Stop after current stage
+                </DropdownMenuItem>
+              )}
               {ready && mine && (
-                <DropdownMenuItem onSelect={() => setConfirm(true)}>
+                <DropdownMenuItem onSelect={() => { setRefresh(""); setConfirm(true); }}>
                   <RotateCcwIcon /> Process again
                 </DropdownMenuItem>
               )}
@@ -416,13 +426,21 @@ function LectureHeader({
           <AlertDialogHeader>
             <AlertDialogTitle>Process this lecture again?</AlertDialogTitle>
             <AlertDialogDescription>
-              Stages whose inputs haven&apos;t changed come from the cache, so this is quick unless the pipeline has
-              changed. The notes and Q&amp;A are unavailable until it finishes.
+              Reuse saved work or refresh one stage and its dependent results. A refresh can
+              incur model charges. Q&amp;A will pause until indexing finishes.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <label className="grid gap-2 text-sm">
+            Processing options
+            <select className="rounded-md border bg-background p-2" value={refresh}
+              onChange={(e) => setRefresh(e.target.value as RefreshStage | "")}>
+              <option value="">Reuse saved stages</option>
+              {refreshStages.map((stage) => <option key={stage} value={stage}>{stageLabel(stage)}</option>)}
+            </select>
+          </label>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void start()}>Process again</AlertDialogAction>
+            <AlertDialogAction onClick={() => void start(refresh || undefined)}>Process again</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

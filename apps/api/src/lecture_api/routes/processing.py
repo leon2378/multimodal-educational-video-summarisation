@@ -27,11 +27,13 @@ from lecture_api.deps import SessionDep, SettingsDep, TemporalDep
 from lecture_api.schemas import ProgressEvent, RunOut
 from lecture_core.models import Lecture, LectureStatus, PipelineRun, RunStatus
 from lecture_core.processing import (
+    CANCEL_SIGNAL,
     PROGRESS_QUERY,
     QUEUE_CPU,
     WORKFLOW,
     ProcessInput,
     Progress,
+    RefreshStage,
     StageInfo,
     workflow_id,
 )
@@ -48,6 +50,7 @@ async def process(
     session: SessionDep,
     temporal: TemporalDep,
     settings: SettingsDep,
+    refresh: RefreshStage | None = None,
 ) -> RunOut:
     """Idempotent: while a run is in progress, asking again returns that run. Only the
     lecture's owner (or an admin) can start one."""
@@ -58,6 +61,15 @@ async def process(
     if lecture.status not in _PROCESSABLE:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Lecture is {lecture.status}.")
 
+    # A targeted refresh stays in effect on later runs. A failed refresh never replaces
+    # a successful revision. Versions still change with the model or prompt.
+    stages = await session.scalar(
+        select(PipelineRun.stages)
+        .where(PipelineRun.lecture_id == lecture_id, PipelineRun.status == RunStatus.SUCCEEDED)
+        .order_by(PipelineRun.started_at.desc())
+        .limit(1)
+    )
+    revisions = {s["stage"]: s["revision"] for s in stages or [] if s.get("revision")}
     previous_status = lecture.status
     run = PipelineRun(lecture_id=lecture_id, workflow_id=workflow_id(lecture_id), stages=[])
     session.add(run)
@@ -72,7 +84,11 @@ async def process(
         raise
 
     max_bytes = quotas.upload_limit(viewer, settings)
-    await start_workflow(session, temporal, lecture, run, previous_status, max_bytes=max_bytes)
+    if refresh:
+        revisions[refresh] = str(run.id)
+    await start_workflow(
+        session, temporal, lecture, run, previous_status, max_bytes=max_bytes, revisions=revisions
+    )
     await session.refresh(run)
     return RunOut.model_validate(run)
 
@@ -86,6 +102,7 @@ async def start_workflow(
     *,
     max_bytes: int,
     title_from_source: bool = False,
+    revisions: dict[str, str] | None = None,
 ) -> None:
     """Start the workflow for a run already saved, the lecture marked processing. A lecture
     given as a link is downloaded first, up to `max_bytes`. If Temporal can't be reached, the
@@ -97,6 +114,7 @@ async def start_workflow(
         source_url=lecture.source_url,
         max_bytes=max_bytes,
         title_from_source=title_from_source,
+        revisions=revisions or {},
     )
     try:
         await temporal.start_workflow(
@@ -114,6 +132,28 @@ async def start_workflow(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Processing is unavailable right now."
         ) from error
+
+
+@router.post("/{lecture_id}/runs/{run_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
+async def cancel_run(
+    lecture_id: uuid.UUID,
+    run_id: uuid.UUID,
+    session: SessionDep,
+    temporal: TemporalDep,
+    viewer: SignedInDep,
+) -> RunOut:
+    """Request a stop before the next stage. Index replacement always finishes once started."""
+    await own_lecture(session, lecture_id, viewer)
+    run = await _running_run(session, lecture_id)
+    if run is None or run.id != run_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This run is no longer active.")
+    try:
+        await temporal.get_workflow_handle(run.workflow_id).signal(
+            CANCEL_SIGNAL, str(run_id), rpc_timeout=timedelta(seconds=5)
+        )
+    except RPCError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Could not signal run.") from error
+    return RunOut.model_validate(run)
 
 
 @router.get("/{lecture_id}/runs")

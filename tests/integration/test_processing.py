@@ -242,3 +242,46 @@ def test_a_link_that_cant_be_downloaded_fails_with_the_reason(
     assert (done["status"], done["title"]) == ("failed", "Missing")
     (run,) = client.get(f"/v1/lectures/{created['id']}/runs").json()
     assert "Nothing was found at that link." in run["error"]
+
+
+def test_stage_refresh_is_scoped_and_reused(
+    processing_client: TestClient, synthetic_video: Path
+) -> None:
+    client = processing_client
+    lecture = upload_lecture(client, synthetic_video.read_bytes(), "Refresh")
+    url = f"/v1/lectures/{lecture}"
+    for suffix in ("", "?refresh=embed", ""):
+        assert client.post(f"{url}/process{suffix}").status_code == 202
+        assert wait_for(client, lecture)["status"] == "ready"
+    latest, refreshed, _ = client.get(f"{url}/runs").json()
+    cached = {stage["stage"]: stage["cached"] for stage in refreshed["stages"]}
+    assert cached["asr"] and cached["draft_notes"] and not cached["embed"]
+    assert next(s for s in latest["stages"] if s["stage"] == "embed")["cached"]
+    assert client.post(f"{url}/runs/{latest['id']}/cancel").status_code == 409
+    assert client.post(f"{url}/process?refresh=invalid").status_code == 422
+
+
+def test_stop_only_the_requested_run(
+    processing_client: TestClient, synthetic_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = processing_client
+    lecture = upload_lecture(client, synthetic_video.read_bytes(), "Stop")
+    url = f"/v1/lectures/{lecture}"
+    entered, release = threading.Event(), threading.Event()
+    original = pipeline_stages.probe
+
+    def pause(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(30)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_stages, "probe", pause)
+    run = client.post(f"{url}/process").json()
+    try:
+        assert entered.wait(30)
+        assert client.post(f"{url}/runs/{uuid.uuid4()}/cancel").status_code == 409
+        assert client.post(f"{url}/runs/{run['id']}/cancel").status_code == 202
+    finally:
+        release.set()
+    assert wait_for(client, lecture)["status"] == "failed"
+    assert "cancelled" in client.get(f"{url}/runs").json()[0]["error"]

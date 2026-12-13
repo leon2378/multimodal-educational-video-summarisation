@@ -3077,6 +3077,33 @@
               "title": "Lecture Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "asr",
+                    "slides",
+                    "ocr",
+                    "read_slides",
+                    "timeline",
+                    "chapters",
+                    "draft_notes",
+                    "notes",
+                    "embed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Refresh"
+            }
           }
         ],
         "responses": {
@@ -3149,6 +3176,60 @@
           }
         },
         "summary": "List Runs",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/v1/lectures/{lecture_id}/runs/{run_id}/cancel": {
+      "post": {
+        "description": "Request a stop before the next stage. Index replacement always finishes once started.",
+        "operationId": "cancel_run_v1_lectures__lecture_id__runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lecture Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Run",
         "tags": [
           "processing"
         ]
