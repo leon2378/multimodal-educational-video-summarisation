@@ -30,8 +30,15 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check --output-format=github .
-      - run: uv run ruff format --check .
+      - run: uv run ruff format --diff .
+        if: ${{ !cancelled() }}
       - run: uv run mypy
+        if: ${{ !cancelled() }}
+      - name: Validate CPU and GPU service layouts
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose -f infra/compose.yaml -f infra/compose.cpu.yaml --profile app config --quiet
+          docker compose -f infra/compose.yaml -f infra/compose.gpu.yaml --profile app --profile gpu config --quiet
 
   test:
     name: Tests
@@ -48,6 +55,11 @@ jobs:
       # Integration tests start Postgres and SeaweedFS with testcontainers. CI=true makes them
       # fail rather than skip if Docker is unavailable.
       - run: uv run pytest
+      - name: Show API contract changes on failure
+        if: failure()
+        run: |
+          uv run python -m lecture_api.openapi > "$RUNNER_TEMP/openapi.json"
+          diff -u apps/web/openapi.json "$RUNNER_TEMP/openapi.json"
 
   audit:
     name: Dependency audit
@@ -87,7 +99,9 @@ jobs:
       # API by tests/unit/test_openapi_snapshot.py).
       - run: pnpm run gen:api && git diff --exit-code -- src/lib/api/schema.d.ts
       - run: pnpm run typecheck
+        if: ${{ !cancelled() }}
       - run: pnpm run test
+        if: ${{ !cancelled() }}
       - run: pnpm run build
       - run: pnpm audit --audit-level high
 
