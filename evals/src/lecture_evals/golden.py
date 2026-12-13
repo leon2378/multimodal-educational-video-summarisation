@@ -74,6 +74,8 @@ class GoldenSet(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.status == "needs-review":
+            raise ValueError("Review draft questions and label their evidence before scoring")
         ids = [q.id for q in self.questions]
         if len(set(ids)) != len(ids):
             raise ValueError("question ids must be unique")
