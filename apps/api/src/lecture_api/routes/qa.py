@@ -340,7 +340,7 @@ async def _answer(
         usage = usage + used
         answer.search_query = query
         hits = await run_in_threadpool(
-            searcher.search,
+            searcher.search_course if scope.course_id is not None else searcher.search,
             query,
             lecture_ids=scope.lecture_ids,
             limit=settings.qa_passages,

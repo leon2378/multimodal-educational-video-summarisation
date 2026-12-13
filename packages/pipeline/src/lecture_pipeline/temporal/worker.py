@@ -55,6 +55,7 @@ class WorkerSettings(BaseSettings):
 
     # Source videos are downloaded here once per worker, named by their SHA-256.
     worker_media_dir: Path = Path(tempfile.gettempdir()) / "lecture-media"
+    chunk_overlap_words: int = Field(default=0, ge=0, le=40)
     worker_cpu_concurrency: int = 4
     worker_llm_concurrency: int = 4
     worker_chapter_concurrency: int = Field(default=2, ge=1, le=8)
@@ -70,6 +71,7 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
         if traced:
             telemetry.trace_queries(engine.sync_engine)
         resources.sessionmaker = create_sessionmaker(engine)
+        resources.overlap_words = worker.chunk_overlap_words
         search = SearchServices.from_settings(settings)
         resources.search = SearchResources(search.index, search.dense, search.sparse)
         pipeline = PipelineSettings()

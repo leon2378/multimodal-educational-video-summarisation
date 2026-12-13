@@ -104,6 +104,7 @@ class Resources:
     ocr: SlideOCR = field(default_factory=SlideOCR)
     slide_reader: stages.SlideReaderMode = "routed"
     fetch: FetchSettings = field(default_factory=FetchSettings)
+    overlap_words: int = 0
 
 
 # What a fetched video is stored as, by the extension yt-dlp gave it.
@@ -221,7 +222,10 @@ class PipelineActivities:
         search = self._search()
         timeline_result = self._load(timeline, Timeline)
         return _outcome(
-            "embed", lambda: stages.embed(self.ctx, timeline_result, search.dense, search.sparse)
+            "embed",
+            lambda: stages.embed(
+                self.ctx, timeline_result, search.dense, search.sparse, self.resources.overlap_words
+            ),
         )
 
     @activity.defn(name="index_lecture")

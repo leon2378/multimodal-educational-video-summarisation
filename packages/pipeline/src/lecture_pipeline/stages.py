@@ -366,20 +366,28 @@ def notes(
 
 
 def embed(
-    ctx: Context, timeline: StageResult[Timeline], dense: DenseEncoder, sparse: SparseEncoder
+    ctx: Context,
+    timeline: StageResult[Timeline],
+    dense: DenseEncoder,
+    sparse: SparseEncoder,
+    overlap_words: int = 0,
 ) -> StageResult[ChunkEmbeddings]:
     """Dense and BM25 vectors for each segment's chunk, ready to index for search."""
     spec = StageSpec(
         "embed",
         "1",
         model=dense.model_id,
-        params={"sparse": sparse.model_id, "chunking": CHUNKING_VERSION},
+        params={
+            "sparse": sparse.model_id,
+            "chunking": CHUNKING_VERSION,
+            **({"overlap_words": overlap_words} if overlap_words else {}),
+        },
     )
     return ctx.cache.run(
         spec,
         {"timeline": timeline.key},
         ChunkEmbeddings,
-        lambda _key: embed_chunks(build_chunks(timeline.output), dense, sparse),
+        lambda _key: embed_chunks(build_chunks(timeline.output, overlap_words), dense, sparse),
     )
 
 
