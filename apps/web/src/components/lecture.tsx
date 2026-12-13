@@ -113,6 +113,11 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
   useDocumentTitle(lecture.data?.title);
 
   const video = useRef<HTMLVideoElement>(null);
+  const [fallback, setFallback] = useState<string>();
+  const hash = lecture.data?.content_hash;
+  const hls = process.env.NEXT_PUBLIC_HLS === "true" && ready && lecture.data?.visibility === "public"
+    && hash && /^[a-f0-9]{64}$/.test(hash) && fallback !== hash
+    ? "/hls/" + hash + "/master.m3u8" : null;
   const [time, setTime] = useState(0);
   const seek = useCallback<Seek>((seconds) => {
     const player = video.current;
@@ -199,7 +204,9 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
           {media.data ? (
             <video
               ref={video}
-              src={media.data.url}
+              key={hls ?? id}
+              src={hls ? undefined : media.data.url}
+              onError={() => { if (hls && hash) setFallback(hash); }}
               // The first slide until it plays, rather than a black box.
               poster={slides.data?.[0]?.image_url}
               controls
@@ -208,12 +215,17 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
               className="aspect-video w-full"
               onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
               onLoadedMetadata={() => {
-                if (start !== undefined && !started.current) {
+                if (time > 0 && video.current) {
+                  video.current.currentTime = time;
+                } else if (start !== undefined && !started.current) {
                   started.current = true;
                   seek(start);
                 }
               }}
-            />
+            >
+              {hls && <source src={hls} type="application/vnd.apple.mpegurl" />}
+              {hls && <source src={media.data.url} />}
+            </video>
           ) : (
             <div className="flex aspect-video items-center justify-center text-sm text-white/60">
               {status === "awaiting_upload"

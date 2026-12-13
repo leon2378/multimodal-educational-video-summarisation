@@ -185,6 +185,7 @@ services:
       dockerfile: infra/docker/web.Dockerfile
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8000
+        NEXT_PUBLIC_HLS: ${NEXT_PUBLIC_HLS:-false}
         # Clerk sign-in, from .env (the Makefile passes it to Compose); empty keeps it off.
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
     image: lecture-summariser/web:dev
