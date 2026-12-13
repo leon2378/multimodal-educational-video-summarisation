@@ -6,6 +6,8 @@ for the same text and a second upload of the same video exercise different cache
 
 ## Measurements
 
+See [RTX 5070 Laptop GPU](#rtx-5070-laptop-gpu) for the local speech, OCR and retrieval runs.
+
 These two CPU runs used MIT 6.0001 Lecture 10, hybrid search and Gemini for answers and
 grading. Both ran retrieval before Q&A. The second run introduced the query cache, chapter
 parallelism, slide and timestamp changes, and reused slide text in answer prompts.
@@ -91,8 +93,13 @@ changing them. Compare each change against the same lecture and question set.
 |---|---:|---|
 | `QUERY_CACHE_SIZE` / `QUERY_CACHE_TTL_S` | 128 / 300 | Maximum vectors per encoder and lifetime in seconds. Zero for either disables reuse. |
 | `EMBEDDING_CONCURRENCY` | 1 CPU, 4 GPU API | Maximum requests in flight per encoder. Keep CPU serial due to [TEI behaviour](adr/0008-where-the-models-run.md). |
-| `EMBEDDING_BATCH_SIZE` | 8 | Passages per indexing request, from 1 to 32. |
+| `EMBEDDING_BATCH_SIZE` | 8, GPU Compose 16 | Passages per indexing request, from 1 to 32. An existing explicit value takes precedence. |
 | `ADAPTIVE_RERANK` | false | Trim candidates at a score drop over 25% after twice the requested depth. Measure rerank Recall@5 and MRR before enabling. |
+| `RERANK_DEPTH` | 30 | Send 1–30 fused passages to BGE, keeping at least the requested result count. Both first-stage retrievers retain their original budgets. |
+| `RERANKER_CONCURRENCY` | 1, GPU Compose API 4 | Allow 1–16 in-flight BGE requests per process. Lower this to limit contention on a shared GPU. |
+| `WHISPER_BATCH_SIZE` | 8 | Speech windows per batch, from 1 to 32. Try smaller batches for less GPU memory. This changes the transcription cache key. |
+| `WHISPER_KEEP_LOADED` | true | The local speech worker keeps one model between jobs. False releases it after each transcription at the cost of another load. |
+| `PIPELINE_PARALLEL_ASR` | true | Overlap speech recognition with slide detection and OCR for local CUDA CLI runs. CPU runs are sequential. Temporal already overlaps these stages. |
 | `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 6000 | Retrieve up to six passages. For one lecture keep a ranked prefix of whole passages, retaining at least three when available. Zero characters disables the soft limit. |
 | `QA_HISTORY_TURNS` | 3 | Number of complete exchanges to include. |
 | `WORKER_CHAPTER_CONCURRENCY` | 2 | Shared chapter drafting threads per worker, from 1 to 8. Set to 1 for serial drafts. |
@@ -108,6 +115,104 @@ recompute downstream stages once. For a prewarmed public demo, reprocess the pub
 and [preview the export](reference.md#check-an-export-before-uploading) before seeding.
 Only the assembled drafts travel with the public snapshot. Individual chapter cache entries
 remain local to the processing store.
+
+## RTX 5070 Laptop GPU
+
+These measurements use [the benchmarked revision](https://github.com/leon2378/multimodal-educational-video-summarisation/tree/20dbf76869d7c4cd70699d63afcaadbc045fcac6)
+and the checksum-verified MIT 6.0001 Lecture 10 video and captions on Windows with Docker Desktop.
+The laptop had a Core Ultra 9 290HX Plus, 12,231 MiB of GPU memory and driver 621.47.
+The worker used faster-whisper 1.2.1, CTranslate2 4.8.2 and the pinned large-v3-turbo weights.
+
+| Full 51 min 26 s video | Sequential | Concurrent speech and slides |
+|---|---:|---:|
+| File hash, probe and audio extraction | 4.43 s | 5.07 s |
+| Speech recognition including model load | 46.64 s | 57.39 s |
+| Slide detection and OCR | 16.96 s | 20.04 s |
+| Wall time through passage creation | 68.04 s | 62.46 s |
+
+The second run combined a CPU bright-pixel count with concurrent CUDA speech recognition.
+Each run used an empty stage cache, OCR-only slide readings and INT8/FP16 speech recognition.
+Both produced identical slide spans and identical text and time ranges for all 47 passages.
+Individual stages took longer when they shared the machine. Overlap saved 5.58 s overall
+in this single paired comparison. File caching and GPU clock changes may affect repeat runs.
+The timer excludes container start, downloads, embedding, indexing and all Gemini work.
+
+### Speech precision
+
+Each variant ran once in a separate container. Load includes the warm-up on one second of
+silence. Recognition includes VAD, beam size 5, batch size 8 and word timestamps. The error
+rate compares 9,516 normalised reference words. Memory is the increase over the idle GPU
+reading sampled by the worker. The figures are rounded to the nearest MiB.
+
+| CUDA compute type | Load | Warm recognition | GPU memory | Word error rate | Term recall |
+|---|---:|---:|---:|---:|---:|
+| `float16` | 19.09 s | 29.80 s | 3,275 MiB | 2.80% | 99.57% |
+| `int8_float16` | 21.49 s | 27.81 s | 2,317 MiB | 2.93% | 99.14% |
+| `int8` | 20.89 s | 28.60 s | 2,317 MiB | 2.93% | 99.14% |
+
+Keep the automatic CUDA choice of `int8_float16` for lower memory use. Try
+`WHISPER_COMPUTE_TYPE=float16` when transcription accuracy takes priority.
+
+### Lecture embeddings
+
+The OCR and speech passes produced 47 passages of 91–834 tokens each, totalling 16,865
+tokens. Qwen3-Embedding-0.6B ran in FP16 on TEI 1.9.4, build `120`. The same passages were
+embedded three times per client batch size in rotating order, after warming up with batch 8.
+All corresponding vectors had a cosine similarity of at least 0.99999 to the warm-up pass.
+
+| Passages per request | Median time for all passages | Tokens/s |
+|---:|---:|---:|
+| 4 | 891 ms | 18,923 |
+| 8 | 745 ms | 22,628 |
+| 16 | 690 ms | 24,449 |
+
+Batch 16 improved throughput by 8.0% over batch 8. The GPU overlay sets the indexing
+worker to 16. The server's internal token budget stays at 4,096. The CPU default stays at 8.
+For comparison, the earlier 32 short Q&A windows showed a 25.8% gain on the same device.
+
+### BGE reranking
+
+Qwen dense search put relevant evidence in the first five results for 32 of 33 content
+questions (MRR@10 0.861). The pinned BGE-reranker-v2-m3 service then rescored the same
+dense candidate lists in FP16. The client measured one request per question per setting
+after a warm-up, including HTTP on localhost. It excluded embedding and candidate lookup.
+
+| Candidates | Clients | Median | p95 | Requests/s | Recall@5 | MRR@10 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 1 | 88.8 ms | 102.4 ms | 11.12 | 32/33 | 0.909 |
+| 20 | 1 | 163.8 ms | 170.0 ms | 6.11 | 33/33 | 0.939 |
+| 30 | 1 | 232.9 ms | 242.6 ms | 4.28 | 33/33 | 0.939 |
+| 30 | 4 | 900.1 ms | 977.3 ms | 4.38 | 33/33 | 0.939 |
+
+At one client, 20 candidates reduced median latency by 29.7% compared with 30. Try
+`RERANK_DEPTH=20` and compare the hybrid results on your own lectures. The application
+keeps 30 by default because its hybrid candidate lists differ from the dense lists here.
+Four clients produced little extra throughput on this GPU. The concurrency setting is an
+upper bound, and requests waiting for a slot also contribute to user-visible latency.
+
+### Reproduce the GPU tests
+
+Run the [local GPU stack](../README.md#quick-start) with Lecture 10 ready, its original video
+and captions in `data/lectures` and the speech weights installed. Use an idle machine.
+
+```bash
+uv run lecture-bench asr --variants cuda:float16,cuda:int8_float16,cuda:int8
+uv run lecture-bench embeddings --batches 4 8 16
+uv run lecture-bench rerank --source dense --depths 10 20 30 --clients 1 4
+uv run lecture-bench rerank --source hybrid --depths 10 20 30 --clients 1 4
+```
+
+The rerank command retrieves candidates once for each of the 33 content questions. It times
+only the BGE request, including the local HTTP round trip. It reports nearest-rank latencies,
+throughput, Recall@5 and MRR@10 in `data/bench/rerank-*.json`. The benchmark contacts TEI
+directly using the requested client count. The normal API uses `RERANKER_CONCURRENCY`.
+Choose a depth no larger than the available candidate lists. The benchmark uses the prepared
+index, whose text can differ from the OCR-only run above.
+
+For the CLI comparison, use separate empty `PIPELINE_STORE` directories and run
+`make process` with `PIPELINE_PARALLEL_ASR` set to false and then true in the environment
+file. Compare `elapsed_s` in the run JSON. Stage durations overlap. The CLI also generates
+notes, so these full CLI runs need an LLM key and can incur charges.
 
 ## Broader validation
 

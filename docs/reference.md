@@ -98,6 +98,7 @@ Run `make help` from the repository root to see all targets.
 | `make perf` | Measure first and repeat searches on a prepared stack without chat calls |
 | `make observability` | Grafana with traces, metrics and logs |
 | `make detector-data` / `make detector-train` / `make bench` | Label frames and train the frame detector / benchmark the models |
+| `uv run lecture-bench rerank --depths 10 20 30 --clients 1 4` | Compare BGE latency and quality on [fixed candidate lists](performance.md#reproduce-the-gpu-tests) |
 | `make modal-model` / `make modal` | The speech model into Modal / deploy to Modal's GPUs |
 | `make cloud-base` / `make cloud-secrets` / `make cloud-seed` | Set up the demo in Google Cloud |
 | `make deploy tag=...` / `make destroy` | Make the demo's VM for a release, or delete it |
