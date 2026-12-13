@@ -161,9 +161,10 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
 3. Activities hand each other stage-cache refs, never payloads: a 51-minute transcript with word
    timings can pass Temporal's 2 MB limit. Results and files live in the stage cache in object
    storage, so a retried activity, or a re-run with one prompt changed, reuses everything else.
-4. The lecture is indexed for search, then the last activity replaces its `transcript_segments`,
-   `slides`, `timeline_segments` and `summaries` rows in one transaction and marks it ready. A
-   failure marks the run and lecture failed. Bad input (not a video) isn't retried.
+4. Once the notes finish, one transaction replaces the transcript, slides, timeline and
+   summaries and records processing usage. A completed `save` event enables study while indexing
+   continues. Search and Q&A require a ready lecture. A separate transaction marks it ready
+   after indexing. Failure or a requested stop leaves a retryable failed run.
 5. `GET /v1/lectures/{id}/events` streams progress as server-sent events: the workflow's
    `progress` query while it runs, then the stored run.
 
@@ -670,39 +671,31 @@ choices are [ADR 0010](adr/0010-on-demand-demo-on-google-cloud-and-modal.md).
 - OCR reads lines top to bottom, so text written across a slide, or set side by side, interleaves
   with the slide's own lines. Routing sends such slides to the vision LLM; with `SLIDE_READER=ocr` one answer
   in Lecture 10's eval missed a bullet that way. Routing thresholds were set on one lecture.
-- No verification pass (flagging claims the cited segments don't support): a citation is
-  checked for where it points, not for what it's cited for. The eval suites' judge does that
-  offline.
+- Timestamp checks always run. Optional claim verification uses a second model pass over the
+  cited evidence. Its warnings still require human review.
 - Chunks follow slides, and lecturers often start the next topic before changing slide. In
   Lecture 10 the explanation of primitive operations (12:46 to 13:15) is spoken under the
   previous slide, so its chunk leads with the wrong slide text, and search ranks the next
-  segment (which shows the right slide) first. Chunking by sentences with some overlap, or
-  indexing slides on their own, would help.
-- With sign-in off (the local default), anyone who can reach the API can ask questions and
-  spend the LLM budget, so Compose binds the API to 127.0.0.1. With it on, the quotas are soft:
-  two requests at the same moment can both pass. An answer the client disconnects from isn't
-  saved.
-- A question is searched once, and the answer uses the top 6 segments. A two-part question
-  across a course can get all six from one lecture: asked both how to check what code prints
-  (the Lecture 1 exercise) and how to compare algorithms (Lecture 10), the answer covered the
-  second and said the course doesn't seem to cover the first. Splitting such questions, or
-  keeping a segment from each lecture that matches well, would help.
+  segment (which shows the right slide) first. Optional sentence overlap helps within one
+  slide only. It cannot fix alignment across a slide transition.
+- With sign-in off, anyone who can reach the API can spend the LLM budget. With sign-in on,
+  per-user quotas are serialized. In-flight model bills can exceed the shared budget.
+- Course retrieval splits at most two explicit questions. Implicit comparisons or pronouns
+  may still pull results from just one lecture.
 - Without a GPU, embedding runs on the CPU, at about 75 tokens a second on a Ryzen 7 5800H:
   3.5 minutes for a 51-minute lecture on an idle machine, the slowest stage, and a lecture is
   ready only once it's indexed. The GPU takes 1.4 s.
 - TEI's CPU server (1.9.4) sometimes returns the wrong vector for a text sent while other
   requests are in flight: in 3 of 12 bursts of 15 overlapping requests, texts came back with
   vectors at cosine 0.13 to 0.16 to their own (short questions, where it was recorded), and one
-  input per forward pass (`--max-batch-requests 1`) didn't stop it. On the CPU, then, a question
-  asked while a lecture is being embedded, or a lecture embedded while questions are asked, can
-  get wrong vectors. The GPU server got 60 such bursts right, and every vector in the index
-  was checked. Worth reporting to TEI.
+  input per forward pass did not stop it. The CPU overlay gives the API and worker separate
+  serialized endpoints. Use only one process per CPU endpoint.
 
 ## Next
 
-Remaining work includes HLS streaming, an endpoint to re-run one stage, turning answers rated
-unhelpful into eval cases and an ADR for running at scale. The frame detector joins the
-pipeline once it routes slides as well as the rule.
+See the [operations guide](study-and-operations.md) and [worker capacity decision](adr/0013-worker-capacity.md).
+Benchmark the experimental settings across independently labelled courses before enabling them
+by default.
 
 The detector finds slides (AP 1.00) and people (0.99) on the held-out lectures, and a slide
 playing a video, which the brightness test misses; but trained on ten lectures it still routes
