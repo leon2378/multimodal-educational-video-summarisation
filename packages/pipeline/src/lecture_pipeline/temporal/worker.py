@@ -25,7 +25,7 @@ from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.runtime import OpenTelemetryConfig, Runtime, TelemetryConfig
-from temporalio.worker import Worker
+from temporalio.worker import ResourceBasedSlotConfig, Worker, WorkerTuner
 
 from lecture_core import telemetry
 from lecture_core.db import create_engine, create_sessionmaker
@@ -57,7 +57,8 @@ class WorkerSettings(BaseSettings):
     worker_media_dir: Path = Path(tempfile.gettempdir()) / "lecture-media"
     detailed_slides: bool = False
     chunk_overlap_words: int = Field(default=0, ge=0, le=40)
-    worker_cpu_concurrency: int = 4
+    worker_cpu_concurrency: int = Field(default=4, ge=1)
+    worker_autoscale: bool = False
     worker_llm_concurrency: int = 4
     worker_chapter_concurrency: int = Field(default=2, ge=1, le=8)
 
@@ -127,6 +128,20 @@ def _decoded(cookies_b64: str) -> str | None:
         return None
 
 
+def cpu_tuner(settings: WorkerSettings) -> WorkerTuner | None:
+    """Scale only CPU activity slots. GPU and paid model queues keep their own limits."""
+    if not settings.worker_autoscale:
+        return None
+    return WorkerTuner.create_resource_based(
+        target_cpu_usage=0.75,
+        target_memory_usage=0.75,
+        activity_config=ResourceBasedSlotConfig(
+            minimum_slots=1, maximum_slots=settings.worker_cpu_concurrency
+        ),
+        workflow_config=ResourceBasedSlotConfig(minimum_slots=2, maximum_slots=16),
+    )
+
+
 def build_workers(
     client: Client, activities: PipelineActivities, queues: Sequence[str]
 ) -> list[Worker]:
@@ -152,7 +167,10 @@ def build_workers(
                     activities.mark_failed,
                 ],
                 activity_executor=ThreadPoolExecutor(settings.worker_cpu_concurrency),
-                max_concurrent_activities=settings.worker_cpu_concurrency,
+                tuner=cpu_tuner(settings),
+                max_concurrent_activities=(
+                    None if settings.worker_autoscale else settings.worker_cpu_concurrency
+                ),
             )
         )
     if QUEUE_LLM in queues:

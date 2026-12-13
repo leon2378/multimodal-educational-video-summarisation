@@ -55,7 +55,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="lecture-bench", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("embeddings", help="TEI on the CPU vs the GPU")
+    embedding = commands.add_parser("embeddings", help="TEI on the CPU vs the GPU")
+    embedding.add_argument(
+        "--batches", nargs="+", type=int, choices=(1, 2, 4, 8, 16, 32), default=[8]
+    )
     recognition = commands.add_parser("asr", help="faster-whisper compute types")
     recognition.add_argument(
         "--variants",
@@ -70,7 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "detector":
         return _detector(args.run, args.dataset)
     if args.command == "embeddings":
-        return _embeddings()
+        return _embeddings(args.batches)
     if args.command == "asr":
         return _asr(args.variants.split(","))
     return 2
@@ -100,7 +103,7 @@ def _asr(variants: list[str]) -> int:
     return 0
 
 
-def _embeddings() -> int:
+def _embeddings(batches: list[int]) -> int:
     settings = Settings()
     golden = GoldenSet.load(GOLDEN)
     with httpx.Client(base_url=API, timeout=60) as client:
@@ -112,11 +115,19 @@ def _embeddings() -> int:
         print(f"Lecture 10: {len(chunks)} chunks, {tokens} tokens", flush=True)
         cpu, reference = embeddings.benchmark("TEI, CPU", url, chunks, golden, tokens)
     print(f"CPU: {cpu.embed_s:.0f} s", flush=True)
-    with PeakMemory() as memory, _tei_server("gpu") as url:
-        gpu, _ = embeddings.benchmark("TEI, GPU", url, chunks, golden, tokens, reference)
-    gpu.gpu_mb = memory.added_mb
+    results = [cpu]
+    for batch in dict.fromkeys(batches):
+        with PeakMemory() as memory, _tei_server("gpu") as url:
+            gpu, vectors = embeddings.benchmark(
+                f"TEI, GPU batch {batch}", url, chunks, golden, tokens, reference, batch_size=batch
+            )
+        gpu.gpu_mb = memory.added_mb
+        # A high mean cosine can mask a pair of swapped vectors. Check every row.
+        if not embeddings.aligned(vectors, reference):
+            print(f"GPU batch {batch} changed vector alignment", file=sys.stderr)
+            return 1
+        results.append(gpu)
 
-    results = [cpu, gpu]
     stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     (OUT / f"embeddings-{stamp}.json").write_text(
         json.dumps([r.model_dump() for r in results], indent=2), encoding="utf-8"

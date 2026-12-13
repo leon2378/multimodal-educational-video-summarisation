@@ -89,6 +89,13 @@ def _normalised(vectors: Sequence[Sequence[float]]) -> np.ndarray:
     return normalised
 
 
+def aligned(vectors: np.ndarray, reference: np.ndarray) -> bool:
+    """Compare corresponding unit vectors across devices, tolerating precision differences."""
+    if not vectors.size or vectors.shape != reference.shape:
+        return False
+    return bool(np.all(np.sum(vectors * reference, axis=1) >= 0.98))
+
+
 def benchmark(
     variant: str,
     url: str,
@@ -96,8 +103,10 @@ def benchmark(
     golden: GoldenSet,
     tokens: int,
     reference: np.ndarray | None = None,
+    *,
+    batch_size: int = 8,
 ) -> tuple[EmbeddingResult, np.ndarray]:
-    embedder = TEIEmbedder(url)
+    embedder = TEIEmbedder(url, batch_size=batch_size, cache_size=0)
     embedder.embed_documents([chunks[0].text])  # load and warm up
     started = time.monotonic()
     vectors = _normalised(embedder.embed_documents([c.text for c in chunks]))
@@ -128,11 +137,13 @@ def benchmark(
                 latency_ms=query_ms[-1],
             )
         )
+    model = embedder.model_id
+    embedder.close()
     summary = summarise(variant, results)
     return (
         EmbeddingResult(
             variant=variant,
-            model=embedder.model_id,
+            model=model,
             chunks=len(chunks),
             tokens=tokens,
             embed_s=embed_s,
