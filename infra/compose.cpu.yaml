@@ -16,7 +16,7 @@ services:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9.4
     command: ["--model-id", "Qwen/Qwen3-Embedding-0.6B", "--revision", "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3", "--max-batch-tokens", "4096"]
     ports:
-      - "127.0.0.1:8083:80"
+      - "127.0.0.1:8085:80"
     volumes:
       - tei-data:/data
     healthcheck:

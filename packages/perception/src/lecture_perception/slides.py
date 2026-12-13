@@ -100,7 +100,8 @@ def _same(
         return True
     old, new = _title(previous.image), _title(image)
     # A reveal only adds ink. Require both a deletion and an addition.
-    return min(np.count_nonzero(old & ~new), np.count_nonzero(new & ~old)) < 0.012 * old.size
+    changed = min(np.count_nonzero(old & ~new), np.count_nonzero(new & ~old))
+    return bool(changed < 0.012 * old.size)
 
 
 def detect_slides(

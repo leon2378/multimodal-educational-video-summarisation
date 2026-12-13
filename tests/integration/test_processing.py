@@ -255,7 +255,9 @@ def test_stage_refresh_is_scoped_and_reused(
         assert wait_for(client, lecture)["status"] == "ready"
     latest, refreshed, _ = client.get(f"{url}/runs").json()
     cached = {stage["stage"]: stage["cached"] for stage in refreshed["stages"]}
-    assert cached["asr"] and cached["draft_notes"] and not cached["embed"]
+    assert cached["asr"]
+    assert cached["draft_notes"]
+    assert not cached["embed"]
     assert next(s for s in latest["stages"] if s["stage"] == "embed")["cached"]
     assert client.post(f"{url}/runs/{latest['id']}/cancel").status_code == 409
     assert client.post(f"{url}/process?refresh=invalid").status_code == 422

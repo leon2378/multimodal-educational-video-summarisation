@@ -1,13 +1,14 @@
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient
 
-from lecture_api.deps import get_answerer, get_searcher
+from lecture_api.deps import get_answerer, get_searcher, get_session
 from lecture_api.main import create_app
 from lecture_core.settings import Settings
 from lecture_core.timeline import Timeline, TimelineSegment
@@ -43,9 +44,20 @@ def client(app: FastAPI) -> Iterator[TestClient]:
         yield client
 
 
+READY_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
+
+
+@pytest.fixture
+def ready_lecture(app: FastAPI) -> None:
+    # Only the eligibility query is mocked. Integration tests exercise it against Postgres.
+    session = AsyncMock()
+    session.scalars.return_value = [READY_ID]
+    app.dependency_overrides[get_session] = lambda: session
+
+
 @pytest.fixture
 def searcher() -> Iterator[Searcher]:
-    lecture_id = uuid.UUID("00000000-0000-4000-8000-000000000001")
+    lecture_id = READY_ID
     timeline = Timeline(
         duration_s=60.0,
         segments=[
@@ -117,6 +129,7 @@ def test_openapi_lists_the_routes(client: TestClient) -> None:
     } <= paths
 
 
+@pytest.mark.usefixtures("ready_lecture")
 def test_search(app: FastAPI, client: TestClient, searcher: Searcher) -> None:
     app.dependency_overrides[get_searcher] = lambda: searcher
 
@@ -130,6 +143,7 @@ def test_search(app: FastAPI, client: TestClient, searcher: Searcher) -> None:
     assert (hit["transcript"], hit["text"], hit["slide_title"]) == ("binary search",) * 2 + (None,)
 
 
+@pytest.mark.usefixtures("ready_lecture")
 def test_search_mode_can_be_chosen(app: FastAPI, client: TestClient, searcher: Searcher) -> None:
     app.dependency_overrides[get_searcher] = lambda: searcher
 
@@ -147,6 +161,7 @@ def test_search_rejects_bad_parameters(client: TestClient, params: dict[str, str
     assert client.get("/v1/search", params=params).status_code == 422
 
 
+@pytest.mark.usefixtures("ready_lecture")
 def test_search_is_unavailable_while_its_services_are_down(client: TestClient) -> None:
     response = client.get("/v1/search", params={"q": "binary search"})
     assert response.status_code == 503

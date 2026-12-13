@@ -1983,7 +1983,7 @@ export interface operations {
     process_v1_lectures__lecture_id__process_post: {
         parameters: {
             query?: {
-                refresh?: "asr" | "slides" | "ocr" | "read_slides" | "timeline" | "chapters" | "draft_notes" | "notes" | "embed" | null;
+                refresh?: ("asr" | "slides" | "ocr" | "read_slides" | "timeline" | "chapters" | "draft_notes" | "notes" | "embed") | null;
             };
             header?: never;
             path: {

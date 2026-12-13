@@ -97,8 +97,7 @@ class AnswerLLM:
                 chapter
                 for chapter in outline.chapters
                 if any(
-                    c.segment_id is None and abs(c.at_s - chapter.start_s) <= 1
-                    for c in citations
+                    c.segment_id is None and abs(c.at_s - chapter.start_s) <= 1 for c in citations
                 )
             ]
             evidence += render_outline(Outline(lecture_id=outline.lecture_id, chapters=chapters))

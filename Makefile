@@ -45,7 +45,7 @@ gpu-worker: ## Build and run the GPU services in Docker: speech recognition and 
 	$(COMPOSE) --profile gpu up -d --build --wait gpu-worker reranker
 
 worker: ## Run a CPU worker on the host instead of in Docker
-	$(if $(GPU),,EMBEDDINGS_URL=http://localhost:8083 EMBEDDING_CONCURRENCY=1 )uv run lecture-worker --queues cpu,llm
+	$(if $(GPU),,EMBEDDINGS_URL=http://localhost:8085 EMBEDDING_CONCURRENCY=1 )uv run lecture-worker --queues cpu,llm
 
 web: ## Run the web app with hot reload (http://localhost:3000); needs Node 24
 	cd apps/web && corepack enable && pnpm install && pnpm run dev

@@ -115,5 +115,6 @@ def test_refresh_is_isolated_and_idempotent() -> None:
     replaced = refresh.run(ASR, INPUTS, Transcript, lambda _: Transcript(text="new"))
     assert original.key != replaced.key
     retry = refresh.get(ASR, INPUTS, Transcript)
-    assert retry is not None and retry.output.text == "new"
+    assert retry is not None
+    assert retry.output.text == "new"
     assert default.load("asr", original.key, Transcript).output.text == "original"
