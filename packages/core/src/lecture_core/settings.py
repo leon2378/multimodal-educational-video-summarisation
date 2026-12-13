@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     # Soft limit on rendered passages for one lecture. Zero keeps all search hits.
     qa_passage_chars: int = Field(default=6000, ge=0)
     qa_history_turns: int = 3
+    qa_verify_claims: bool = False
 
     # Observability (lecture_core.telemetry). OpenTelemetry over HTTP, e.g. http://otel-lgtm:4318
     # in Compose; off when unset. Langfuse also gets the LLM calls when both keys are set.
