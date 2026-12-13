@@ -25,7 +25,7 @@ def gpu_tag() -> str:
     if override := os.environ.get("TEI_GPU_TAG"):
         return override
     try:
-        devices = subprocess.run(  # noqa: S603 - fixed arguments without a shell
+        devices = subprocess.run(
             ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],  # noqa: S607
             check=True,
             capture_output=True,
