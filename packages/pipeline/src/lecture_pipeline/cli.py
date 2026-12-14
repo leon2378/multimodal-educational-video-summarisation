@@ -8,6 +8,7 @@ cached, so a second run only redoes what changed (a prompt, a model, a threshold
 
 import argparse
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -51,6 +52,7 @@ class PipelineRun(BaseModel):
     timeline_segments: int
     elapsed_s: float | None = None
     parallel_asr: bool = False
+    chapter_concurrency: int = 1
 
 
 class PipelineResult(BaseModel):
@@ -66,6 +68,8 @@ def run(
     llm: LectureLLM,
     transcriber: Transcriber,
     log: Callable[[str], None] = print,
+    *,
+    make_llm: Callable[[], LectureLLM] | None = None,
 ) -> tuple[Path, PipelineResult]:
     started_at = datetime.now(UTC)
     start = time.monotonic()
@@ -124,7 +128,26 @@ def run(
     )
     timeline = timed("timeline", lambda: stages.timeline(ctx, transcript, deck, readings))
     plan = timed("chapters", lambda: stages.chapters(ctx, timeline, llm))
-    draft = timed("draft_notes", lambda: stages.draft_notes(ctx, timeline, plan, llm))
+    # Injected clients without a factory must stay on their original event loop.
+    concurrency = settings.pipeline_chapter_concurrency if make_llm is not None else 1
+
+    def draft_chapters() -> StageResult[stages.NotesDraft]:
+        if concurrency == 1 or make_llm is None or len(plan.output.chapters) < 2:
+            return stages.draft_notes(ctx, timeline, plan, llm)
+
+        local = threading.local()
+
+        def chapter_llm() -> LectureLLM:
+            # Created only on a chapter cache miss. Each thread owns its HTTP connections.
+            model: LectureLLM | None = getattr(local, "llm", None)
+            if model is None:
+                model = local.llm = make_llm()
+            return model
+
+        with ThreadPoolExecutor(concurrency, thread_name_prefix="chapter") as pool:
+            return stages.draft_notes(ctx, timeline, plan, llm, pool=pool, thread_llm=chapter_llm)
+
+    draft = timed("draft_notes", draft_chapters)
     notes = timed("notes", lambda: stages.notes(ctx, timeline, draft))
 
     result = PipelineResult(
@@ -142,6 +165,7 @@ def run(
             timeline_segments=len(timeline.output.segments),
             elapsed_s=time.monotonic() - start,
             parallel_asr=parallel,
+            chapter_concurrency=concurrency,
         ),
         dropped=notes.output.dropped,
         notes=notes.output.notes,
@@ -165,12 +189,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     settings = PipelineSettings()
     llm_settings = LLMSettings()
+    prompts = Prompts.load(llm_settings.prompts_dir)
+
+    def make_llm() -> LectureLLM:
+        return LectureLLM(make_model(llm_settings), prompts, llm_settings.slides_per_request)
+
     try:
-        llm = LectureLLM(
-            make_model(llm_settings),
-            Prompts.load(llm_settings.prompts_dir),
-            llm_settings.slides_per_request,
-        )
+        llm = make_llm()
     except LLMConfigError as error:
         print(error, file=sys.stderr)
         return 2
@@ -185,7 +210,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     )
     try:
-        run_dir, result = run(args.video, args.title or args.video.stem, settings, llm, transcriber)
+        run_dir, result = run(
+            args.video, args.title or args.video.stem, settings, llm, transcriber, make_llm=make_llm
+        )
     except MediaError as error:
         print(error, file=sys.stderr)
         return 1

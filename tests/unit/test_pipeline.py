@@ -308,6 +308,52 @@ def test_pipeline_runs_end_to_end_then_entirely_from_cache(
     assert again.notes == notes
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_cli_drafts_use_separate_threads_only_on_cache_misses(
+    synthetic_video: Path, tmp_path: Path, workers: int
+) -> None:
+    settings = PipelineSettings(
+        pipeline_store=tmp_path / "store",
+        pipeline_runs_dir=tmp_path / "runs",
+        pipeline_chapter_concurrency=workers,
+    )
+    main = FakeLLM()
+    model = LectureLLM(main.model, PROMPTS)
+    speech = FakeTranscriber()
+    both = threading.Barrier(2, timeout=10)
+    clients: dict[int, FakeLLM] = {}
+
+    def create() -> LectureLLM:
+        # If drafts run serially or share one client, the second thread never arrives.
+        client = FakeLLM()
+        clients[threading.get_ident()] = client
+        both.wait()
+        return LectureLLM(client.model, PROMPTS)
+
+    _, first = run(synthetic_video, "Demo", settings, model, speech, make_llm=create)
+    assert first.run.chapter_concurrency == workers
+    assert [c.title for c in first.notes.chapters] == ["Memoisation", "Growth"]
+    assert len(clients) == (2 if workers == 2 else 0)
+    assert threading.get_ident() not in clients
+    assert all(c.calls == ["ChapterNotes"] for c in clients.values())
+    assert main.calls.count("ChapterNotes") == (0 if workers == 2 else 2)
+    assert first.run.llm_usage.requests == len(main.calls) + len(clients)
+
+    # Changing the limit does not invalidate notes or start a new client.
+    settings.pipeline_chapter_concurrency = 3
+    with mock.patch.object(model, "overview", side_effect=AssertionError):
+        _, again = run(
+            synthetic_video,
+            "Demo",
+            settings,
+            model,
+            speech,
+            make_llm=mock.Mock(side_effect=AssertionError),
+        )
+    assert all(s.cached for s in again.run.stages)
+    assert again.notes == first.notes
+
+
 def test_gpu_speech_overlaps_slides_and_releases_on_failure(
     synthetic_video: Path, tmp_path: Path
 ) -> None:

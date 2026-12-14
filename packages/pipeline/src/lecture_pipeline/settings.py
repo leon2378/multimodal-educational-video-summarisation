@@ -24,6 +24,7 @@ class PipelineSettings(BaseSettings):
     whisper_keep_loaded: bool = True
     # Local CLI only. Temporal already schedules speech and slides independently.
     pipeline_parallel_asr: bool = True
+    pipeline_chapter_concurrency: int = Field(default=2, ge=1, le=8)
     whisper_language: str | None = None
     # Where speech recognition runs: "local" loads the model in the worker (on the device above);
     # "modal" calls a GPU in Modal (infra/modal/asr.py, ADR 0010), for a host without one.

@@ -53,6 +53,7 @@ charges. The commands below use a ready lecture and make no chat calls.
 ```bash
 make perf
 uv run python -m lecture_evals.performance --clients 4 --rounds 3 --repeat-p95-ms 500
+uv run python -m lecture_evals.performance --clients 4 --rounds 2 --repeat-clients 1 2 8 --out data/evals/concurrency.json
 uv run lecture-eval --suites retrieval --modes dense,bm25,hybrid --gate
 ```
 
@@ -60,11 +61,19 @@ The benchmark looks up the newest ready lecture matching the video hash. It pref
 question with “In this lecture,” to avoid inheriting entries from the quality suite. Restart
 the API or wait out the TTL between trials if the first pass needs to miss the cache.
 Use `--clients 1` for single-user latency and `--mode rerank` with a running GPU reranker.
+`--repeat-clients` adds one pass per distinct client count after the main workload. The
+same questions go through the API, including Qdrant, and may reuse cached query vectors.
+Compare those passes with the main repeat, keeping the cache large enough for the set.
+The repeat p95 budget also covers these additional passes. The JSON stores them separately
+in `repeat_search`. No additional passes run by default.
 Save each trial with a different `--out` path.
 
 - `data/evals/performance.json` includes errors, throughput, nearest-rank latency percentiles,
   and successful processing runs. Cold, mixed and warm refer to zero, some and all cacheable
-  stages reused. Processing time is elapsed wall time. The full cost per video hour includes
+  stages reused. For each successful run, `elapsed_s` measures from start to finish and
+  `real_time_factor` divides that time by the lecture duration. Check `stage_seconds` and
+  `cached_names` for slide reading, chapter planning, note generation and indexing.
+  Some stages overlap, so adding their times would overstate latency. The full cost per video hour includes
   the original cost of reused LLM work. It is unsuitable for estimating the new bill on a retry.
 - CI fails on failed requests, empty results or a repeat p95 above 500 ms. This allows room
   for runner variation above the observed 42 ms. First-pass and Gemini times are reported
@@ -100,6 +109,7 @@ changing them. Compare each change against the same lecture and question set.
 | `WHISPER_BATCH_SIZE` | 8 | Speech windows per batch, from 1 to 32. Try smaller batches for less GPU memory. This changes the transcription cache key. |
 | `WHISPER_KEEP_LOADED` | true | The local speech worker keeps one model between jobs. False releases it after each transcription at the cost of another load. |
 | `PIPELINE_PARALLEL_ASR` | true | Overlap speech recognition with slide detection and OCR for local CUDA CLI runs. CPU runs are sequential. Temporal already overlaps these stages. |
+| `PIPELINE_CHAPTER_CONCURRENCY` | 2 | Draft up to this many chapters at once in the local CLI (1–8). Set to 1 for serial calls or a tight provider quota. |
 | `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 6000 | Retrieve up to six passages. For one lecture keep a ranked prefix of whole passages, retaining at least three when available. Zero characters disables the soft limit. |
 | `QA_HISTORY_TURNS` | 3 | Number of complete exchanges to include. |
 | `WORKER_CHAPTER_CONCURRENCY` | 2 | Shared chapter drafting threads per worker, from 1 to 8. Set to 1 for serial drafts. |
@@ -197,10 +207,16 @@ and captions in `data/lectures` and the speech weights installed. Use an idle ma
 
 ```bash
 uv run lecture-bench asr --variants cuda:float16,cuda:int8_float16,cuda:int8
+uv run lecture-bench asr --variants cuda:int8_float16 --batches 8 16 24
 uv run lecture-bench embeddings --batches 4 8 16
 uv run lecture-bench rerank --source dense --depths 10 20 30 --clients 1 4
 uv run lecture-bench rerank --source hybrid --depths 10 20 30 --clients 1 4
 ```
+
+The speech benchmark starts a fresh transcriber for each compute type and batch size.
+It warms up on silence, then measures the same FLAC and scores against the same captions.
+Compare warm time, memory increase, WER and term recall in `data/bench/asr-*.json`.
+Batch size defaults to 8. A larger batch can change the transcript and its cache key.
 
 The rerank command retrieves candidates once for each of the 33 content questions. It times
 only the BGE request, including the local HTTP round trip. It reports nearest-rank latencies,
@@ -213,6 +229,13 @@ For the CLI comparison, use separate empty `PIPELINE_STORE` directories and run
 `make process` with `PIPELINE_PARALLEL_ASR` set to false and then true in the environment
 file. Compare `elapsed_s` in the run JSON. Stage durations overlap. The CLI also generates
 notes, so these full CLI runs need an LLM key and can incur charges.
+
+To isolate chapter drafting, hold speech and slide settings fixed and compare
+`PIPELINE_CHAPTER_CONCURRENCY=1` and `2` with separate caches. Check `draft_notes`,
+`chapter_concurrency`, total elapsed time and request counts. Each thread creates a
+client only for an uncached chapter. The overview still receives chapters in plan order.
+Changing the concurrency alone reuses any existing drafts. The Temporal worker keeps its
+separate `WORKER_CHAPTER_CONCURRENCY` limit.
 
 ## Broader validation
 

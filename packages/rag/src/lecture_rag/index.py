@@ -10,6 +10,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from lecture_core.notes import Chapter
 from lecture_rag.chunks import chapter_at
@@ -170,17 +171,24 @@ class SearchIndex:
         using: str | None = None,
         prefetch: list[models.Prefetch] | None = None,
     ) -> list[Hit]:
-        if not self.client.collection_exists(self.collection):
+        # The collection can disappear between an existence check and the query.
+        # Only confirm absence on a possible miss (HTTP 404 or local-mode ValueError).
+        try:
+            response = self.client.query_points(
+                self.collection,
+                query=query,
+                using=using,
+                prefetch=prefetch,
+                query_filter=_where(lecture_ids),
+                limit=limit + _TIE_MARGIN,
+                with_payload=True,
+            )
+        except (UnexpectedResponse, ValueError) as error:
+            if isinstance(error, UnexpectedResponse) and error.status_code != 404:
+                raise
+            if self.client.collection_exists(self.collection):
+                raise
             return []
-        response = self.client.query_points(
-            self.collection,
-            query=query,
-            using=using,
-            prefetch=prefetch,
-            query_filter=_where(lecture_ids),
-            limit=limit + _TIE_MARGIN,
-            with_payload=True,
-        )
         hits = [
             Hit.model_validate({**(point.payload or {}), "score": point.score})
             for point in response.points

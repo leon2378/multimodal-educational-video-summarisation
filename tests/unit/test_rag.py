@@ -7,10 +7,12 @@ import uuid
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from unittest import mock
 
 import httpx
 import pytest
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from lecture_core.notes import Chapter
 from lecture_core.timeline import SlideReading, Timeline, TimelineSegment
@@ -189,6 +191,36 @@ def test_search_before_anything_is_indexed(index: SearchIndex) -> None:
     # Indexing nothing doesn't create the collection either.
     index.replace_lecture(LECTURE, [], [])
     assert not index.client.collection_exists(index.collection)
+
+
+def test_search_avoids_preflight_and_recovers_after_collection_recreation(
+    searcher: Searcher,
+) -> None:
+    index = searcher.index
+    with mock.patch.object(index.client, "collection_exists", side_effect=AssertionError):
+        for mode in SearchMode:
+            assert searcher.search("binary search", mode=mode)
+    index.client.delete_collection(index.collection)
+    assert searcher.search("binary search") == []
+    index.replace_lecture(LECTURE, _embedded(TIMELINE), CHAPTERS)
+    assert searcher.search("binary search")[0].segment_id == "s3"
+
+
+def test_query_errors_do_not_look_like_empty_search_results(index: SearchIndex) -> None:
+    query = FakeDense().embed_query("binary search")
+    error = UnexpectedResponse(503, "Unavailable", b"", httpx.Headers())
+    with (
+        mock.patch.object(index.client, "query_points", side_effect=error),
+        mock.patch.object(index.client, "collection_exists", side_effect=AssertionError),
+        pytest.raises(UnexpectedResponse),
+    ):
+        index.dense(query, None, 1)
+    index.replace_lecture(LECTURE, _embedded(TIMELINE), CHAPTERS)
+    with (
+        mock.patch.object(index.client, "query_points", side_effect=ValueError("invalid")),
+        pytest.raises(ValueError, match="invalid"),
+    ):
+        index.dense(query, None, 1)
 
 
 def test_a_different_embedding_size_is_refused(index: SearchIndex) -> None:

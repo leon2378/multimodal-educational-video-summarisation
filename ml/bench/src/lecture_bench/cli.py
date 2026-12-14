@@ -65,6 +65,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     recognition = commands.add_parser("asr", help="faster-whisper compute types")
     recognition.add_argument(
+        "--batches", nargs="+", type=int, choices=range(1, 33), default=[8], metavar="SIZE"
+    )
+    recognition.add_argument(
         "--variants",
         default="cuda:float16,cuda:int8_float16,cuda:int8,cpu:int8",
         help="device:compute_type, comma-separated (the pipeline uses cuda:int8_float16)",
@@ -85,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "embeddings":
         return _embeddings(args.batches)
     if args.command == "asr":
-        return _asr(args.variants.split(","))
+        return _asr(args.variants.split(","), args.batches)
     if args.command == "rerank":
         return _rerank(args.depths, args.clients, SearchMode(args.source))
     return 2
@@ -119,26 +122,27 @@ def _rerank(depths: list[int], clients: list[int], source: SearchMode) -> int:
     return 0
 
 
-def _asr(variants: list[str]) -> int:
+def _asr(variants: list[str], batches: list[int]) -> int:
     captions = CaptionsSet.load(CAPTIONS)
     audio = asr.extract_audio(
         Path("data/lectures") / captions.lecture.video, OUT / "lecture-10.flac"
     )
     stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     raw = OUT / f"asr-raw-{stamp}.json"
-    asr.run_in_gpu_image(audio, raw, variants)
+    asr.run_in_gpu_image(audio, raw, variants, batches)
     results = asr.score_runs(raw, captions, DEFAULT_CAPTIONS_DIR)
     (OUT / f"asr-{stamp}.json").write_text(
         json.dumps([r.model_dump() for r in results], indent=2), encoding="utf-8"
     )
-    print("| Variant | Load | Lecture 10 (51 min) | Real-time factor | GPU memory | WER | Terms |")
-    print("|---|---|---|---|---|---|---|")
+    print("| Variant | Batch | Load | Warm ASR | Real-time factor | GPU memory | WER | Terms |")
+    print("|---|---|---|---|---|---|---|---|")
     for r in results:
-        on_gpu = r.gpu_mb is not None and not r.variant.startswith("cpu")
-        memory_mb = f"{r.gpu_mb:.0f} MB" if on_gpu else "-"
+        memory_mb = "-"
+        if r.gpu_mb is not None and not r.variant.startswith("cpu"):
+            memory_mb = f"{r.gpu_mb:.0f} MiB"
         print(
-            f"| {r.variant} | {r.load_s:.1f} s | {r.seconds:.0f} s | {r.real_time_factor:.3f}"
-            f" | {memory_mb} | {r.wer:.1%} | {r.term_recall:.1%} |"
+            f"| {r.variant} | {r.batch_size} | {r.load_s:.2f} s | {r.seconds:.2f} s "
+            f"| {r.real_time_factor:.4f} | {memory_mb} | {r.wer:.2%} | {r.term_recall:.2%} |"
         )
     return 0
 
