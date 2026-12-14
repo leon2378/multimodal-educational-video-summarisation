@@ -104,7 +104,7 @@ changing them. Compare each change against the same lecture and question set.
 | `EMBEDDING_CONCURRENCY` | 1 CPU, 4 GPU API | Maximum requests in flight per encoder. Keep CPU serial due to [TEI behaviour](adr/0008-where-the-models-run.md). |
 | `EMBEDDING_BATCH_SIZE` | 8, GPU Compose 16 | Passages per indexing request, from 1 to 32. An existing explicit value takes precedence. |
 | `ADAPTIVE_RERANK` | false | Trim candidates at a score drop over 25% after twice the requested depth. Measure rerank Recall@5 and MRR before enabling. |
-| `RERANK_DEPTH` | 30 | Send 1–30 fused passages to BGE, keeping at least the requested result count. Both first-stage retrievers retain their original budgets. |
+| `RERANK_DEPTH` | 30, GPU Compose API 20 | Send 1–30 fused passages to BGE, keeping at least the requested result count. Both first-stage retrievers still fetch up to 30 each. |
 | `RERANKER_CONCURRENCY` | 1, GPU Compose API 4 | Allow 1–16 in-flight BGE requests per process. Lower this to limit contention on a shared GPU. |
 | `WHISPER_BATCH_SIZE` | 8 | Speech windows per batch, from 1 to 32. Try smaller batches for less GPU memory. This changes the transcription cache key. |
 | `WHISPER_KEEP_LOADED` | true | The local speech worker keeps one model between jobs. False releases it after each transcription at the cost of another load. |
@@ -163,6 +163,22 @@ reading sampled by the worker. The figures are rounded to the nearest MiB.
 Keep the automatic CUDA choice of `int8_float16` for lower memory use. Try
 `WHISPER_COMPUTE_TYPE=float16` when transcription accuracy takes priority.
 
+### Speech batch size
+
+The follow-up used the same audio and captions, with one fresh container per batch size.
+All three `int8_float16` runs produced 9,479 words, 2.93% word error rate and 99.14% term
+recall. The memory column shows the peak increase above idle during the speech test.
+
+| Batch size | Load and warm-up | Warm recognition | Added GPU memory |
+|---:|---:|---:|---:|
+| 8 | 21.09 s | 27.91 s | 2,317 MiB |
+| 16 | 20.72 s | 26.96 s | 3,501 MiB |
+| 24 | 20.42 s | 25.96 s | 4,715 MiB |
+
+Batch 24 saved 1.95 s over batch 8 and used an extra 2.34 GiB. Keep the default of 8
+when sharing the GPU with the embedding and reranking services. For dedicated transcription,
+try `WHISPER_BATCH_SIZE=24` if the GPU has room. These runs measured speech in isolation.
+
 ### Lecture embeddings
 
 The OCR and speech passes produced 47 passages of 91–834 tokens each, totalling 16,865
@@ -194,11 +210,32 @@ after a warm-up, including HTTP on localhost. It excluded embedding and candidat
 | 30 | 1 | 232.9 ms | 242.6 ms | 4.28 | 33/33 | 0.939 |
 | 30 | 4 | 900.1 ms | 977.3 ms | 4.38 | 33/33 | 0.939 |
 
-At one client, 20 candidates reduced median latency by 29.7% compared with 30. Try
-`RERANK_DEPTH=20` and compare the hybrid results on your own lectures. The application
-keeps 30 by default because its hybrid candidate lists differ from the dense lists here.
-Four clients produced little extra throughput on this GPU. The concurrency setting is an
-upper bound, and requests waiting for a slot also contribute to user-visible latency.
+At one client, 20 dense candidates reduced median latency by 29.7% compared with 30.
+
+### Hybrid reranking
+
+The [follow-up](https://github.com/leon2378/multimodal-educational-video-summarisation/tree/466cf3f09120f5378aa0601bac127a80d25fc3b9)
+used the same 47 passages and 33 questions. In-memory Qdrant combined up to 30 results
+each from Qwen and BM25 with reciprocal rank fusion (k = 60). Before reranking,
+32 of 33 questions had a relevant passage in the top five and MRR@10 was 0.872.
+
+Each timed pass sent the first 20 or 30 passages from the same fused lists to BGE.
+Times include the local HTTP request after warm-up and exclude retrieval and answer generation.
+
+| Candidates | Clients | Median | p95 | Requests/s | Recall@5 | MRR@10 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 1 | 166.5 ms | 174.8 ms | 6.02 | 33/33 | 0.939 |
+| 30 | 1 | 242.7 ms | 253.0 ms | 4.16 | 33/33 | 0.939 |
+| 20 | 4 | 608.0 ms | 701.8 ms | 6.37 | 33/33 | 0.939 |
+| 30 | 4 | 910.0 ms | 993.4 ms | 4.29 | 33/33 | 0.939 |
+
+With 20 candidates, median reranking time fell by 31.4% for one client and 33.2% for four.
+The first relevant passage ranked first for 29 questions and second for four in every pass.
+This comparison covers one lecture. Check retrieval quality on other lectures and course-wide
+questions before assuming the same result.
+
+The GPU Compose API now defaults to 20. If your `.env` sets `RERANK_DEPTH=30`, that override
+still applies. Remove the line to use the GPU default and recreate the API with `make app`.
 
 ### Reproduce the GPU tests
 

@@ -9,6 +9,8 @@ services:
   api:
     environment:
       EMBEDDING_CONCURRENCY: ${EMBEDDING_CONCURRENCY:-4}
+      # BGE scores the top 20 after fusion. Both retrievers still fetch 30 passages.
+      RERANK_DEPTH: ${RERANK_DEPTH:-20}
       RERANKER_CONCURRENCY: ${RERANKER_CONCURRENCY:-4}
   cpu-worker:
     # This worker sends the document batches to GPU TEI. Query requests stay separate.

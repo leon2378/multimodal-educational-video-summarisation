@@ -185,11 +185,12 @@ Code in `packages/rag`; the choice of Qdrant is [ADR 0005](adr/0005-qdrant-for-h
    lecture id, times, slide, chapter and text as payload. Point ids come from the lecture and
    segment ids; new points are written before stale ones are deleted.
 4. **Search** (`GET /v1/search?q=...&lecture_id=...`): `dense`, `bm25`, `hybrid` (top 30 from
-   each, fused by reciprocal rank with k = 60), or `rerank` (hybrid, then bge-reranker-v2-m3 on
-   TEI reorders the 30). Ties are ordered by position in the lecture, so results repeat.
-   `SEARCH_MODE` sets the default: `rerank` in Compose, where the reranker runs on the GPU
-   (a search takes about 0.4 s with the embedding model there too, 0.8 s with it on the CPU),
-   and `hybrid` without a GPU, where reranking takes over a minute.
+   each, fused by reciprocal rank with k = 60), or `rerank` (hybrid, then BGE-reranker-v2-m3
+   on TEI). The GPU Compose API uses `rerank` and scores the
+   [top 20 fused passages](performance.md#hybrid-reranking) by default. Other deployments
+   default to a reranking depth of 30. Requests for more results raise the depth to cover the
+   requested count. The CPU overlay uses `hybrid` by default. Ties in the fused list are
+   ordered by lecture and position.
 
 The API caches dense query vectors in memory. Cache keys are SHA-256 digests of the exact
 prefixed query. Repeated queries still go through authorisation, lecture filtering and Qdrant.
