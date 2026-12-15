@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from lecture_core.timeline import SlideReading
+from lecture_evals import corpus, review
 from lecture_evals.captions import count, normalise, occurrences, parse_srt, timed_words
 from lecture_evals.golden import GoldenLecture, GoldenQuestion
 from lecture_evals.runs import Bound, SuiteResult, failures, load_thresholds
@@ -232,6 +233,66 @@ def _check(
         total_ms=2000,
         tokens=100,
     )
+
+
+def test_blind_sheet_requires_all_grades_and_the_same_source() -> None:
+    report = answers.AnswersReport(
+        dataset="d",
+        api_url="http://api",
+        lecture_id=LECTURE_ID,
+        started_at="2026-01-01T00:00:00Z",
+        answer_model="a",
+        judge_model="j",
+        results=[_check("fact", "correct")],
+    )
+    sheet = review.export(report, "sha")
+    assert "judgement" not in sheet.model_dump_json()
+    with pytest.raises(ValueError, match="Missing grade"):
+        review.compare(report, "sha", sheet)
+    sheet.ratings[0].verdict = "partly"
+    sheet.ratings[0].supported = True
+    assert review.compare(report, "sha", sheet) == {
+        "graded": 1,
+        "verdict_agreement": 0.0,
+        "support_agreement": 1.0,
+    }
+    with pytest.raises(ValueError, match="wrong report"):
+        review.compare(report, "other", sheet)
+
+
+def test_multi_lecture_report_never_invents_missing_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = REPO_ROOT / "ml/detector/datasets/lectures.json"
+    catalog = json.loads(path.read_text())["lectures"]
+    assert len({entry["video_sha256"] for entry in catalog}) == 12
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/lectures":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": str(LECTURE_ID),
+                        "updated_at": "1",
+                        "status": "ready",
+                        "content_hash": catalog[0]["video_sha256"],
+                    }
+                ],
+            )
+        return httpx.Response(
+            200, json=[{"slide_id": 1, "title": "A slide", "text": "", "code": "", "latex": []}]
+        )
+
+    with httpx.Client(base_url="http://api", transport=httpx.MockTransport(handle)) as client:
+        assert corpus.evaluate(client, path, tmp_path)["mean_lecture_f1"] is None
+        (tmp_path / catalog[0]["pdf"]).write_bytes(b"unverified")
+        with pytest.raises(LookupError, match="isn't the PDF"):
+            corpus.evaluate(client, path, tmp_path)
+        monkeypatch.setattr(slides.SlidesPdf, "read_pages", lambda *args: ["A slide"])
+        scored = corpus.evaluate(client, path, tmp_path)
+        assert scored["mean_lecture_f1"] == 1
+        assert len(scored["missing"]) == 11
 
 
 def test_answer_metrics() -> None:

@@ -19,6 +19,7 @@ from pathlib import Path
 from opentelemetry import metrics
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.metrics import CallbackOptions, Observation
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
@@ -56,6 +57,7 @@ class WorkerSettings(BaseSettings):
     worker_media_dir: Path = Path(tempfile.gettempdir()) / "lecture-media"
     worker_cpu_concurrency: int = 4
     worker_llm_concurrency: int = 4
+    worker_chapter_concurrency: int = Field(default=2, ge=1, le=8)
 
 
 def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
@@ -80,6 +82,11 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
         )
     if QUEUE_LLM in queues:
         resources.slide_reader = PipelineSettings().slide_reader
+        # Shared across every lecture on this worker. Separate from the activity pool,
+        # since a draft activity waits for its chapters.
+        resources.chapter_pool = ThreadPoolExecutor(
+            worker.worker_chapter_concurrency, thread_name_prefix="chapter"
+        )
         llm_settings = LLMSettings()
         prompts = Prompts.load(llm_settings.prompts_dir)
         resources.make_llm = lambda: LectureLLM(
@@ -199,7 +206,7 @@ async def run(queues: Sequence[str]) -> None:
         instrument_agents()
         HTTPXClientInstrumentor().instrument()
         if QUEUE_GPU in queues:
-            _watch_gpu_memory()
+            _watch_gpu()
     client = await connect(settings, traced_as=service if observed.enabled else None)
     resources = build_resources(queues, traced=observed.enabled)
     workers = build_workers(client, PipelineActivities(resources), queues)
@@ -207,12 +214,13 @@ async def run(queues: Sequence[str]) -> None:
     try:
         await asyncio.gather(*(worker.run() for worker in workers))
     finally:
+        if resources.chapter_pool is not None:
+            resources.chapter_pool.shutdown(wait=True, cancel_futures=True)
         observed.shutdown()
 
 
-def _watch_gpu_memory() -> None:
-    """GPU memory in use, as a gauge. NVIDIA's NVML comes with the driver; without it (no GPU,
-    or not the GPU image) there's simply no gauge."""
+def _watch_gpu() -> None:
+    """Sample device-wide memory and utilisation when the worker has NVML."""
     try:
         import pynvml
 
@@ -225,8 +233,19 @@ def _watch_gpu_memory() -> None:
     def observe(_options: CallbackOptions) -> Iterable[Observation]:
         yield Observation(pynvml.nvmlDeviceGetMemoryInfo(device).used)
 
-    metrics.get_meter("lecture-summariser").create_observable_gauge(
+    def utilization(_options: CallbackOptions) -> Iterable[Observation]:
+        # Some virtual GPUs expose memory counters but no utilisation data.
+        with contextlib.suppress(pynvml.NVMLError):
+            yield Observation(pynvml.nvmlDeviceGetUtilizationRates(device).gpu / 100)
+
+    meter = metrics.get_meter("lecture-summariser")
+    meter.create_observable_gauge(
         "lecture.gpu.memory.used", callbacks=[observe], unit="By", description="GPU memory in use"
+    )
+    meter.create_observable_gauge(
+        "lecture.gpu.busy_ratio",
+        callbacks=[utilization],
+        description="Fraction of time GPU is busy",
     )
 
 

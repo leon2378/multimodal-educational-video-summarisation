@@ -76,7 +76,7 @@ from lecture_core.qa import ChatTurn, Outline, Passage, Sentence, find_citations
 from lecture_core.settings import Settings
 from lecture_core.timeline import SlideReading
 from lecture_llm.agents import Usage
-from lecture_llm.qa import AnswerLLM
+from lecture_llm.qa import AnswerLLM, fit_passages
 from lecture_llm.telemetry import record_usage
 from lecture_rag.index import Hit
 from lecture_rag.search import Searcher, SearchMode
@@ -283,8 +283,9 @@ async def _ask(
     question = QAMessage(thread_id=thread.id, role=MessageRole.USER, content=body.question)
     session.add(question)
     quotas.record(session, UsageKind.QUESTION, viewer.user_id)
+    # The insert returns id and created_at. expire_on_commit=False keeps them available
+    # without opening a second transaction for the lifetime of the streamed response.
     await session.commit()
-    await session.refresh(question)
 
     events = _answer(
         question=question,
@@ -349,6 +350,9 @@ async def _answer(
             passages = await _passages(session, hits)
             if scope.lecture_id is not None:
                 outline = await _outline(session, scope.lecture_id)
+                # Keep sources, citation validation and the judge aligned with the prompt.
+                passages = fit_passages(passages, settings.qa_passage_chars)
+                hits = hits[: len(passages)]
         if scope.course_id is not None:
             passages = label_lectures(passages, scope.titles, scope.numbers)
         labels = {passage.lecture_id: passage.label for passage in passages}
@@ -389,7 +393,6 @@ async def _answer(
         "outcome": "error" if failure else "done",
     }
     metrics.qa_answers.add(1, outcome)
-    metrics.qa_duration.record(answer.total_ms, outcome)
     if answer.first_token_ms is not None:
         metrics.qa_first_token.record(answer.first_token_ms, outcome)
     async with sessionmaker() as session, session.begin():
@@ -400,7 +403,7 @@ async def _answer(
         if cost := quotas.answer_cost(answer.model, answer.usage):
             quotas.record(session, UsageKind.LLM, thread.user_id if thread else None, cost)
         await session.flush()
-        await session.refresh(answer)
+    metrics.qa_duration.record(_ms_since(started), outcome)
     saved = MessageOut.model_validate(answer)
     yield _sse(AskError(detail=failure, answer=saved) if failure else AskDone(answer=saved))
 
@@ -410,8 +413,12 @@ async def _passages(session: AsyncSession, hits: Sequence[Hit]) -> list[Passage]
     if not hits:
         return []
     sentences = (
-        await session.scalars(
-            select(TranscriptSegmentRow)
+        await session.execute(
+            select(
+                TranscriptSegmentRow.lecture_id,
+                TranscriptSegmentRow.start_s,
+                TranscriptSegmentRow.text,
+            )
             .where(
                 or_(
                     *(
@@ -485,18 +492,31 @@ async def _outline(session: AsyncSession, lecture_id: uuid.UUID) -> Outline | No
 
 async def _history(session: AsyncSession, thread_id: uuid.UUID, turns: int) -> list[ChatTurn]:
     """The thread's last `turns` answered questions, oldest first."""
-    messages = await session.scalars(
-        select(QAMessage).where(QAMessage.thread_id == thread_id).order_by(QAMessage.created_at)
+    if turns <= 0:
+        return []
+    # Walk the thread index backwards. A fixed row limit could miss good turns behind
+    # failed or disconnected requests. Don't load sources, citations or usage JSON.
+    messages = await session.stream(
+        select(QAMessage.role, QAMessage.content, QAMessage.error)
+        .where(QAMessage.thread_id == thread_id)
+        .order_by(QAMessage.created_at.desc(), QAMessage.id.desc())
+        .execution_options(yield_per=2 * turns)
     )
     history: list[ChatTurn] = []
-    asked: str | None = None
-    for message in messages:
-        if message.role == MessageRole.USER:
-            asked = message.content
-        elif asked is not None and message.error is None and message.content:
-            history.append(ChatTurn(question=asked, answer=message.content))
-            asked = None
-    return history[-turns:] if turns > 0 else []
+    answer: str | None = None
+    try:
+        async for role, content, error in messages:
+            if role == MessageRole.USER:
+                if answer is not None:
+                    history.append(ChatTurn(question=content, answer=answer))
+                    if len(history) == turns:
+                        break
+                answer = None
+            elif error is None and content:
+                answer = content
+    finally:
+        await messages.close()
+    return list(reversed(history))
 
 
 def _source(hit: Hit, lecture_title: str | None, lecture_label: str | None) -> SourceOut:

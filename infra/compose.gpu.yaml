@@ -6,6 +6,9 @@
 # with the reranker and speech recognition running too, a 6 GB card peaks at 5.1 GB. Like the
 # reranker's, this image is for RTX 30-series cards (compute capability 8.6). See ADR 0008.
 services:
+  api:
+    environment:
+      EMBEDDING_CONCURRENCY: ${EMBEDDING_CONCURRENCY:-4}
   embeddings:
     image: ghcr.io/huggingface/text-embeddings-inference:86-1.9.4
     deploy:

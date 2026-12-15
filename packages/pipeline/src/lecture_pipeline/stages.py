@@ -7,6 +7,7 @@ passing cache keys between them rather than payloads.
 import hashlib
 import io
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -21,7 +22,14 @@ from lecture_llm.agents import ChapterNotes, LectureLLM, Overview, Usage
 from lecture_llm.telemetry import record_usage
 from lecture_perception import media
 from lecture_perception.asr import Transcriber
-from lecture_perception.ocr import DeckOcr, RoutingConfig, SlideOCR, reading_from_ocr, route
+from lecture_perception.ocr import (
+    DeckOcr,
+    RoutingConfig,
+    SlideOCR,
+    reading_from_ocr,
+    recover_slide,
+    route,
+)
 from lecture_perception.slides import DetectorConfig, detect_slides
 from lecture_pipeline.assemble import ChapterRange, assemble, chapter_ranges
 from lecture_pipeline.cache import ArtifactStore, StageCache, StageResult, StageSpec, files_prefix
@@ -64,6 +72,11 @@ class ChapterDraft(BaseModel):
     notes: ChapterNotes
 
 
+class ChapterResult(BaseModel):
+    notes: ChapterNotes
+    usage: Usage
+
+
 class NotesDraft(BaseModel):
     """The LLM's output, before assembly. Cached apart from assembly, so changes to how notes
     are put together never re-run the LLM."""
@@ -72,6 +85,9 @@ class NotesDraft(BaseModel):
     overview: Overview
     model: str
     usage: Usage
+    # Incremental cost when the stage reused only some chapters. Older drafts record
+    # just total usage and are still readable.
+    uncached_usage: Usage | None = None
 
 
 class NotesResult(BaseModel):
@@ -120,14 +136,15 @@ def transcribe(
 
 def slides(
     ctx: Context,
-    video: Path,
+    video: Path | Callable[[], Path],
     video_sha256: str,
     info: media.MediaInfo,
     config: DetectorConfig,
     fps: float = 1.0,
 ) -> StageResult[SlideDeck]:
     def compute(key: str) -> SlideDeck:
-        detection = detect_slides(media.sample_frames(video, fps), info.duration_s, config)
+        path = video() if callable(video) else video
+        detection = detect_slides(media.sample_frames(path, fps), info.duration_s, config)
         images = []
         for slide in detection.slides:
             buffer = io.BytesIO()
@@ -200,11 +217,9 @@ def read_slides(
         usage = Usage()
         if routed:
             from_vlm, usage = with_vlm(set(routed))
-            for slide_id, reading in from_vlm.items():
-                # Now and then the vision LLM returns a whole batch without titles; OCR has them.
-                if not reading.title and readings[slide_id].title:
-                    reading = reading.model_copy(update={"title": readings[slide_id].title})
-                readings[slide_id] = reading
+            for ocr in ocr_texts.slides:
+                if (vision := from_vlm.get(ocr.slide_id)) is not None:
+                    readings[ocr.slide_id] = recover_slide(vision, ocr, readings[ocr.slide_id])
         return SlideReadings(
             readings=[readings[s.id] for s in deck.output.slides], usage=usage, routed=routed
         )
@@ -213,7 +228,10 @@ def read_slides(
     if mode == "routed":
         params |= {**vlm_params, **asdict(routing)}
     spec = StageSpec(
-        "read_slides", "3", model=llm.model_name if mode == "routed" else None, params=params
+        "read_slides",
+        "4" if mode == "routed" else "3",
+        model=llm.model_name if mode == "routed" else None,
+        params=params,
     )
     return ctx.cache.run(spec, {"slides": deck.key, "ocr": texts.key}, SlideReadings, compute)
 
@@ -256,27 +274,63 @@ def draft_notes(
     timeline: StageResult[Timeline],
     plan: StageResult[ChapterPlan],
     llm: LectureLLM,
+    *,
+    pool: ThreadPoolExecutor | None = None,
+    thread_llm: Callable[[], LectureLLM] | None = None,
 ) -> StageResult[NotesDraft]:
     """Map (notes per chapter), then reduce (TL;DR and quiz across the lecture)."""
 
-    def compute(_key: str) -> NotesDraft:
-        usage = Usage()
-        drafts = []
-        for chapter in plan.output.chapters:
-            segments = timeline.output.segments[chapter.first : chapter.last + 1]
-            chapter_notes, used = llm.chapter_notes(timeline.output, segments)
-            usage = usage + used
-            drafts.append(ChapterDraft(chapter=chapter, notes=chapter_notes))
-        overview, used = llm.overview(timeline.output, [(d.chapter.title, d.notes) for d in drafts])
-        record_usage(usage + used, llm.model_name, "draft_notes")
-        return NotesDraft(
-            chapters=drafts, overview=overview, model=llm.model_name, usage=usage + used
+    if pool is not None and thread_llm is None:
+        raise ValueError("Concurrent chapter calls need a thread-local model")
+
+    def write(chapter: ChapterRange) -> StageResult[ChapterResult]:
+        # A retry or a change to the overview prompt can reuse completed chapters.
+        spec = StageSpec(
+            "chapter_note",
+            "1",
+            model=llm.model_name,
+            params={
+                "prompt": llm.prompts.chapter_notes.fingerprint,
+                "first": chapter.first,
+                "last": chapter.last,
+            },
         )
 
-    # Version 2: the output records the model.
+        def generate(_key: str) -> ChapterResult:
+            model = thread_llm() if thread_llm is not None else llm
+            segments = timeline.output.segments[chapter.first : chapter.last + 1]
+            notes, usage = model.chapter_notes(timeline.output, segments)
+            record_usage(usage, model.model_name, "draft_notes")
+            return ChapterResult(notes=notes, usage=usage)
+
+        return ctx.cache.run(spec, {"timeline": timeline.key}, ChapterResult, generate)
+
+    def compute(_key: str) -> NotesDraft:
+        usage = Usage()
+        fresh = Usage()
+        drafts = []
+        chapters = plan.output.chapters
+        # map preserves the plan order, even when a later chapter finishes first.
+        results = pool.map(write, chapters) if pool else map(write, chapters)
+        for chapter, result in zip(chapters, results, strict=True):
+            usage = usage + result.output.usage
+            if not result.cached:
+                fresh = fresh + result.output.usage
+            drafts.append(ChapterDraft(chapter=chapter, notes=result.output.notes))
+        overview, used = llm.overview(timeline.output, [(d.chapter.title, d.notes) for d in drafts])
+        record_usage(used, llm.model_name, "draft_notes")
+        return NotesDraft(
+            chapters=drafts,
+            overview=overview,
+            model=llm.model_name,
+            usage=usage + used,
+            uncached_usage=fresh + used,
+        )
+
+    # Version 3 records usage excluding reused chapters as well as the full cost.
     spec = StageSpec(
         "draft_notes",
-        "2",
+        "3",
         model=llm.model_name,
         params={
             "chapter_prompt": llm.prompts.chapter_notes.fingerprint,
@@ -302,10 +356,9 @@ def notes(
         )
         return NotesResult(notes=study_notes, dropped=dropped)
 
-    # Bump the version when assembly logic changes; the LLM draft stays cached. Version 3: repeated
-    # quiz questions dropped.
+    # Version 4 favours complete nearby phrases over prefix-only timestamps.
     return ctx.cache.run(
-        StageSpec("notes", "3"),
+        StageSpec("notes", "4"),
         {"timeline": timeline.key, "draft": draft.key},
         NotesResult,
         compute,

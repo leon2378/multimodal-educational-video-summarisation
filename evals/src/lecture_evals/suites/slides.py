@@ -40,6 +40,18 @@ class SlidesPdf(BaseModel):
     # Text every page carries (course name, page number), removed before scoring.
     footer: str = ""
 
+    def read_pages(self, pdf_dir: Path) -> list[str]:
+        path = pdf_dir / self.file
+        if not path.is_file():
+            raise LookupError(f"missing {path}: {self.source}")
+        if file_sha256(path) != self.sha256:
+            raise LookupError(f"{path} isn't the PDF this dataset was made with")
+        pages = [page.extract_text() or "" for page in PdfReader(path).pages]
+        if self.footer:
+            footer = re.compile(self.footer)
+            pages = [footer.sub(" ", page) for page in pages]
+        return pages
+
 
 class SlidesSet(BaseModel):
     lecture: GoldenLecture
@@ -50,16 +62,7 @@ class SlidesSet(BaseModel):
         return cls.model_validate_json(path.read_text(encoding="utf-8"))
 
     def read_pages(self, pdf_dir: Path) -> list[str]:
-        path = pdf_dir / self.pdf.file
-        if not path.is_file():
-            raise LookupError(f"missing {path}: {self.pdf.source}")
-        if file_sha256(path) != self.pdf.sha256:
-            raise LookupError(f"{path} isn't the PDF this dataset was made with")
-        pages = [page.extract_text() or "" for page in PdfReader(path).pages]
-        if self.pdf.footer:
-            footer = re.compile(self.pdf.footer)
-            pages = [footer.sub(" ", page) for page in pages]
-        return pages
+        return self.pdf.read_pages(pdf_dir)
 
 
 def words(text: str) -> Counter[str]:

@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # Headers for the embedding server, as JSON: Modal's proxy auth for the one on a GPU in
     # Modal (infra/modal/embeddings.py), {"Modal-Key": "...", "Modal-Secret": "..."}.
     embeddings_headers: dict[str, SecretStr] = {}
+    query_cache_size: int = Field(default=128, ge=0, le=4096)
+    query_cache_ttl_s: int = Field(default=300, ge=0, le=3600)
+    # Keep CPU TEI serial (ADR 0008). The GPU overlay enables server-side dynamic batching.
+    embedding_concurrency: int = Field(default=1, ge=1, le=16)
+    embedding_batch_size: int = Field(default=8, ge=1, le=32)
+    adaptive_rerank: bool = False
     reranker_url: str = "http://localhost:8082"
     # The search mode when a request doesn't name one. "rerank" ranks best but needs the
     # reranker on a GPU (Compose sets it); on a laptop CPU it takes over a minute a query.
@@ -45,6 +51,8 @@ class Settings(BaseSettings):
     # Q&A: how many retrieved segments an answer draws on, and how many earlier exchanges in a
     # thread it sees.
     qa_passages: int = 6
+    # Soft limit on rendered passages for one lecture. Zero keeps all search hits.
+    qa_passage_chars: int = Field(default=6000, ge=0)
     qa_history_turns: int = 3
 
     # Observability (lecture_core.telemetry). OpenTelemetry over HTTP, e.g. http://otel-lgtm:4318

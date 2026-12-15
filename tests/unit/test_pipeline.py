@@ -1,9 +1,20 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from lecture_core.notes import Concept, QuizQuestion
-from lecture_core.timeline import SlideDeck, SlideImage, SlideReading, SlideSpan, Timeline
+from lecture_core.storage import LocalStorage
+from lecture_core.timeline import (
+    SlideDeck,
+    SlideImage,
+    SlideReading,
+    SlideSpan,
+    Timeline,
+    TimelineSegment,
+    Word,
+)
 from lecture_llm.agents import (
     ChapterNotes,
     CitedQuestion,
@@ -14,14 +25,17 @@ from lecture_llm.agents import (
     Prompts,
     render,
 )
+from lecture_pipeline import stages
 from lecture_pipeline.assemble import (
     ChapterRange,
     assemble,
     chapter_ranges,
+    concept_time,
     locate,
     merge_duplicate_concepts,
     unique_questions,
 )
+from lecture_pipeline.cache import StageCache, StageResult
 from lecture_pipeline.cli import run
 from lecture_pipeline.fuse import build_timeline, split_sentences
 from lecture_pipeline.settings import PipelineSettings
@@ -96,6 +110,33 @@ def test_chapter_plan_is_repaired() -> None:
 def test_locate_finds_where_a_term_is_said(phrase: str, expected: float | None) -> None:
     words = TRANSCRIPT.segments[1].words  # "today memoisation stores the results of subproblems"
     assert locate(words, phrase) == (pytest.approx(expected) if expected else None)
+
+
+def test_concept_time_prefers_a_whole_phrase_only_within_the_chapter() -> None:
+    def segment(i: int, start: float, text: str) -> TimelineSegment:
+        words = [
+            Word(text=t, start_s=start + n, end_s=start + n + 0.5, probability=1)
+            for n, t in enumerate(text.split())
+        ]
+        return TimelineSegment(
+            id=f"s{i}",
+            start_s=start,
+            end_s=words[-1].end_s,
+            transcript=text,
+            slide_id=None,
+            words=words,
+        )
+
+    cited = segment(0, 0, "linear search")
+    before = segment(1, 10, "a linear")
+    after = segment(2, 12, "algorithm")
+    assert concept_time(cited, [cited, before, after], "linear algorithms") == 11
+    assert concept_time(cited, [cited, before], "linear algorithm") == 0
+    assert (
+        concept_time(cited, [cited, before, segment(2, 20, "algorithm")], "linear algorithm") == 0
+    )
+    local = segment(3, 25, "another linear algorithm")
+    assert concept_time(local, [before, after, local], "linear algorithm") == 26
 
 
 def test_duplicate_concepts_keep_the_fullest_definition() -> None:
@@ -184,6 +225,40 @@ def test_a_skipped_slide_is_retried_on_its_own() -> None:
     assert [r.slide_id for r in readings] == [0, 1, 2]
     assert readings[1].title == "Slide 1"
     assert usage.requests == 2  # the batch, then slide 1 alone
+
+
+def test_concurrent_drafts_preserve_order_and_reuse_chapters_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStorage(tmp_path)
+    ctx = stages.Context(StageCache(store), store)
+    timeline = StageResult(
+        "a" * 64, build_timeline(TRANSCRIPT, DECK, [reading(0), reading(1)]), False
+    )
+    model = LectureLLM(FakeLLM().model, PROMPTS)
+    plan = stages.chapters(ctx, timeline, model)
+    barrier = threading.Barrier(2, timeout=10)
+
+    def new_client() -> LectureLLM:
+        barrier.wait()
+        return LectureLLM(FakeLLM().model, PROMPTS)
+
+    def interrupted(*args: object) -> None:
+        raise RuntimeError("overview interrupted")
+
+    with ThreadPoolExecutor(2) as pool, monkeypatch.context() as patch:
+        patch.setattr(model, "overview", interrupted)
+        with pytest.raises(RuntimeError, match="overview interrupted"):
+            stages.draft_notes(ctx, timeline, plan, model, pool=pool, thread_llm=new_client)
+
+    # Only the overview is billed again. The full usage still describes a cold run.
+    monkeypatch.setattr(model, "chapter_notes", interrupted)
+    result = stages.draft_notes(ctx, timeline, plan, model)
+    assert [c.chapter.title for c in result.output.chapters] == ["Memoisation", "Growth"]
+    assert result.output.usage.requests == 3
+    assert result.output.uncached_usage is not None
+    assert result.output.uncached_usage.requests == 1
+    assert stages.draft_notes(ctx, timeline, plan, model).cached
 
 
 def test_pipeline_runs_end_to_end_then_entirely_from_cache(

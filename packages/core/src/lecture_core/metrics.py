@@ -36,13 +36,13 @@ llm_cost = _meter.create_counter(
 qa_first_token = _meter.create_histogram(
     "lecture.qa.first_token",
     unit="ms",
-    description="From receiving a question to the first words of its answer",
+    description="From starting the answer stream to the first words of its answer",
     explicit_bucket_boundaries_advisory=_MILLISECONDS,
 )
 qa_duration = _meter.create_histogram(
     "lecture.qa.duration",
     unit="ms",
-    description="From receiving a question to the saved answer",
+    description="From starting the answer stream to the saved answer",
     explicit_bucket_boundaries_advisory=_MILLISECONDS,
 )
 qa_answers = _meter.create_counter(

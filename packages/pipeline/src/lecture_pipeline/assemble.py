@@ -1,11 +1,12 @@
 """Turn the LLM steps' segment-cited output into StudyNotes with times.
 
-Concepts get a word-level time: the moment the lecturer first says the term inside the cited
-segment, found in the ASR word timestamps. Other items point at the start of their segment.
+Concepts get a word-level time. Prefer the cited segment, then a full phrase nearby in
+the same chapter. Other items point at the start of their segment.
 """
 
 import re
 from collections.abc import Iterable, Sequence
+from itertools import pairwise
 
 from pydantic import BaseModel
 
@@ -74,9 +75,10 @@ def assemble(
                 title=span.title, start_s=first.start_s, end_s=next_start, summary=notes.summary
             )
         )
+        chapter = timeline.segments[span.first : span.last + 1]
         for c in notes.concepts:
             if (found := segment(f"concept {c.term!r}", c.segment)) is not None:
-                at = locate(found.words, c.term) or found.start_s
+                at = concept_time(found, chapter, c.term)
                 concepts.append(Concept(term=c.term, definition=c.definition, at_s=at))
         for f in notes.formulas:
             if (found := segment(f"formula {f.latex!r}", f.segment)) is not None:
@@ -122,6 +124,40 @@ def unique_questions(questions: Iterable[QuizQuestion]) -> list[QuizQuestion]:
             seen.add(key)
             unique.append(question)
     return unique
+
+
+def concept_time(cited: TimelineSegment, chapter: Sequence[TimelineSegment], term: str) -> float:
+    """Prefer a complete match over a single shared word such as 'linear'.
+
+    Search at most two neighbouring segments either side. Split phrases may span
+    a slide change, but never bridge a long pause or jump to another chapter.
+    """
+    wanted = [_singular(t) for t in _tokens(term)]
+    if len(wanted) >= 2:
+        index = next((i for i, s in enumerate(chapter) if s.id == cited.id), None)
+        window = chapter[max(0, index - 2) : index + 3] if index is not None else [cited]
+        words = [
+            (_singular(token), word)
+            for s in window
+            for word in s.words
+            for token in _tokens(word.text)
+        ]
+        matches = []
+        for i, (token, word) in enumerate(words):
+            if token != wanted[0]:
+                continue
+            span = words[i : i + len(wanted)]
+            if [t for t, _ in span] != wanted:
+                continue
+            if any(b.start_s - a.end_s > 2 for (_, a), (_, b) in pairwise(span)):
+                continue
+            distance = max(cited.start_s - word.start_s, word.start_s - cited.end_s, 0.0)
+            if distance <= 180:
+                matches.append((distance, word.start_s))
+        if matches:
+            return min(matches)[1]
+    fallback = locate(cited.words, term)
+    return cited.start_s if fallback is None else fallback
 
 
 def locate(words: Sequence[Word], phrase: str) -> float | None:

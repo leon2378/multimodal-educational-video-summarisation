@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,6 +96,7 @@ class Resources:
     sessionmaker: async_sessionmaker[AsyncSession] | None = None
     # Called once per activity thread (see PipelineActivities._llm).
     make_llm: Callable[[], LectureLLM] | None = None
+    chapter_pool: ThreadPoolExecutor | None = None
     transcriber: Transcriber | None = None
     search: SearchResources | None = None
     # Cheap to create: the OCR models load on first use.
@@ -181,11 +183,17 @@ class PipelineActivities:
 
     @activity.defn(name="detect_slides")
     def detect_slides(self, request: SlidesInput) -> StageOutcome:
-        video, sha = self._video(request.source_key, request.video_sha256)
         info = self._load(request.probe, MediaInfo)
+
+        def video() -> Path:
+            # Another worker may have ingested this file. A cached deck needs no video.
+            return self._video(request.source_key, request.video_sha256)[0]
+
         return _outcome(
             "slides",
-            lambda: stages.slides(self.ctx, video, sha, info.output, DetectorConfig()),
+            lambda: stages.slides(
+                self.ctx, video, request.video_sha256, info.output, DetectorConfig()
+            ),
         )
 
     @activity.defn(name="ocr_slides")
@@ -302,7 +310,15 @@ class PipelineActivities:
         timeline = self._load(request.timeline, Timeline)
         plan = self._load(request.chapters, stages.ChapterPlan)
         return _outcome(
-            "draft_notes", lambda: stages.draft_notes(self.ctx, timeline, plan, self._llm())
+            "draft_notes",
+            lambda: stages.draft_notes(
+                self.ctx,
+                timeline,
+                plan,
+                self._llm(),
+                pool=self.resources.chapter_pool,
+                thread_llm=self._llm,
+            ),
         )
 
     # Helpers
@@ -316,14 +332,17 @@ class PipelineActivities:
             if cached.is_file():
                 return cached, expected_sha256
         download = media_dir / f"download-{uuid.uuid4().hex}{suffix}"
-        self.resources.storage.download_file(source_key, download)
-        sha = stages.file_sha256(download)
-        if expected_sha256 is not None and sha != expected_sha256:
-            download.unlink()
-            raise ApplicationError(f"{source_key} changed during processing", non_retryable=True)
-        target = media_dir / f"{sha}{suffix}"
-        download.replace(target)
-        return target, sha
+        try:
+            sha = self.resources.storage.download_hashed(source_key, download)
+            if expected_sha256 is not None and sha != expected_sha256:
+                raise ApplicationError(
+                    f"{source_key} changed during processing", non_retryable=True
+                )
+            target = media_dir / f"{sha}{suffix}"
+            download.replace(target)
+            return target, sha
+        finally:
+            download.unlink(missing_ok=True)
 
     def _load[T: BaseModel](self, ref: StageRef, output_type: type[T]) -> StageResult[T]:
         return self.ctx.cache.load(ref.stage, ref.key, output_type)
@@ -358,7 +377,7 @@ class PipelineActivities:
         by_stage = {
             "read_slides": readings.usage,
             "chapters": plan.usage,
-            "draft_notes": draft.usage,
+            "draft_notes": draft.uncached_usage or draft.usage,
         }
         return _Loaded(
             info=self._load(request.probe, MediaInfo).output,

@@ -30,6 +30,8 @@ class Searcher:
         reranker: Reranker,
         candidates: int = 30,
         rrf_k: int = 60,
+        *,
+        adaptive: bool = False,
     ) -> None:
         self.index = index
         self.dense = dense
@@ -39,6 +41,7 @@ class Searcher:
         self.candidates = candidates
         # The constant from the RRF paper (Cormack et al., 2009); Qdrant's default is 2.
         self.rrf_k = rrf_k
+        self.adaptive = adaptive
 
     def search(
         self,
@@ -64,6 +67,22 @@ class Searcher:
         )
         if mode is SearchMode.HYBRID:
             return hits
+        if len(hits) < 2:
+            return hits[:limit]
+        if self.adaptive:
+            hits = _shortlist(hits, limit)
         scores = self.reranker.rerank(query, [hit.text for hit in hits])
         ranked = sorted(zip(hits, scores, strict=True), key=lambda pair: pair[1], reverse=True)
         return [hit.model_copy(update={"score": score}) for hit, score in ranked[:limit]]
+
+
+def _shortlist(hits: list[Hit], limit: int) -> list[Hit]:
+    """Trim only at a clear drop in fused support, keeping at least 2x the requested depth.
+
+    In two-way RRF, dropping from two matching lists to one typically halves the score.
+    Flat rankings get the full reranker budget. Opt in after testing retrieval quality.
+    """
+    for i in range(max(2 * limit, 2), len(hits)):
+        if hits[i].score < 0.75 * hits[i - 1].score:
+            return hits[:i]
+    return hits

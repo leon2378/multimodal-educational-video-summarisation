@@ -20,6 +20,7 @@ class SearchServices:
     dense: TEIEmbedder
     sparse: BM25Encoder
     reranker: TEIReranker
+    adaptive_rerank: bool = False
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "SearchServices":
@@ -29,6 +30,10 @@ class SearchServices:
             index=SearchIndex(qdrant, settings.qdrant_collection),
             dense=TEIEmbedder(
                 settings.embeddings_url,
+                batch_size=settings.embedding_batch_size,
+                concurrency=settings.embedding_concurrency,
+                cache_size=settings.query_cache_size,
+                cache_ttl_s=settings.query_cache_ttl_s,
                 headers={
                     name: value.get_secret_value()
                     for name, value in settings.embeddings_headers.items()
@@ -36,10 +41,13 @@ class SearchServices:
             ),
             sparse=BM25Encoder(),
             reranker=TEIReranker(settings.reranker_url),
+            adaptive_rerank=settings.adaptive_rerank,
         )
 
     def searcher(self) -> Searcher:
-        return Searcher(self.index, self.dense, self.sparse, self.reranker)
+        return Searcher(
+            self.index, self.dense, self.sparse, self.reranker, adaptive=self.adaptive_rerank
+        )
 
     def close(self) -> None:
         self.index.close()

@@ -73,7 +73,9 @@ requests can exceed the budget. Admins and the local user bypass these checks.
 
 Run `make observability`, set `OTEL_ENDPOINT=http://otel-lgtm:4318` in `.env` and recreate
 the services with `make app gpu-worker`. [Grafana](http://localhost:3001) shows time to
-first token, cost, processing time per lecture-hour, feedback, stage cache hits and eval runs.
+first token, answer duration, cost, processing time per lecture-hour, feedback, stage cache
+hits and eval runs. The GPU worker also reports sampled memory and utilisation through NVML
+when available. See [performance and evaluation](performance.md) for measurement details.
 Configure `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` for
 [LLM traces in Langfuse](adr/0006-opentelemetry-to-grafana-and-langfuse.md).
 
@@ -90,6 +92,7 @@ Run `make help` from the repository root to see all targets.
 | `make process video=... title=...` | Run the pipeline on a local file |
 | `make openapi` | Regenerate the web app's typed API client |
 | `make eval` / `make eval-retrieval` | Run the eval suites and check the thresholds / score search only |
+| `make perf` | Measure first and repeat searches on a prepared stack without chat calls |
 | `make observability` | Grafana with traces, metrics and logs |
 | `make detector-data` / `make detector-train` / `make bench` | Label frames and train the frame detector / benchmark the models |
 | `make modal-model` / `make modal` | The speech model into Modal / deploy to Modal's GPUs |
