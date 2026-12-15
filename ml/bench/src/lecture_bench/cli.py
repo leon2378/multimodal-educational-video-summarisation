@@ -2,6 +2,7 @@
 
     uv run lecture-bench embeddings   # TEI on the CPU vs the GPU
     uv run lecture-bench asr          # faster-whisper at each compute type, GPU and CPU
+    uv run lecture-bench rerank       # BGE depth and concurrent requests on GPU
     uv run lecture-bench detector     # RF-DETR in PyTorch, ONNX Runtime and TensorRT
 
 Results print as a table and are saved to data/bench/. Needs the Compose stack (make up) and
@@ -14,13 +15,13 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 
-from lecture_bench import asr, detector, embeddings
+from lecture_bench import asr, detector, embeddings, rerank
 from lecture_bench.gpu import PeakMemory
 from lecture_bench.tei import gpu_tag
 from lecture_core.settings import Settings
@@ -28,6 +29,8 @@ from lecture_evals.client import find_lecture
 from lecture_evals.golden import GoldenSet
 from lecture_evals.suites.asr import DEFAULT_CAPTIONS_DIR, CaptionsSet
 from lecture_evals.suites.asr import DEFAULT_DATASET as CAPTIONS
+from lecture_rag.search import SearchMode
+from lecture_rag.services import SearchServices
 
 GOLDEN = Path("evals/datasets/golden-qa/mit-6.0001-lecture-10.json")
 OUT = Path("data/bench")
@@ -62,10 +65,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     recognition = commands.add_parser("asr", help="faster-whisper compute types")
     recognition.add_argument(
+        "--batches", nargs="+", type=int, choices=range(1, 33), default=[8], metavar="SIZE"
+    )
+    recognition.add_argument(
         "--variants",
         default="cuda:float16,cuda:int8_float16,cuda:int8,cpu:int8",
         help="device:compute_type, comma-separated (the pipeline uses cuda:int8_float16)",
     )
+    ranking = commands.add_parser("rerank", help="BGE on fixed lecture passages")
+    ranking.add_argument(
+        "--depths", nargs="+", type=int, choices=(10, 20, 30), default=[10, 20, 30]
+    )
+    ranking.add_argument("--clients", nargs="+", type=int, choices=(1, 2, 4, 8), default=[1, 4])
+    ranking.add_argument("--source", choices=("dense", "hybrid"), default="hybrid")
     boxes = commands.add_parser("detector", help="RF-DETR in PyTorch, ONNX Runtime, TensorRT")
     boxes.add_argument("--run", type=Path, default=DETECTOR_RUN, help="the trained model's run")
     boxes.add_argument("--dataset", type=Path, default=Path("data/detector/dataset"))
@@ -76,30 +88,61 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "embeddings":
         return _embeddings(args.batches)
     if args.command == "asr":
-        return _asr(args.variants.split(","))
+        return _asr(args.variants.split(","), args.batches)
+    if args.command == "rerank":
+        return _rerank(args.depths, args.clients, SearchMode(args.source))
     return 2
 
 
-def _asr(variants: list[str]) -> int:
+def _rerank(depths: list[int], clients: list[int], source: SearchMode) -> int:
+    golden = GoldenSet.load(GOLDEN)
+    with httpx.Client(base_url=API, timeout=60) as client:
+        lecture_id = find_lecture(client, golden.lecture)
+    settings = Settings(reranker_concurrency=max(clients))
+    with closing(SearchServices.from_settings(settings)) as services:
+        searcher = services.searcher()
+        cases = [
+            rerank.prepare(
+                q,
+                searcher.search(
+                    q.question, lecture_ids=[lecture_id], limit=max(depths), mode=source
+                ),
+            )
+            for q in golden.retrieval_questions
+        ]
+        rows = []
+        for depth in dict.fromkeys(depths):
+            for count in dict.fromkeys(clients):
+                result = rerank.benchmark(services.reranker, cases, depth, count)
+                print(result.model_dump_json(), flush=True)
+                rows.append(result.model_dump())
+    stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    report = {"lecture_id": str(lecture_id), "source": source.value, "results": rows}
+    (OUT / f"rerank-{stamp}.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+def _asr(variants: list[str], batches: list[int]) -> int:
     captions = CaptionsSet.load(CAPTIONS)
     audio = asr.extract_audio(
         Path("data/lectures") / captions.lecture.video, OUT / "lecture-10.flac"
     )
     stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     raw = OUT / f"asr-raw-{stamp}.json"
-    asr.run_in_gpu_image(audio, raw, variants)
+    asr.run_in_gpu_image(audio, raw, variants, batches)
     results = asr.score_runs(raw, captions, DEFAULT_CAPTIONS_DIR)
     (OUT / f"asr-{stamp}.json").write_text(
         json.dumps([r.model_dump() for r in results], indent=2), encoding="utf-8"
     )
-    print("| Variant | Load | Lecture 10 (51 min) | Real-time factor | GPU memory | WER | Terms |")
-    print("|---|---|---|---|---|---|---|")
+    print("| Variant | Batch | Load | Warm ASR | Real-time factor | GPU memory | WER | Terms |")
+    print("|---|---|---|---|---|---|---|---|")
     for r in results:
-        on_gpu = r.gpu_mb is not None and not r.variant.startswith("cpu")
-        memory_mb = f"{r.gpu_mb:.0f} MB" if on_gpu else "-"
+        memory_mb = "-"
+        if r.gpu_mb is not None and not r.variant.startswith("cpu"):
+            memory_mb = f"{r.gpu_mb:.0f} MiB"
         print(
-            f"| {r.variant} | {r.load_s:.1f} s | {r.seconds:.0f} s | {r.real_time_factor:.3f}"
-            f" | {memory_mb} | {r.wer:.1%} | {r.term_recall:.1%} |"
+            f"| {r.variant} | {r.batch_size} | {r.load_s:.2f} s | {r.seconds:.2f} s "
+            f"| {r.real_time_factor:.4f} | {memory_mb} | {r.wer:.2%} | {r.term_recall:.2%} |"
         )
     return 0
 

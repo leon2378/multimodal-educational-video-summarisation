@@ -45,6 +45,14 @@ def searcher(qdrant_url: str) -> Iterator[Searcher]:
     index.close()
 
 
+def test_missing_remote_collection_is_an_empty_search(qdrant_url: str) -> None:
+    index = SearchIndex(QdrantClient(url=qdrant_url), f"missing-{uuid.uuid4().hex}")
+    try:
+        assert index.dense([1.0], None, 1) == []
+    finally:
+        index.close()
+
+
 def test_bm25_stems_and_weights_rare_terms(searcher: Searcher) -> None:
     # "sorting" matches "sort" and "sorted"; "lists" is in two passages, so it counts for less.
     hits = searcher.search("sorting lists", lecture_ids=[LECTURE], mode=SearchMode.BM25)

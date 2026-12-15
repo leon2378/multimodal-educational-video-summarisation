@@ -19,6 +19,7 @@ WORKER = Path(__file__).with_name("asr_worker.py")
 
 class AsrResult(BaseModel):
     variant: str
+    batch_size: int
     load_s: float
     seconds: float
     real_time_factor: float
@@ -36,7 +37,7 @@ def extract_audio(video: Path, out: Path) -> Path:
     return out
 
 
-def run_in_gpu_image(audio: Path, raw: Path, variants: list[str]) -> None:
+def run_in_gpu_image(audio: Path, raw: Path, variants: list[str], batches: list[int]) -> None:
     """`audio` and `raw` are under data/, which the image mounts at /app/data."""
     subprocess.run(  # noqa: S603 - fixed argv, no shell
         [  # noqa: S607 - docker from PATH
@@ -58,6 +59,8 @@ def run_in_gpu_image(audio: Path, raw: Path, variants: list[str]) -> None:
             f"/app/{audio.as_posix()}",
             f"/app/{raw.as_posix()}",
             *variants,
+            "--batches",
+            *map(str, batches),
         ],
         check=True,
     )
@@ -72,6 +75,7 @@ def score_runs(raw: Path, captions: CaptionsSet, captions_dir: Path) -> list[Asr
         results.append(
             AsrResult(
                 variant=run["variant"],
+                batch_size=run.get("batch_size", 8),
                 load_s=run["load_s"],
                 seconds=run["seconds"],
                 real_time_factor=run["seconds"] / run["audio_s"],

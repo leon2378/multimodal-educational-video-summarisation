@@ -56,7 +56,10 @@ class Detection:
 def is_slide(gray: np.ndarray, config: DetectorConfig) -> bool:
     height, width = gray.shape
     centre = gray[height // 8 : height - height // 8, width // 6 : width - width // 6]
-    return float((centre > config.bright_level).mean()) >= config.slide_bright_share
+    if not centre.size:
+        return False
+    bright = np.count_nonzero(centre > config.bright_level)
+    return bool(bright / centre.size >= config.slide_bright_share)
 
 
 def difference_hash(gray: np.ndarray, size: int = 16) -> np.ndarray:

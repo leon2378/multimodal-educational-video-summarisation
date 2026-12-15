@@ -114,9 +114,7 @@ def benchmark(
 
     results: list[QuestionResult] = []
     query_ms: list[float] = []
-    for question in golden.questions:
-        if not question.answerable:
-            continue
+    for question in golden.retrieval_questions:
         started = time.monotonic()
         query = _normalised([embedder.embed_query(question.question)])[0]
         query_ms.append((time.monotonic() - started) * 1000)

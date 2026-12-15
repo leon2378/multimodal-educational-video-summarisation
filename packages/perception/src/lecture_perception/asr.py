@@ -84,8 +84,9 @@ class FasterWhisperTranscriber:
     """Loads the model on first use and keeps it until `close()`, which frees the VRAM for the
     next stage on a 6 GB card."""
 
-    def __init__(self, config: WhisperConfig) -> None:
+    def __init__(self, config: WhisperConfig, *, keep_loaded: bool = True) -> None:
         self.config = config.resolved()
+        self._keep_loaded = keep_loaded
         self._model: WhisperModel | None = None
 
     @property
@@ -101,6 +102,15 @@ class FasterWhisperTranscriber:
 
     def transcribe(
         self, audio: BinaryIO, on_progress: Callable[[float], None] | None = None
+    ) -> Transcript:
+        try:
+            return self._recognise(audio, on_progress)
+        finally:
+            if not self._keep_loaded:
+                self.close()
+
+    def _recognise(
+        self, audio: BinaryIO, on_progress: Callable[[float], None] | None
     ) -> Transcript:
         from faster_whisper import BatchedInferencePipeline, WhisperModel
 
@@ -140,8 +150,9 @@ class FasterWhisperTranscriber:
         return Transcript(language=info.language, duration_s=info.duration, segments=transcript)
 
     def close(self) -> None:
-        self._model = None
-        gc.collect()
+        if self._model is not None:
+            self._model = None
+            gc.collect()
 
 
 class RemoteTranscription(Protocol):

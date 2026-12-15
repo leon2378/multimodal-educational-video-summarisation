@@ -50,6 +50,52 @@ def test_processing_counts_wall_time_and_excludes_index() -> None:
     assert rows[0]["full_cost_usd_per_video_hour"] == pytest.approx(0.1)
 
 
+def test_processing_reports_llm_and_search_stages_without_adding_overlapping_times() -> None:
+    run = {
+        "status": "succeeded",
+        "started_at": "2026-05-01T00:00:00Z",
+        "finished_at": "2026-05-01T00:00:10Z",
+        "stages": [
+            {"stage": "asr", "cached": True, "seconds": 0.01},
+            {"stage": "draft_notes", "cached": False, "seconds": 8.0},
+            {"stage": "embed", "cached": False, "seconds": 7.0},
+            {"stage": "index", "cached": False, "seconds": 1.0},
+        ],
+    }
+    row = processing([run], 100)[0]
+    assert row["cache"] == "mixed"
+    assert row["cached_names"] == ["asr"]
+    assert row["real_time_factor"] == pytest.approx(0.1)
+    assert row["stage_seconds"] == {"asr": 0.01, "draft_notes": 8.0, "embed": 7.0, "index": 1.0}
+
+
+def test_repeat_comparisons_use_the_same_queries_and_enforce_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[str], int, int]] = []
+
+    def fake_measure(
+        client: httpx.Client,
+        lecture: uuid.UUID,
+        questions: list[str],
+        mode: str,
+        n: int,
+        rounds: int,
+    ) -> list[dict[str, int]]:
+        calls.append((questions, n, rounds))
+        return [{"p95_ms": 10 * n, "errors": 0} for _ in range(rounds)]
+
+    monkeypatch.setattr("lecture_evals.performance.find_lecture", lambda *args: LECTURE)
+    monkeypatch.setattr("lecture_evals.performance.get", lambda *args: [])
+    monkeypatch.setattr("lecture_evals.performance.measure", fake_measure)
+    out = tmp_path / "sweep.json"
+    args = ["--out", str(out), "--repeat-clients", "1", "8", "1", "--repeat-p95-ms", "50"]
+    assert main(args) == 1
+    assert [(n, rounds) for _, n, rounds in calls] == [(4, 2), (1, 1), (8, 1)]
+    assert all(q == calls[0][0] for q, _, _ in calls)
+    assert [r["clients"] for r in json.loads(out.read_text())["repeat_search"]] == [1, 8]
+
+
 def test_stream_times_the_first_text_only() -> None:
     events = [
         {"type": "start"},

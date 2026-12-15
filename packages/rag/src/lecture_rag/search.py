@@ -33,13 +33,15 @@ class Searcher:
         rrf_k: int = 60,
         *,
         adaptive: bool = False,
+        rerank_depth: int | None = None,
     ) -> None:
         self.index = index
         self.dense = dense
         self.sparse = sparse
         self.reranker = reranker
-        # How many passages each retriever contributes, and how many get reranked.
+        # Keep both retrieval pools intact when reducing cross-encoder work.
         self.candidates = candidates
+        self.rerank_depth = candidates if rerank_depth is None else rerank_depth
         # The constant from the RRF paper (Cormack et al., 2009); Qdrant's default is 2.
         self.rrf_k = rrf_k
         self.adaptive = adaptive
@@ -85,7 +87,7 @@ class Searcher:
             self.dense.embed_query(query),
             self.sparse.embed_query(query),
             lecture_ids,
-            limit=max(limit, self.candidates) if mode is SearchMode.RERANK else limit,
+            limit=max(limit, self.rerank_depth) if mode is SearchMode.RERANK else limit,
             candidates=self.candidates,
             rrf_k=self.rrf_k,
         )

@@ -68,6 +68,11 @@ class GoldenSet(BaseModel):
     status: str
     questions: list[GoldenQuestion]
 
+    @property
+    def retrieval_questions(self) -> list[GoldenQuestion]:
+        """Only questions with evidence in a passage. The outline answers structure questions."""
+        return [q for q in self.questions if q.answerable and q.kind != "structure"]
+
     @classmethod
     def load(cls, path: Path) -> "GoldenSet":
         return cls.model_validate_json(path.read_text(encoding="utf-8"))

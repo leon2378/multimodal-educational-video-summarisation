@@ -76,6 +76,13 @@ They describe a single lecture. The answer judge has yet to be calibrated agains
 The [baseline comparison](docs/results.md) covers single-call Gemini, OCR routing,
 frame detection and CPU/GPU benchmarks. CI evaluates hybrid retrieval without the GPU reranker.
 
+### Local GPU processing
+
+On an [RTX 5070 Laptop GPU](docs/performance.md#rtx-5070-laptop-gpu), a local test processed
+all 51 minutes of Lecture 10 through transcription, slide OCR and passage creation in **62.46 s**.
+Sequential processing took 68.04 s. Both runs produced the same 47 passages and timestamps.
+These timings exclude model downloads, embedding, indexing and Gemini note generation.
+
 ### Search latency
 
 In a [four-client CPU test](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49032243704),

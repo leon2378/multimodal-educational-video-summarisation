@@ -41,8 +41,15 @@ def processing(runs: list[dict[str, Any]], duration_s: float) -> list[dict[str, 
         cost = (run.get("llm_usage") or {}).get("cost_usd")
         rows.append(
             {
+                "started_at": run["started_at"],
                 "cache": "cold" if not hits else "warm" if hits == len(stages) else "mixed",
                 "elapsed_s": round(elapsed.total_seconds(), 2),
+                "real_time_factor": elapsed.total_seconds() / duration_s if duration_s else None,
+                # Include the LLM and indexing stages, even when they overlap. Never sum these.
+                "stage_seconds": {
+                    s["stage"]: round(s["seconds"], 3) for s in run["stages"] if "seconds" in s
+                },
+                "cached_names": [s["stage"] for s in stages if s["cached"]],
                 "cached_stages": hits,
                 "stages": len(stages),
                 "full_cost_usd_per_video_hour": cost * 3600 / duration_s
@@ -103,13 +110,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--mode", choices=("dense", "bm25", "hybrid", "rerank"), default="hybrid")
     parser.add_argument("--clients", type=int, default=4)
+    parser.add_argument(
+        "--repeat-clients",
+        nargs="+",
+        type=int,
+        default=[],
+        metavar="N",
+        help="After the main workload, repeat the same queries once per additional client count",
+    )
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument(
         "--repeat-p95-ms", type=float, help="Fail if any repeat exceeds this budget"
     )
     parser.add_argument("--out", type=Path, default=Path("data/evals/performance.json"))
     args = parser.parse_args(argv)
-    if not 1 <= args.clients <= 32 or not 1 <= args.rounds <= 100:
+    if (
+        not all(1 <= n <= 32 for n in [args.clients, *args.repeat_clients])
+        or not 1 <= args.rounds <= 100
+    ):
         parser.error("use 1-32 clients and 1-100 rounds")
     if args.repeat_p95_ms is not None and (
         args.rounds < 2 or not math.isfinite(args.repeat_p95_ms) or args.repeat_p95_ms <= 0
@@ -117,32 +135,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("a positive repeat budget needs at least two rounds")
     golden = GoldenSet.load(args.golden)
     # Different wording from the quality suite so it hasn't already primed these queries.
-    questions = [
-        f"In this lecture, {q.question}"
-        for q in golden.questions
-        if q.answerable and q.kind != "structure"
-    ]
+    questions = [f"In this lecture, {q.question}" for q in golden.retrieval_questions]
     with httpx.Client(base_url=args.api_url, timeout=90) as client:
         lecture = find_lecture(client, golden.lecture)
         runs = get(client, f"/v1/lectures/{lecture}/runs")
         rows = measure(client, lecture, questions, args.mode, args.clients, args.rounds)
+        comparisons = [
+            {"clients": n, **measure(client, lecture, questions, args.mode, n, 1)[0]}
+            for n in dict.fromkeys(args.repeat_clients)
+        ]
+    timings = processing(runs, golden.lecture.duration_s)
     report = {
         "video_sha256": golden.lecture.video_sha256,
         "mode": args.mode,
         "clients": args.clients,
         "search": rows,
-        "processing": processing(runs, golden.lecture.duration_s),
+        "repeat_search": comparisons,
+        "processing": timings,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"### Search performance ({args.mode}, {args.clients} clients)\n")
-    print("| Pass | Requests | Errors | p50 ms | p95 ms | p99 ms | Successful/s |")
-    print("|---|---|---|---|---|---|---|")
-    for row in rows:
+    if timings:
+        latest = max(timings, key=lambda run: datetime.fromisoformat(run["started_at"]))
+        print(f"### Latest processing run ({latest['cache']} cache)\n")
+        print(f"Wall time {latest['elapsed_s']} s. Concurrent stages overlap.\n")
+        print("| Stage | Seconds | Cached |\n|---|---|---|")
+        for stage, seconds in latest["stage_seconds"].items():
+            print(f"| {stage} | {seconds} | {stage in latest['cached_names']} |")
+        print()
+    print(f"### Search performance ({args.mode})\n")
+    print("| Clients | Pass | Requests | Errors | p50 ms | p95 ms | p99 ms | Successful/s |")
+    print("|---|---|---|---|---|---|---|---|")
+    for row in [*rows, *comparisons]:
         print(
-            "| "
+            f"| {row.get('clients', args.clients)} | "
             + " | ".join(
-                str(row.get(key, "-"))
+                "repeat" if key == "round" and "clients" in row else str(row.get(key, "-"))
                 for key in (
                     "round",
                     "requests",
@@ -156,10 +184,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             + " |"
         )
     return int(
-        any(row["errors"] for row in rows)
+        any(row["errors"] for row in [*rows, *comparisons])
         or (
             args.repeat_p95_ms is not None
-            and any(row["p95_ms"] > args.repeat_p95_ms for row in rows[1:])
+            and any(row["p95_ms"] > args.repeat_p95_ms for row in [*rows[1:], *comparisons])
         )
     )
 

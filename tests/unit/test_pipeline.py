@@ -1,6 +1,7 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -25,6 +26,8 @@ from lecture_llm.agents import (
     Prompts,
     render,
 )
+from lecture_perception.media import MediaInfo
+from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
 from lecture_pipeline.assemble import (
     ChapterRange,
@@ -261,13 +264,20 @@ def test_concurrent_drafts_preserve_order_and_reuse_chapters_after_failure(
     assert stages.draft_notes(ctx, timeline, plan, model).cached
 
 
+@pytest.mark.parametrize(
+    ("device", "enabled", "parallel"),
+    [("cpu", True, False), ("cuda", False, False), ("cuda", True, True)],
+)
 def test_pipeline_runs_end_to_end_then_entirely_from_cache(
-    synthetic_video: Path, tmp_path: Path
+    synthetic_video: Path, tmp_path: Path, device: str, enabled: bool, parallel: bool
 ) -> None:
     settings = PipelineSettings(
-        pipeline_store=tmp_path / "store", pipeline_runs_dir=tmp_path / "runs"
+        pipeline_store=tmp_path / "store",
+        pipeline_runs_dir=tmp_path / "runs",
+        pipeline_parallel_asr=enabled,
     )
     fake_llm, transcriber = FakeLLM(), FakeTranscriber()
+    transcriber.device = device
     llm = LectureLLM(fake_llm.model, PROMPTS)
 
     run_dir, result = run(
@@ -283,6 +293,9 @@ def test_pipeline_runs_end_to_end_then_entirely_from_cache(
     assert notes.concepts[0].at_s == pytest.approx(2.6)
     assert result.dropped == ["concept 'ghost': unknown segment 's999'"] * 2
     assert (result.run.slides, result.run.timeline_segments) == (2, 4)
+    assert result.run.parallel_asr is parallel
+    assert result.run.elapsed_s is not None
+    assert result.run.elapsed_s >= 0
     assert result.run.llm_usage.requests == len(fake_llm.calls)
 
     calls = len(fake_llm.calls)
@@ -293,6 +306,82 @@ def test_pipeline_runs_end_to_end_then_entirely_from_cache(
     assert all(stage.cached for stage in again.run.stages)
     assert (len(fake_llm.calls), transcriber.calls) == (calls, 1)
     assert again.notes == notes
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_cli_drafts_use_separate_threads_only_on_cache_misses(
+    synthetic_video: Path, tmp_path: Path, workers: int
+) -> None:
+    settings = PipelineSettings(
+        pipeline_store=tmp_path / "store",
+        pipeline_runs_dir=tmp_path / "runs",
+        pipeline_chapter_concurrency=workers,
+    )
+    main = FakeLLM()
+    model = LectureLLM(main.model, PROMPTS)
+    speech = FakeTranscriber()
+    both = threading.Barrier(2, timeout=10)
+    clients: dict[int, FakeLLM] = {}
+
+    def create() -> LectureLLM:
+        # If drafts run serially or share one client, the second thread never arrives.
+        client = FakeLLM()
+        clients[threading.get_ident()] = client
+        both.wait()
+        return LectureLLM(client.model, PROMPTS)
+
+    _, first = run(synthetic_video, "Demo", settings, model, speech, make_llm=create)
+    assert first.run.chapter_concurrency == workers
+    assert [c.title for c in first.notes.chapters] == ["Memoisation", "Growth"]
+    assert len(clients) == (2 if workers == 2 else 0)
+    assert threading.get_ident() not in clients
+    assert all(c.calls == ["ChapterNotes"] for c in clients.values())
+    assert main.calls.count("ChapterNotes") == (0 if workers == 2 else 2)
+    assert first.run.llm_usage.requests == len(main.calls) + len(clients)
+
+    # Changing the limit does not invalidate notes or start a new client.
+    settings.pipeline_chapter_concurrency = 3
+    with mock.patch.object(model, "overview", side_effect=AssertionError):
+        _, again = run(
+            synthetic_video,
+            "Demo",
+            settings,
+            model,
+            speech,
+            make_llm=mock.Mock(side_effect=AssertionError),
+        )
+    assert all(s.cached for s in again.run.stages)
+    assert again.notes == first.notes
+
+
+def test_gpu_speech_overlaps_slides_and_releases_on_failure(
+    synthetic_video: Path, tmp_path: Path
+) -> None:
+    settings = PipelineSettings(pipeline_store=tmp_path, pipeline_parallel_asr=True)
+    fake, speech = FakeLLM(), FakeTranscriber()
+    speech.device = "cuda"
+    both = threading.Barrier(2, timeout=5)
+    detect = stages.slides
+
+    def fail(*_args: object) -> None:
+        both.wait()
+        raise RuntimeError("speech failed")
+
+    def wait_for_speech(
+        ctx: stages.Context, video: Path, sha: str, info: MediaInfo, config: DetectorConfig
+    ) -> StageResult[SlideDeck]:
+        both.wait()
+        return detect(ctx, video, sha, info, config)
+
+    with (
+        mock.patch.object(stages, "transcribe", side_effect=fail),
+        mock.patch.object(stages, "slides", side_effect=wait_for_speech),
+        mock.patch.object(speech, "close") as close,
+        pytest.raises(RuntimeError, match="speech failed"),
+    ):
+        run(synthetic_video, "Synthetic", settings, LectureLLM(fake.model, PROMPTS), speech)
+    close.assert_called_once()
+    assert not fake.calls
 
 
 def test_split_sentences_uses_word_timings() -> None:

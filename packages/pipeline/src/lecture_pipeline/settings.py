@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,12 @@ class PipelineSettings(BaseSettings):
     whisper_model_id: str = "faster-whisper-large-v3-turbo@0a363e9"
     whisper_device: str = "auto"
     whisper_compute_type: str = "auto"
+    whisper_batch_size: int = Field(default=8, ge=1, le=32)
+    # GPU worker only. The one-off CLI always releases the model after transcription.
+    whisper_keep_loaded: bool = True
+    # Local CLI only. Temporal already schedules speech and slides independently.
+    pipeline_parallel_asr: bool = True
+    pipeline_chapter_concurrency: int = Field(default=2, ge=1, le=8)
     whisper_language: str | None = None
     # Where speech recognition runs: "local" loads the model in the worker (on the device above);
     # "modal" calls a GPU in Modal (infra/modal/asr.py, ADR 0010), for a host without one.

@@ -7,10 +7,12 @@ import uuid
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from unittest import mock
 
 import httpx
 import pytest
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from lecture_core.notes import Chapter
 from lecture_core.timeline import SlideReading, Timeline, TimelineSegment
@@ -191,6 +193,36 @@ def test_search_before_anything_is_indexed(index: SearchIndex) -> None:
     assert not index.client.collection_exists(index.collection)
 
 
+def test_search_avoids_preflight_and_recovers_after_collection_recreation(
+    searcher: Searcher,
+) -> None:
+    index = searcher.index
+    with mock.patch.object(index.client, "collection_exists", side_effect=AssertionError):
+        for mode in SearchMode:
+            assert searcher.search("binary search", mode=mode)
+    index.client.delete_collection(index.collection)
+    assert searcher.search("binary search") == []
+    index.replace_lecture(LECTURE, _embedded(TIMELINE), CHAPTERS)
+    assert searcher.search("binary search")[0].segment_id == "s3"
+
+
+def test_query_errors_do_not_look_like_empty_search_results(index: SearchIndex) -> None:
+    query = FakeDense().embed_query("binary search")
+    error = UnexpectedResponse(503, "Unavailable", b"", httpx.Headers())
+    with (
+        mock.patch.object(index.client, "query_points", side_effect=error),
+        mock.patch.object(index.client, "collection_exists", side_effect=AssertionError),
+        pytest.raises(UnexpectedResponse),
+    ):
+        index.dense(query, None, 1)
+    index.replace_lecture(LECTURE, _embedded(TIMELINE), CHAPTERS)
+    with (
+        mock.patch.object(index.client, "query_points", side_effect=ValueError("invalid")),
+        pytest.raises(ValueError, match="invalid"),
+    ):
+        index.dense(query, None, 1)
+
+
 def test_a_different_embedding_size_is_refused(index: SearchIndex) -> None:
     index.replace_lecture(LECTURE, _embedded(TIMELINE), CHAPTERS)
     longer = [c.model_copy(update={"dense": [*c.dense, 0.0]}) for c in _embedded(TIMELINE)]
@@ -274,6 +306,73 @@ def test_tei_reranker_returns_scores_in_input_order() -> None:
 
     assert reranker.rerank("q", ["a", "ccc", "bb"]) == [1.0, 3.0, 2.0]
     assert reranker.rerank("q", []) == []
+    reranker.close()
+
+
+def test_rerank_depth_keeps_the_retriever_pool_and_requested_limit(index: SearchIndex) -> None:
+    sizes: list[int] = []
+
+    class Recording:
+        def rerank(self, query: str, texts: Sequence[str]) -> list[float]:
+            sizes.append(len(texts))
+            return [1.0] * len(texts)
+
+    index.replace_lecture(LECTURE, _embedded(TIMELINE), CHAPTERS)
+    searcher = Searcher(
+        index, FakeDense(), FakeSparse(), Recording(), candidates=10, rerank_depth=2
+    )
+    for k in (1, 3):
+        hits = searcher.search("binary search", limit=k, mode=SearchMode.RERANK)
+        assert len(hits) == k
+    assert sizes == [2, 3]
+    assert searcher.candidates == 10
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [{"index": 0, "score": 1.0}],
+        [{"index": 0, "score": 1.0}, {"index": 0, "score": 0.5}],
+        [{"index": -1, "score": 0.1}, {"index": 0, "score": 0.2}],
+        [{"index": 1, "score": "NaN"}, {"index": 0, "score": 0.2}],
+    ],
+)
+def test_invalid_reranking_cannot_silently_change_the_order(invalid: object) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=invalid)
+
+    model = TEIReranker("http://tei", transport=httpx.MockTransport(respond))
+    with pytest.raises(httpx.DecodingError):
+        model.rerank("q", ["a", "b"])
+    model.close()
+
+
+def test_reranker_limits_parallel_requests_and_recovers_from_errors() -> None:
+    pairs = threading.Barrier(2, timeout=5)
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak
+        if json.loads(request.content)["query"] == "fail":
+            raise httpx.ReadTimeout("timeout")
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        pairs.wait()
+        with lock:
+            active -= 1
+        return httpx.Response(200, json=[{"index": 0, "score": 1.0}])
+
+    model = TEIReranker("http://tei", concurrency=2, transport=httpx.MockTransport(respond))
+    with pytest.raises(httpx.ReadTimeout):
+        model.rerank("fail", ["a"])
+    with ThreadPoolExecutor(4) as pool:
+        tasks = [pool.submit(model.rerank, str(i), ["a"]) for i in range(4)]
+        assert [task.result() for task in tasks] == [[1.0]] * 4
+    assert peak == 2
+    model.close()
 
 
 def test_retrieval_overlap_preserves_original_citations() -> None:

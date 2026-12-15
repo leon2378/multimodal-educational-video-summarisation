@@ -1,6 +1,8 @@
 import io
+import sys
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -8,6 +10,25 @@ from lecture_core.timeline import Transcript, TranscriptSegment
 from lecture_perception.asr import FasterWhisperTranscriber, ModalTranscriber, WhisperConfig
 
 CONFIG = WhisperConfig(model_path="data/models/whisper", model_id="whisper@abc", device="auto")
+
+
+@pytest.mark.parametrize(("keep", "loads"), [(False, 2), (True, 1)])
+def test_whisper_model_lifetime(monkeypatch: pytest.MonkeyPatch, keep: bool, loads: int) -> None:
+    library = Mock()
+    monkeypatch.setitem(sys.modules, "faster_whisper", library)
+    recognise = library.BatchedInferencePipeline.return_value.transcribe
+    recognise.return_value = ([], Mock(language="en", duration=2.0))
+    config = WhisperConfig("x", "test", device="cuda", batch_size=4)
+    model = FasterWhisperTranscriber(config, keep_loaded=keep)
+    for _ in range(2):
+        model.transcribe(io.BytesIO())
+    assert library.WhisperModel.call_count == loads
+    assert recognise.call_args.kwargs["batch_size"] == 4
+    assert model.cache_params() == config.resolved().cache_params()
+    model.close()
+    model.transcribe(io.BytesIO())
+    assert library.WhisperModel.call_count == loads + 1
+    model.close()
 
 
 class FakeModal:
