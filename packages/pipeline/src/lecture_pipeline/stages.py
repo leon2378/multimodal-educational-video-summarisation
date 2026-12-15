@@ -234,7 +234,7 @@ def read_slides(
             del params["check_symbols"]
     spec = StageSpec(
         "read_slides",
-        "4" if mode == "routed" else "3",
+        "5" if mode == "routed" else "4",
         model=llm.model_name if mode == "routed" else None,
         params=params,
     )
@@ -248,7 +248,7 @@ def timeline(
     readings: StageResult[SlideReadings],
     max_segment_s: float = 90.0,
 ) -> StageResult[Timeline]:
-    spec = StageSpec("timeline", "1", params={"max_segment_s": max_segment_s})
+    spec = StageSpec("timeline", "2", params={"max_segment_s": max_segment_s})
     inputs = {"transcript": transcript.key, "slides": deck.key, "readings": readings.key}
     return ctx.cache.run(
         spec,

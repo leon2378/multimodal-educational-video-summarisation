@@ -45,6 +45,12 @@ were taken on a different card. Verify the selected tag and benchmark on the tar
 k6 run -e LECTURE_ID="$ID" -e CLIP="$PWD/sample.mp4" -e ALLOW_PAID_QA=yes ml/bench/mixed.js
 ```
 
+The eval workflow can run this check against its temporary services using a generated
+clip. Select the mixed traffic option on a manual run, or put the checked line
+`[x] Run the mixed traffic check` in a same-repository PR description before an
+eval-triggering push. Each opted-in run generates one extra paid answer. Scheduled
+evaluations and merges leave it off.
+
 ## Cache housekeeping
 
 Stop the worker that owns the directory. Inspect the dry run first.

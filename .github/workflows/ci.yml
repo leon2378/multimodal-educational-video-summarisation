@@ -17,6 +17,47 @@ concurrency:
 # together. The uv version matches infra/docker/api.Dockerfile.
 
 jobs:
+  demo:
+    name: Validate demo without deploying
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.4
+          terraform_wrapper: false
+      - name: Verify both Terraform configurations without connecting to state
+        run: |
+          for dir in infra/terraform/base infra/terraform/demo; do
+            terraform -chdir="$dir" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$dir" validate
+          done
+      - name: Check boot script, proxy and cloud service configuration
+        env:
+          SITE_ADDRESS: demo.invalid
+          IMAGE_TAG: v0.0.0
+          POSTGRES_PASSWORD: example
+          S3_ENDPOINT_URL: https://storage.invalid
+          S3_ACCESS_KEY_ID: example
+          S3_SECRET_ACCESS_KEY: example
+          S3_BUCKET: example
+          GEMINI_API_KEY: example
+          MODAL_TOKEN_ID: example
+          MODAL_TOKEN_SECRET: example
+          MODAL_EMBEDDINGS_URL: https://embeddings.invalid
+          MODAL_PROXY_KEY: example
+          MODAL_PROXY_SECRET: example
+        run: |
+          bash -n infra/terraform/demo/startup.sh
+          docker compose -f infra/compose.cloud.yaml config --quiet
+          AUTH_ISSUER=https://auth.invalid docker compose -f infra/compose.cloud.yaml config --quiet
+          docker run --rm --network none -e SITE_ADDRESS \
+            -v "$PWD/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.11.4-alpine caddy validate --config /etc/caddy/Caddyfile
+
   lint:
     name: Lint and type-check
     runs-on: ubuntu-24.04

@@ -274,6 +274,52 @@ client only for an uncached chapter. The overview still receives chapters in pla
 Changing the concurrency alone reuses any existing drafts. The Temporal worker keeps its
 separate `WORKER_CHAPTER_CONCURRENCY` limit.
 
+### Time an upload through searchable notes
+
+Start Docker Desktop with GPU support. Put Lecture 10 in `data/lectures` and the pinned
+Whisper model in `data/models`. The first command checks the file hashes and Compose
+configuration. The second builds a separate stack and makes paid Gemini calls for one
+public lecture. Leave the usual local service ports free.
+
+```bash
+python scripts/benchmark_gpu.py
+python scripts/benchmark_gpu.py --run
+```
+
+Supply the key through the process environment or hidden terminal prompt. The CPU worker
+uses it for routed slide readings and notes. The benchmark checks for uncached stages,
+the ingested file hash, nonempty notes and a successful reranked search. It writes
+`data/bench/lecture-test-*.json` and tears down only its own temporary project and volumes.
+Setup and the first search are timed separately. Upload-to-ready time includes local
+transfer, transcription, slides, notes, embeddings and indexing, with up to one poll
+interval (0.5 seconds) plus request time before readiness is observed.
+
+## Five-lecture OCR comparison
+
+The [first run](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49545523820)
+compared two detectors on MIT 6.0001 recordings before the heading and column changes.
+Each pass sampled one frame per second and ran the pipeline's OCR against the matching PDF.
+The detailed detector checks for replaced title text. It remains opt-in.
+
+| Lecture | Default slides | Untitled | Default word F1 | Detailed slides | Detailed word F1 |
+|---|---:|---:|---:|---:|---:|
+| 1 | 36 | 11 | 0.746 | 36 | 0.746 |
+| 3 | 37 | 20 | 0.668 | 37 | 0.664 |
+| 6 | 39 | 6 | 0.858 | 40 | 0.854 |
+| 10 | 24 | 0 | 0.824 | 24 | 0.824 |
+| 12 | 27 | 3 | 0.747 | 29 | 0.723 |
+| Mean by lecture | | | **0.769** | | **0.762** |
+
+Run `uv run python scripts/benchmark_slides.py --download` to fetch missing public files,
+verify them against the [manifest](../ml/detector/datasets/lectures.json) and write
+`data/bench/slide-comparison.json`. Omit the flag for a local run. No API key is needed.
+The [Slide benchmark workflow](../.github/workflows/slides.yml) also runs the comparison.
+
+Each detected slide is scored against its best matching PDF page. Several frames can match
+the same page and the video can include material absent from the PDF. This score measures
+word overlap. It cannot establish title accuracy, reading order or slide boundary recall.
+All five videos come from one course. Only Lecture 10 has the question set used for Q&A.
+
 ## Broader validation
 
 The [lecture manifest](../ml/detector/datasets/lectures.json) identifies 12 videos and PDFs

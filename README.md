@@ -83,13 +83,22 @@ all 51 minutes of Lecture 10 through transcription, slide OCR and passage creati
 Sequential processing took 68.04 s. Both runs produced the same 47 passages and timestamps.
 These timings exclude model downloads, embedding, indexing and Gemini note generation.
 
+### Five-lecture check
+
+The [OCR comparison](docs/performance.md#five-lecture-ocr-comparison) runs on five
+full MIT 6.0001 recordings without a Gemini key. The initial mean word F1 was **0.769**
+for default detection and **0.762** for the optional title-change detector. These results
+measure OCR alone. The Lecture 10 study notes above also use vision for difficult slides.
+
 ### Search latency
 
-In a [four-client CPU test](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49032243704),
-the median hybrid search took **2,100 ms** on the first pass and **34 ms** when the same
+In a [four-client CPU test](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49186651649),
+the median hybrid search took **1,737 ms** on the first pass and **34 ms** when the same
 33 questions were repeated. The API reused query embeddings and checked permissions and
 searched the index on every request. All 66 searches returned hits. New questions still
-need inference. See [the baseline comparison and reproduction steps](docs/performance.md).
+need inference. On an RTX 5070 Laptop GPU, [BGE reranking](docs/performance.md#hybrid-reranking)
+of 20 fused passages took **166 ms** at one client, down from **243 ms** for 30.
+Both depths found evidence in the top five for all 33 questions on Lecture 10.
 
 ## How it works
 

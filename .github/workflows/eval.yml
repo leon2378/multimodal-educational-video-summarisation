@@ -29,6 +29,11 @@ on:
   schedule:
     - cron: "23 4 * * 1"  # Mondays: catches drift in the hosted LLM
   workflow_dispatch:
+    inputs:
+      mixed:
+        description: Run the mixed traffic check (one extra paid answer)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -170,6 +175,22 @@ jobs:
         run: |
           uv run python -m lecture_evals.performance --clients 4 --rounds 2 \
             --repeat-p95-ms 500 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check concurrent search, Q&A and upload on the disposable stack
+        if: >-
+          inputs.mixed == true ||
+          (github.event_name == 'pull_request' &&
+          contains(github.event.pull_request.body, '[x] Run the mixed traffic check'))
+        env:
+          GEMINI_API_KEY: ""
+        run: |
+          id=$(jq -er '.lecture_id' data/evals/answers/*.json)
+          uv run python -c "from pathlib import Path; from tests.unit.synthetic import write_video; write_video(Path('data/sample.mp4'))"
+          # Only the script and generated clip are mounted. The running API handles Gemini.
+          docker run --rm --network host -e K6_NO_USAGE_REPORT=true \
+            -v "$PWD/ml/bench/mixed.js:/test/mixed.js:ro" -v "$PWD/data/sample.mp4:/test/sample.mp4:ro" \
+            ghcr.io/grafana/k6:1.8.3@sha256:2cd9cd09e4119340a122aaf06f30cf3009c19db23b87954909fba0d3eda58e08 \
+            run --quiet -e LECTURE_ID="$id" -e CLIP=/test/sample.mp4 -e ALLOW_PAID_QA=yes /test/mixed.js
 
       # A failed preflight has no storage service. Saving its empty directory would
       # mask the last populated cache when restoring by prefix.
