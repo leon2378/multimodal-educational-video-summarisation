@@ -89,6 +89,25 @@ def test_long_stretches_on_one_slide_are_split() -> None:
     assert [s.start_s for s in timeline.segments] == [0.2, 6.2]
 
 
+def test_one_speech_window_can_span_a_slide_change_and_revisit() -> None:
+    speech = fakes_segment(5.4, "first second third fourth fifth sixth seventh eighth ninth tenth")
+    transcript = TRANSCRIPT.model_copy(update={"segments": [speech]})
+    timeline = build_timeline(transcript, DECK, [reading(0), reading(1)])
+    assert [s.slide_id for s in timeline.segments] == [0, 1, 0]
+    assert [word for s in timeline.segments for word in s.words] == speech.words
+    assert " ".join(s.transcript for s in timeline.segments) == speech.text
+    assert timeline.segments[1].start_s == speech.words[2].start_s
+    assert timeline.segments[2].start_s == speech.words[-1].start_s
+
+
+def test_incomplete_word_timestamps_preserve_the_original_speech() -> None:
+    speech = fakes_segment(5.4, "one two three four five")
+    speech.words.pop()
+    transcript = TRANSCRIPT.model_copy(update={"segments": [speech]})
+    timeline = build_timeline(transcript, DECK, [reading(0), reading(1)])
+    assert [(s.slide_id, s.transcript) for s in timeline.segments] == [(1, speech.text)]
+
+
 def test_chapter_plan_is_repaired() -> None:
     timeline = build_timeline(TRANSCRIPT, DECK, [reading(0), reading(1)])
     planned = [

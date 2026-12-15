@@ -472,11 +472,11 @@ Every slide is OCR'd, and only the slides OCR can't handle go to the vision LLM
   vision LLM, which had 3 to 11 such rows each, while every other slide OCR read had none.
   Five are code with notes beside it, which the vision LLM gives as code and text apart, two
   are tables, and one is a tree of calls drawn in text.
-- **OCR readings**: the title is the tall text starting in the top 30% of the slide, over as
-  many lines as it runs; the rest is text, bullets as "- ". Lines in the bottom 8% (the
-  footer) are dropped. A reading records who made it (`slides.reader`: `ocr` or `vlm`). A
-  slide the vision LLM returns without a title (Gemini sometimes drops a whole batch's) keeps
-  OCR's: a run of the eval gate found 8 of 24 slides untitled that way.
+- **OCR readings** use prominent, confident text in the top 30% for the title, skipping
+  page numbers, bullets and tilted annotations. The body retains the skipped lines and
+  drops the bottom 8% as a footer. Two clearly separated bulleted lists read down each
+  column. Other layouts retain row order. A vision reading with an empty title falls
+  back to OCR. The `slides.reader` field records which reader produced the slide.
 - **Vision readings** (`prompts/pipeline/read-slides.v2.md`): a table is written row by row,
   with " | " between its cells; v1 said nothing about tables, and the merge example in Lecture
   12 came out a column at a time. v1 asked for "" for an empty field, which the model sometimes
@@ -669,16 +669,15 @@ choices are [ADR 0010](adr/0010-on-demand-demo-on-google-cloud-and-modal.md).
   same template and layout can merge: in 6.0001 Lecture 10, "Law of Addition" and "Law of
   Multiplication" become one. The frame detector (crop the slide, mask the presenter) is meant to
   fix both, once it's in the pipeline. OCR's slide area and ink measure make the same light-slide assumption.
-- OCR reads lines top to bottom, so text written across a slide, or set side by side, interleaves
-  with the slide's own lines. Routing sends such slides to the vision LLM; with `SLIDE_READER=ocr` one answer
-  in Lecture 10's eval missed a bullet that way. Routing thresholds were set on one lecture.
+- OCR can interleave handwriting, tables and columns without clear bullet lists.
+  Routing sends uncertain slides to the vision model. Word F1 ignores ordering, so
+  inspect the layout when comparing reading order. Routing thresholds were set on one lecture.
 - Timestamp checks always run. Optional claim verification uses a second model pass over the
   cited evidence. Its warnings still require human review.
-- Chunks follow slides, and lecturers often start the next topic before changing slide. In
-  Lecture 10 the explanation of primitive operations (12:46 to 13:15) is spoken under the
-  previous slide, so its chunk leads with the wrong slide text, and search ranks the next
-  segment (which shows the right slide) first. Optional sentence overlap helps within one
-  slide only. It cannot fix alignment across a slide transition.
+- When word timestamps cover a speech window, the timeline splits it at changes of
+  the visible slide using each word's midpoint. Incomplete timings fall back to the
+  window midpoint. A lecturer can still start a topic before the matching slide appears,
+  as with primitive operations in Lecture 10 at 12:46. Sentence overlap stays on one slide.
 - With sign-in off, anyone who can reach the API can spend the LLM budget. With sign-in on,
   per-user quotas are serialized. In-flight model bills can exceed the shared budget.
 - Course retrieval splits at most two explicit questions. Implicit comparisons or pronouns

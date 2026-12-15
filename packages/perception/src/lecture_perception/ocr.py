@@ -229,26 +229,56 @@ _BULLET = re.compile(r"^[\ue000-\uf8ff•▪◦●■□◆·*]+\s*")
 _PRIVATE_USE = re.compile(r"[\ue000-\uf8ff]")
 
 
+def _prose_columns(lines: list[OcrLine], midpoint: float, width: int) -> list[OcrLine]:
+    """Read two separated bulleted lists down each column. Keep tables in row order."""
+    if len(lines) < 6 or any(abs(line.angle) > 5 for line in lines):
+        return lines
+    left = [line for line in lines if line.right < midpoint]
+    right = [line for line in lines if line.left > midpoint]
+    if len(left) + len(right) != len(lines) or min(len(left), len(right)) < 3:
+        return lines
+    if min(line.left for line in right) - max(line.right for line in left) < 0.06 * width:
+        return lines
+    for column in (left, right):
+        bullets = [_clean(line.text) for line in column]
+        if sum(bullet and len(text.split()) >= 2 for bullet, text in bullets) < 2:
+            return lines
+    return left + right
+
+
 def reading_from_ocr(ocr: SlideOcr) -> SlideReading:
     """Title and text from OCR lines. The title is the tall text starting in the top 30% of the
     slide, over one or more lines; the rest is text, one line per OCR line, bullets as "- ".
     Lines in the bottom 8% are the template's footer (course name, page number) and dropped."""
-    _, top, _, bottom = ocr.area
+    left, top, right, bottom = ocr.area
     height = bottom - top
     lines = sorted(_above_footer(ocr), key=lambda line: (round(line.top / 4), line.box[0][0]))
     title: list[OcrLine] = []
     rest = list(lines)
     if lines:
-        tallest = max(line.height for line in lines)
-        while rest and rest[0].height >= 0.75 * tallest:
-            line = rest[0]
-            starts = not title and line.top < top + 0.3 * height
-            follows = bool(title) and line.top - title[-1].top < 2 * title[-1].height
-            if not (starts or follows):
+        # A small page number above the heading or a tall, rotated annotation further
+        # down should not disqualify an otherwise clear title. Keep skipped text.
+        candidates = [
+            line
+            for line in lines
+            if line.top < top + 0.3 * height
+            and abs(line.angle) <= 8
+            and line.score >= 0.8
+            and not _clean(line.text)[0]
+            and any(c.isalpha() for c in line.text)
+        ]
+        tallest = max((line.height for line in candidates), default=0)
+        for line in candidates:
+            if line.height < 0.75 * tallest:
+                if title:
+                    break
+                continue
+            if title and line.top - title[-1].top >= 2 * title[-1].height:
                 break
-            title.append(rest.pop(0))
+            title.append(line)
+        rest = [line for line in lines if line not in title]
     text = []
-    for line in rest:
+    for line in _prose_columns(rest, (left + right) / 2, right - left):
         bullet, cleaned = _clean(line.text)
         if cleaned:
             text.append(f"- {cleaned}" if bullet else cleaned)

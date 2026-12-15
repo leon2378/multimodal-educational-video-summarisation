@@ -179,6 +179,31 @@ def test_an_ocr_reading_has_the_title_then_the_text_with_bullets() -> None:
     assert reading.text == "- constant time\n- linear\nn log n"
 
 
+def test_title_survives_page_number_and_rotated_annotation() -> None:
+    ocr = slide(
+        0,
+        [
+            line("3", 2, height=12, left=435),
+            line("DICTIONARIES", 17, height=30),
+            line("note", 154, height=50, angle=18),
+        ],
+    )
+    reading = reading_from_ocr(ocr)
+    assert reading.title == "DICTIONARIES"
+    assert reading.text.splitlines() == ["3", "note"]
+
+
+def test_parallel_bullets_read_down_columns_but_tables_stay_in_rows() -> None:
+    heading = line("TWO LISTS", 10, height=35)
+    a = [line(f"* left item {n}", 100 + 35 * n, left=10) for n in range(3)]
+    b = [line(f"* right item {n}", 100 + 35 * n, left=265) for n in range(3)]
+    body = reading_from_ocr(slide(1, [heading, *a, *b])).text.splitlines()
+    assert body == [f"- {side} item {n}" for side in ("left", "right") for n in range(3)]
+    cells = [line(str(n), 100 + 35 * n, left=265) for n in range(3)]
+    table = reading_from_ocr(slide(1, [heading, *a, *cells])).text.splitlines()
+    assert table == [value for n in range(3) for value in (f"- left item {n}", str(n))]
+
+
 def _deck_with_images(tmp_path: Path) -> tuple[stages.Context, StageResult[SlideDeck]]:
     store = LocalStorage(tmp_path)
     ctx = stages.Context(StageCache(store), store)

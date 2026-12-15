@@ -1,6 +1,9 @@
 """Build the timeline: align what was said with the slide on screen (blueprint section 4)."""
 
+from bisect import bisect_right
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from operator import attrgetter
 
 from lecture_core.timeline import (
     SlideDeck,
@@ -30,8 +33,7 @@ def build_timeline(
     `max_segment_s`, so every citation points at a short stretch of the lecture. Speech before
     the first slide gets segments with no slide."""
     groups: list[_Group] = []
-    for speech in transcript.segments:
-        span = _span_at((speech.start_s + speech.end_s) / 2, deck.spans)
+    for span, speech in _aligned_speech(transcript, deck.spans):
         last = groups[-1] if groups else None
         if (
             last is not None
@@ -57,10 +59,30 @@ def build_timeline(
 
 
 def _span_at(time_s: float, spans: list[SlideSpan]) -> SlideSpan | None:
-    for span in spans:
-        if span.start_s <= time_s < span.end_s:
-            return span
+    # The detector emits non-overlapping spans in time order, including slide revisits.
+    index = bisect_right(spans, time_s, key=attrgetter("start_s")) - 1
+    if index >= 0 and time_s < spans[index].end_s:
+        return spans[index]
     return None
+
+
+def _aligned_speech(
+    transcript: Transcript, spans: list[SlideSpan]
+) -> Iterator[tuple[SlideSpan | None, TranscriptSegment]]:
+    """Split a speech window at slide changes only when word times cover all its text."""
+    for speech in transcript.segments:
+        words = speech.words
+        if len(words) < 2 or " ".join(w.text for w in words).split() != speech.text.split():
+            yield _span_at((speech.start_s + speech.end_s) / 2, spans), speech
+            continue
+        start = 0
+        span = _span_at((words[0].start_s + words[0].end_s) / 2, spans)
+        for i, word in enumerate(words[1:], 1):
+            current = _span_at((word.start_s + word.end_s) / 2, spans)
+            if current is not span:
+                yield span, _join(words[start:i])
+                start, span = i, current
+        yield span, _join(words[start:]) if start else speech
 
 
 _SENTENCE_END = (".", "?", "!")
