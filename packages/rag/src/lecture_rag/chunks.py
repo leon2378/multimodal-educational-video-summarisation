@@ -5,6 +5,7 @@ slide's title and text go into the chunk too: technical terms often appear on th
 when the speech recognition mangles them.
 """
 
+import re
 from collections.abc import Sequence
 
 from pydantic import BaseModel
@@ -27,11 +28,26 @@ class Chunk(BaseModel):
     text: str
 
 
-def build_chunks(timeline: Timeline) -> list[Chunk]:
+def _overlap(timeline: Timeline, index: int, words: int) -> str:
+    """One complete sentence for retrieval only. Never shift a citation or cross slides."""
+    if words <= 0 or not index:
+        return ""
+    previous, current = timeline.segments[index - 1 : index + 1]
+    if previous.slide_id != current.slide_id or current.start_s - previous.end_s > 3:
+        return ""
+    last = re.split(r"(?<=[.?!])\s+", previous.transcript.strip())[-1]
+    if not last.endswith((".", "?", "!")) or len(last.split()) > words:
+        return ""
+    return last
+
+
+def build_chunks(timeline: Timeline, overlap_words: int = 0) -> list[Chunk]:
     chunks = []
-    for segment in timeline.segments:
+    for index, segment in enumerate(timeline.segments):
+        context = _overlap(timeline, index, overlap_words)
         slide = timeline.slide(segment.slide_id)
         slide_lines = [f"Slide: {slide.title}", slide.text] if slide else []
+        lines = [*slide_lines, context, segment.transcript]
         chunks.append(
             Chunk(
                 segment_id=segment.id,
@@ -40,7 +56,7 @@ def build_chunks(timeline: Timeline) -> list[Chunk]:
                 slide_id=segment.slide_id,
                 slide_title=slide.title if slide else None,
                 transcript=segment.transcript,
-                text="\n".join(line for line in [*slide_lines, segment.transcript] if line),
+                text="\n".join(line for line in lines if line),
             )
         )
     return chunks

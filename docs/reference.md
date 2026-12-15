@@ -65,6 +65,9 @@ tokens with the issuer's public keys.
 | Make a lecture public | no | no | yes |
 | Delete a lecture | no | your own | any |
 
+The API serializes question and upload reservations for each account. See the
+[operations guide](study-and-operations.md) for stage refreshes and cancellation.
+
 For standard accounts, the shared LLM budget defaults to $2 per UTC day. Once reached, new
 questions, uploads and processing requests receive HTTP 429 until 00:00 UTC. Concurrent
 requests can exceed the budget. Admins and the local user bypass these checks.

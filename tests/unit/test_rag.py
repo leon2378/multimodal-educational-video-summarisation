@@ -274,3 +274,32 @@ def test_tei_reranker_returns_scores_in_input_order() -> None:
 
     assert reranker.rerank("q", ["a", "ccc", "bb"]) == [1.0, 3.0, 2.0]
     assert reranker.rerank("q", []) == []
+
+
+def test_retrieval_overlap_preserves_original_citations() -> None:
+    timeline = Timeline(
+        duration_s=90,
+        slides=[],
+        segments=[
+            _segment(1, "First. Remember the cost.", 1),
+            _segment(2, "It doubles.", 1),
+            _segment(3, "Another slide.", 2),
+        ],
+    )
+    _, second, third = build_chunks(timeline, overlap_words=3)
+    assert second.text == "Remember the cost.\nIt doubles."
+    assert second.transcript == "It doubles."
+    assert second.start_s == 30
+    assert third.text == "Another slide."
+    assert build_chunks(timeline, overlap_words=2)[1].text == second.transcript
+
+
+def test_course_questions_share_the_limit_and_keep_lecture_scope(searcher: Searcher) -> None:
+    hits = searcher.search_course(
+        "What is memoisation? How does binary search work?",
+        lecture_ids=[LECTURE],
+        mode=SearchMode.BM25,
+        limit=2,
+    )
+    assert [hit.segment_id for hit in hits] == ["s1", "s3"]
+    assert all(hit.lecture_id == LECTURE for hit in hits)

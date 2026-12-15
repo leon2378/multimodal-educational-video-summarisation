@@ -82,7 +82,11 @@ import { StatusBadge, loadKatex, useDocumentTitle } from "./common";
 import { DeleteLectureDialog, deleteBlocked } from "./delete-lecture";
 import { NotesPanel, QuizPanel, downloadNotes } from "./notes";
 import { ChapterRail, KeyHints, usePlayerKeys } from "./player";
-import { ProcessingPanel, RunsDialog, useStartProcessing } from "./processing";
+import { ProcessingPanel, RunsDialog, type RefreshStage, refreshStages, useStartProcessing } from "./processing";
+import { stageLabel } from "@/lib/stages";
+import { deckKey } from "@/lib/study";
+import { Flashcards } from "./review";
+import { Materials } from "./materials";
 import { Filmstrip, SlidesPanel } from "./slides";
 import { TranscriptPanel } from "./transcript";
 
@@ -101,12 +105,20 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
   // A lecture from a link has no video to play until its download has stored one.
   const downloading = lecture.data?.source_url != null && lecture.data.size_bytes === null;
   const media = useMedia(id, status !== undefined && status !== "awaiting_upload" && !downloading);
-  const transcript = useTranscript(id, ready);
-  const slides = useSlides(id, ready);
-  const notes = useNotes(id, ready);
+  const preview = status === "processing" && progress?.progress?.status === "running"
+    && progress.progress.done.some((item) => item.stage === "save") ? progress.run_id : null;
+  const study = ready || Boolean(preview);
+  const transcript = useTranscript(id, study, preview);
+  const slides = useSlides(id, study, preview);
+  const notes = useNotes(id, study, preview);
   useDocumentTitle(lecture.data?.title);
 
   const video = useRef<HTMLVideoElement>(null);
+  const [fallback, setFallback] = useState<string>();
+  const hash = lecture.data?.content_hash;
+  const hls = process.env.NEXT_PUBLIC_HLS === "true" && ready && lecture.data?.visibility === "public"
+    && hash && /^[a-f0-9]{64}$/.test(hash) && fallback !== hash
+    ? "/hls/" + hash + "/master.m3u8" : null;
   const [time, setTime] = useState(0);
   const seek = useCallback<Seek>((seconds) => {
     const player = video.current;
@@ -125,8 +137,8 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
   usePlayerKeys(video);
   // Notes and answers may hold formulas: have KaTeX ready by the time they show.
   useEffect(() => {
-    if (ready) void loadKatex();
-  }, [ready]);
+    if (study) void loadKatex();
+  }, [study]);
   const onDeleted = useCallback(() => {
     setDeleted(true);
     router.replace("/");
@@ -183,6 +195,7 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
       <div className="flex min-w-0 flex-col gap-5">
         <LectureHeader
           lecture={info}
+          activeRun={status === "processing" ? progress?.run_id : null}
           notes={notes.data?.notes}
           slideCount={slides.data?.length}
           time={time}
@@ -192,7 +205,9 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
           {media.data ? (
             <video
               ref={video}
-              src={media.data.url}
+              key={hls ?? id}
+              src={hls ? undefined : media.data.url}
+              onError={() => { if (hls && hash) setFallback(hash); }}
               // The first slide until it plays, rather than a black box.
               poster={slides.data?.[0]?.image_url}
               controls
@@ -201,12 +216,17 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
               className="aspect-video w-full"
               onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
               onLoadedMetadata={() => {
-                if (start !== undefined && !started.current) {
+                if (time > 0 && video.current) {
+                  video.current.currentTime = time;
+                } else if (start !== undefined && !started.current) {
                   started.current = true;
                   seek(start);
                 }
               }}
-            />
+            >
+              {hls && <source src={hls} type="application/vnd.apple.mpegurl" />}
+              {hls && <source src={media.data.url} />}
+            </video>
           ) : (
             <div className="flex aspect-video items-center justify-center text-sm text-white/60">
               {status === "awaiting_upload"
@@ -225,12 +245,13 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
         {slides.data && slides.data.length > 0 && (
           <Filmstrip slides={slides.data} current={slideAt(slides.data, time)} onSeek={seek} />
         )}
+        {study && <Materials key={id} />}
         {ready && <KeyHints />}
       </div>
 
       <aside className="h-[80dvh] min-h-[28rem] lg:sticky lg:top-[5.5rem] lg:h-[calc(100dvh-7.5rem)]">
-        {ready ? (
-          notes.data && transcript.data && slides.data ? (
+        {study ? (
+          notes.data && (!preview || notes.data.run_id === preview) && transcript.data && slides.data ? (
             <StudyPanel
               lecture={info}
               notes={notes.data.notes}
@@ -253,12 +274,14 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
 
 function LectureHeader({
   lecture,
+  activeRun,
   notes,
   slideCount,
   time,
   onDeleted,
 }: {
   lecture: Lecture;
+  activeRun: string | null | undefined;
   notes: StudyNotes | undefined;
   slideCount: number | undefined;
   time: number;
@@ -271,7 +294,8 @@ function LectureHeader({
   const [history, setHistory] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const { start } = useStartProcessing(lecture.id);
+  const { start, stop, busy } = useStartProcessing(lecture.id);
+  const [refresh, setRefresh] = useState<RefreshStage | "">("");
   const ready = lecture.status === "ready";
   // Someone else's public lecture reads the same, without the controls that change it.
   const mine = account.canChange(lecture);
@@ -377,8 +401,13 @@ function LectureHeader({
                 <HistoryIcon /> Processing history
               </DropdownMenuItem>
               {((ready && mine) || (account.auth && account.admin)) && <DropdownMenuSeparator />}
+              {mine && activeRun && (
+                <DropdownMenuItem disabled={busy} onSelect={() => void stop(activeRun)}>
+                  Stop after current stage
+                </DropdownMenuItem>
+              )}
               {ready && mine && (
-                <DropdownMenuItem onSelect={() => setConfirm(true)}>
+                <DropdownMenuItem onSelect={() => { setRefresh(""); setConfirm(true); }}>
                   <RotateCcwIcon /> Process again
                 </DropdownMenuItem>
               )}
@@ -413,13 +442,21 @@ function LectureHeader({
           <AlertDialogHeader>
             <AlertDialogTitle>Process this lecture again?</AlertDialogTitle>
             <AlertDialogDescription>
-              Stages whose inputs haven&apos;t changed come from the cache, so this is quick unless the pipeline has
-              changed. The notes and Q&amp;A are unavailable until it finishes.
+              Reuse saved work or refresh one stage and its dependent results. A refresh can
+              incur model charges. Q&amp;A will pause until indexing finishes.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <label className="grid gap-2 text-sm">
+            Processing options
+            <select className="rounded-md border bg-background p-2" value={refresh}
+              onChange={(e) => setRefresh(e.target.value as RefreshStage | "")}>
+              <option value="">Reuse saved stages</option>
+              {refreshStages.map((stage) => <option key={stage} value={stage}>{stageLabel(stage)}</option>)}
+            </select>
+          </label>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void start()}>Process again</AlertDialogAction>
+            <AlertDialogAction onClick={() => void start(refresh || undefined)}>Process again</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -508,6 +545,9 @@ function StudyPanel({
   const scope = useMemo(() => ({ kind: "lecture", id: lecture.id }) as const, [lecture.id]);
   const suggestions = useMemo(() => suggest(notes), [notes]);
   const [selected, setSelected] = useState("notes");
+  const { user, pending } = useAccount();
+  const revision = useMemo(() => deckKey([notes.quiz, notes.concepts]), [notes]);
+  const deck = [user?.id ?? "local", lecture.id, revision].join(":");
   const tab = "min-h-0 flex-1 data-[state=inactive]:hidden";
   // Words only where the panel is narrow (a phone, or beside the video on a smaller laptop),
   // so all five tabs fit.
@@ -519,6 +559,11 @@ function StudyPanel({
       onValueChange={setSelected}
       className="h-full gap-0 overflow-hidden rounded-xl border bg-card shadow-sm"
     >
+      {lecture.status === "processing" && (
+        <p role="status" className="border-b bg-muted/50 px-4 py-2 text-sm">
+          Study materials are ready. Search and Ask will open when indexing finishes.
+        </p>
+      )}
       <div className="overflow-x-auto border-b px-2 scrollbar-none">
         <TabsList variant="line" className="h-11 w-full justify-start gap-0">
           <TabsTrigger value="notes" className={trigger}>
@@ -533,7 +578,7 @@ function StudyPanel({
           <TabsTrigger value="quiz" className={trigger}>
             <GraduationCapIcon /> Quiz
           </TabsTrigger>
-          <TabsTrigger value="ask" className={trigger}>
+          <TabsTrigger value="ask" className={trigger} disabled={lecture.status !== "ready"}>
             <MessagesSquareIcon /> Ask
           </TabsTrigger>
         </TabsList>
@@ -543,6 +588,7 @@ function StudyPanel({
       </TabsContent>
       <TabsContent value="transcript" forceMount className={tab}>
         <TranscriptPanel
+          searchable={lecture.status === "ready"}
           lectureId={lecture.id}
           lines={transcript}
           chapters={notes.chapters}
@@ -561,10 +607,15 @@ function StudyPanel({
         />
       </TabsContent>
       <TabsContent value="quiz" forceMount className={`${tab} overflow-y-auto`}>
-        <QuizPanel lectureId={lecture.id} quiz={notes.quiz} onSeek={onSeek} />
+        {!pending && (
+          <div key={deck}>
+            <Flashcards deck={deck} notes={notes} onSeek={onSeek} />
+            <QuizPanel lectureId={deck} quiz={notes.quiz} onSeek={onSeek} />
+          </div>
+        )}
       </TabsContent>
       <TabsContent value="ask" forceMount className={tab}>
-        <AskPanel scope={scope} onOpen={onOpen} suggestions={suggestions} />
+        {lecture.status === "ready" && <AskPanel scope={scope} onOpen={onOpen} suggestions={suggestions} />}
       </TabsContent>
     </Tabs>
   );

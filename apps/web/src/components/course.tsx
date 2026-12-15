@@ -42,6 +42,7 @@ import { ApiError, api, ensureOk } from "@/lib/api";
 import { coverGradient, formatDuration, pluralise } from "@/lib/format";
 import { useCourse } from "@/lib/queries";
 import { type Open, lectureHref } from "@/lib/scope";
+import { ConceptMap } from "./review";
 import { formatTime } from "@/lib/timeline";
 
 import { PrivateBadge, useAccount } from "./account";
@@ -177,6 +178,7 @@ export function CourseView({ id }: { id: string }) {
               )}
             </div>
           </header>
+          {ready > 1 && <ConceptMap lectures={info.lectures} />}
           <section className="flex flex-col gap-3">
             <h2 className="text-lg font-semibold tracking-tight">Lectures</h2>
             {info.lectures.length === 0 && !mine ? (

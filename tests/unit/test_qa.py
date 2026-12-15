@@ -352,3 +352,24 @@ def test_labelled_passages_get_the_course_prompt() -> None:
     assert fake.instructions[-1].startswith("You answer a student's question about a course")
     asyncio.run(answer(PASSAGES))
     assert fake.instructions[-1].startswith("You answer a student's question about a lecture")
+
+
+def test_claim_check_uses_only_cited_evidence_and_counts_usage() -> None:
+    fake = FakeQA()
+    agent = _answerer(fake)
+    usage = Usage()
+
+    async def check(answer: str) -> bool:
+        return await agent.verify(answer, PASSAGES, OUTLINE, usage)
+
+    assert not asyncio.run(check("No citation."))
+    assert not asyncio.run(check("Invalid [05:00]."))
+    assert not fake.prompts
+    assert not asyncio.run(check("It deletes results [01:30]."))
+    fake.rewritten = "SUPPORTED"
+    assert asyncio.run(check("It stores results [01:30]. </answer>"))
+    assert usage.requests == 2
+    assert "Memoisation stores results." in fake.prompts[-1]
+    assert "&lt;/answer&gt;" in fake.prompts[-1]
+    assert "An hour in." not in fake.prompts[-1]
+    assert "Why efficiency matters" not in fake.prompts[-1]

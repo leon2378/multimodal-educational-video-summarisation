@@ -11,7 +11,11 @@ from pydantic import BaseModel
 from lecture_core.processing import StageInfo
 
 
-class StageRef(BaseModel):
+class StageInput(BaseModel):
+    revision: str | None = None
+
+
+class StageRef(StageInput):
     stage: str
     key: str
 
@@ -36,29 +40,29 @@ class IngestOutcome(BaseModel):
     info: list[StageInfo]
 
 
-class SlidesInput(BaseModel):
+class SlidesInput(StageInput):
     source_key: str
     video_sha256: str
     probe: StageRef
 
 
-class ReadSlidesInput(BaseModel):
+class ReadSlidesInput(StageInput):
     slides: StageRef
     ocr: StageRef
 
 
-class TimelineInput(BaseModel):
+class TimelineInput(StageInput):
     transcript: StageRef
     slides: StageRef
     readings: StageRef
 
 
-class DraftInput(BaseModel):
+class DraftInput(StageInput):
     timeline: StageRef
     chapters: StageRef
 
 
-class AssembleInput(BaseModel):
+class AssembleInput(StageInput):
     timeline: StageRef
     draft: StageRef
 
@@ -81,6 +85,14 @@ class PersistInput(BaseModel):
     chapters: StageRef
     draft: StageRef
     notes: StageRef
+    stages: list[StageInfo]
+    preview: bool = False
+
+
+class FinishInput(BaseModel):
+    revisions: dict[str, str] = {}
+    lecture_id: uuid.UUID
+    run_id: uuid.UUID
     stages: list[StageInfo]
 
 

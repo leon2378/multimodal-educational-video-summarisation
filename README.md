@@ -39,7 +39,9 @@ share with the configured model provider. Run `make down` to stop the services a
 ## Features
 
 - Upload directly to storage and resume an interrupted transfer, or import a supported link with yt-dlp.
-- Follow playback in the transcript, jump between chapters and check quiz answers against the video.
+- Read notes, slides and the transcript while indexing finishes. Jump to a cited moment in the video.
+- Practise missed questions and spaced flashcards. Export Markdown or Anki, or print to PDF.
+- Read a local PDF or PowerPoint alongside the lecture and explore concepts shared across a course.
 - Search speech and slide text with `Ctrl+K`. Combine keyword and embedding search with optional reranking.
 - Ask follow-up questions with streamed answers. A course timestamp that matches multiple lectures
   needs a lecture label before it becomes a link.
@@ -96,7 +98,11 @@ flowchart TD
   asr --> timeline["Aligned speech and slides"]
   readings --> timeline
   timeline --> chapters["Chapters"] --> notes["Notes, formulas, quiz"]
-  timeline --> index["Embedded and indexed for search"]
+  timeline --> vectors["Embeddings"]
+  notes --> preview["Study materials available"]
+  preview --> index["Index for search"]
+  vectors --> index
+  index --> ready["Search and Q&A available"]
 ```
 
 Each stage caches its output by input, model, parameters and version. Changing a notes prompt
@@ -188,10 +194,11 @@ covers costs and the startup sequence.
 
 ## Status
 
-The six phases in the [original plan](docs/blueprint.md) are implemented. Remaining work includes
-adaptive streaming, rerunning one stage on demand, turning feedback into evaluation cases and
-documenting how to scale the workers. The trained frame detector remains experimental while the
-routing rule performs better. See [known limitations](docs/architecture.md#known-limitations).
+The [study and operations guide](docs/study-and-operations.md) covers targeted reruns,
+stopping a job, adaptive playback and the optional retrieval and quality settings.
+The [capacity guide](docs/adr/0013-worker-capacity.md) describes worker limits and load tests.
+Performance and quality measurements above apply to the configurations tested. The trained
+frame detector remains experimental. See [known limitations](docs/architecture.md#known-limitations).
 
 ## Data and licensing
 

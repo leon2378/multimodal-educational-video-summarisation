@@ -11,6 +11,10 @@ from pydantic import BaseModel
 
 WORKFLOW = "ProcessLecture"
 PROGRESS_QUERY = "progress"
+CANCEL_SIGNAL = "cancel_run"
+RefreshStage = Literal[
+    "asr", "slides", "ocr", "read_slides", "timeline", "chapters", "draft_notes", "notes", "embed"
+]
 
 # Workflow tasks and CPU activities share a queue. GPU work runs one at a time on a 6 GB card,
 # and LLM calls get their own queue so rate limits never block media work.
@@ -33,6 +37,7 @@ class ProcessInput(BaseModel):
     source_url: str | None = None
     max_bytes: int | None = None
     title_from_source: bool = False
+    revisions: dict[str, str] = {}
 
 
 class StageInfo(BaseModel):

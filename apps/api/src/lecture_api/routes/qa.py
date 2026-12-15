@@ -14,6 +14,7 @@ about one lecture also gets the lecture's outline, for questions about its order
 find "the last topic"), and may cite a chapter's start.
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -340,7 +341,7 @@ async def _answer(
         usage = usage + used
         answer.search_query = query
         hits = await run_in_threadpool(
-            searcher.search,
+            searcher.search_course if scope.course_id is not None else searcher.search,
             query,
             lecture_ids=scope.lecture_ids,
             limit=settings.qa_passages,
@@ -374,6 +375,20 @@ async def _answer(
                 answer.first_token_ms = _ms_since(started)
             parts.append(delta)
             yield _sse(AskDelta(text=delta))
+        if settings.qa_verify_claims and passages and parts:
+            warning = ""
+            try:
+                async with asyncio.timeout(20):
+                    supported = await answerer.verify("".join(parts), passages, outline, usage)
+                if not supported:
+                    warning = "Some claims could not be verified against their citations."
+            except Exception:
+                logger.exception("claim verification failed")
+                warning = "The citation support check was unavailable."
+            if warning:
+                note = f"\n\n**Check the sources.** {warning}"
+                parts.append(note)
+                yield _sse(AskDelta(text=note))
     except _SEARCH_ERRORS:
         logger.exception("search failed")
         failure = "Search is unavailable right now."

@@ -8,10 +8,8 @@ The classifier is a brightness heuristic that works for light slide themes (MIT 
 on a dark lecture hall). The Phase 5 detector replaces it with a model that also crops the slide
 and masks the presenter.
 
-Known limitation: two slides with the same template and line layout, differing only in their
-words, can merge into one, because at this hash resolution they look like a build step. In
-6.0001 Lecture 10 the "Law of Addition" and "Law of Multiplication" slides (~33:40 and ~35:28)
-merge this way. Cropping and aligning the slide region first (Phase 5) should separate them.
+For decks with a fixed template, title_changes also checks for replaced text near the top.
+It is opt-in because a moving lecturer can look like changing text.
 """
 
 from collections.abc import Iterable
@@ -36,6 +34,7 @@ class DetectorConfig:
     min_stable_samples: int = 2
     # A new slide this close to an earlier one is that slide shown again.
     revisit_share: float = 0.06
+    title_changes: bool = False
 
 
 @dataclass
@@ -82,6 +81,29 @@ class _Candidate:
     samples: int = 1
 
 
+def _title(image: Image.Image) -> np.ndarray:
+    width, height = image.size
+    band = image.crop((width // 10, height // 20, width * 9 // 10, height // 4))
+    return np.asarray(band.convert("L").resize((160, 32), Image.Resampling.BOX)) < 155
+
+
+def _same(
+    frame_hash: np.ndarray,
+    image: Image.Image,
+    previous: DetectedSlide | _Candidate,
+    threshold: float,
+    config: DetectorConfig,
+) -> bool:
+    if distance(frame_hash, previous.hash) >= threshold:
+        return False
+    if not config.title_changes:
+        return True
+    old, new = _title(previous.image), _title(image)
+    # A reveal only adds ink. Require both a deletion and an addition.
+    changed = min(np.count_nonzero(old & ~new), np.count_nonzero(new & ~old))
+    return bool(changed < 0.012 * old.size)
+
+
 def detect_slides(
     frames: Iterable[tuple[float, Image.Image]],
     duration_s: float,
@@ -102,13 +124,15 @@ def detect_slides(
         slide_samples += 1
         frame_hash = difference_hash(gray)
 
-        if current is not None and distance(frame_hash, current.hash) < config.change_share:
+        if current is not None and _same(frame_hash, image, current, config.change_share, config):
             # Same slide, perhaps with another bullet revealed: keep the most complete frame.
             current.image, current.hash = image, frame_hash
             candidate = None
             continue
 
-        if candidate is not None and distance(frame_hash, candidate.hash) < config.change_share:
+        if candidate is not None and _same(
+            frame_hash, image, candidate, config.change_share, config
+        ):
             candidate.samples += 1
             candidate.image, candidate.hash = image, frame_hash
         else:
@@ -134,7 +158,7 @@ def _accept(
     candidate: _Candidate, slides: list[DetectedSlide], config: DetectorConfig
 ) -> DetectedSlide:
     for earlier in slides:
-        if distance(candidate.hash, earlier.hash) < config.revisit_share:
+        if _same(candidate.hash, candidate.image, earlier, config.revisit_share, config):
             earlier.image, earlier.hash = candidate.image, candidate.hash
             return earlier
     slide = DetectedSlide(len(slides), candidate.image, candidate.first_s, candidate.hash)

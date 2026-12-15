@@ -189,6 +189,8 @@ class FakeQA:
 
     def _rewrite(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         prompt = self._prompt(messages)
+        if "<answer>" in prompt and "<question>" not in prompt:
+            return ModelResponse(parts=[TextPart(self.rewritten or "UNSUPPORTED")])
         question = re.findall(r"<question>(.*?)</question>", prompt, re.DOTALL)[-1]
         reply = self.rewritten or f"{html.unescape(question)} (standalone)"
         return ModelResponse(parts=[TextPart(reply)])

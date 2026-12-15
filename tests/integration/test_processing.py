@@ -10,9 +10,11 @@ import functools
 import http.server
 import json
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
@@ -21,6 +23,7 @@ from qdrant_client import QdrantClient, models
 
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage, source_key
+from lecture_pipeline import stages as pipeline_stages
 from tests.integration.helpers import ask, upload_lecture, wait_for
 
 pytestmark = pytest.mark.integration
@@ -73,9 +76,43 @@ def test_upload_process_and_read_results(
 
     (run,) = client.get(f"/v1/lectures/{lecture_id}/runs").json()
     assert run["status"] == "succeeded"
-    stages = {s["stage"] for s in run["stages"]}
-    assert stages >= {"probe", "asr", "slides", "notes", "embed", "index"}
+    completed = {s["stage"] for s in run["stages"]}
+    assert completed >= {"probe", "asr", "slides", "notes", "embed", "index"}
     assert run["llm_usage"]["requests"] > 0
+
+
+def test_study_material_precedes_search(
+    processing_client: TestClient, synthetic_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    original = pipeline_stages.embed
+
+    def pause(*args: Any, **kwargs: Any) -> Any:
+        assert release.wait(45)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_stages, "embed", pause)
+    client = processing_client
+    lecture = upload_lecture(client, synthetic_video.read_bytes(), "Preview")
+    url = f"/v1/lectures/{lecture}"
+    run = client.post(f"{url}/process").json()
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            notes = client.get(f"{url}/notes")
+            if notes.status_code == 200:
+                break
+            time.sleep(0.1)
+        assert notes.json()["run_id"] == run["id"]
+        assert client.get(url).json()["status"] == "processing"
+        assert client.get(f"{url}/transcript").json()
+        assert client.get(f"{url}/slides").json()
+        result = client.get("/v1/search", params={"q": "memoisation", "lecture_id": lecture})
+        assert result.json()["hits"] == []
+        assert client.post(f"{url}/ask", json={"question": "What?"}).status_code == 409
+    finally:
+        release.set()
+    assert wait_for(client, lecture)["status"] == "ready"
 
 
 def test_progress_stream_ends_with_the_run(
@@ -205,3 +242,48 @@ def test_a_link_that_cant_be_downloaded_fails_with_the_reason(
     assert (done["status"], done["title"]) == ("failed", "Missing")
     (run,) = client.get(f"/v1/lectures/{created['id']}/runs").json()
     assert "Nothing was found at that link." in run["error"]
+
+
+def test_stage_refresh_is_scoped_and_reused(
+    processing_client: TestClient, synthetic_video: Path
+) -> None:
+    client = processing_client
+    lecture = upload_lecture(client, synthetic_video.read_bytes(), "Refresh")
+    url = f"/v1/lectures/{lecture}"
+    for suffix in ("", "?refresh=embed", ""):
+        assert client.post(f"{url}/process{suffix}").status_code == 202
+        assert wait_for(client, lecture)["status"] == "ready"
+    latest, refreshed, _ = client.get(f"{url}/runs").json()
+    cached = {stage["stage"]: stage["cached"] for stage in refreshed["stages"]}
+    assert cached["asr"]
+    assert cached["draft_notes"]
+    assert not cached["embed"]
+    assert next(s for s in latest["stages"] if s["stage"] == "embed")["cached"]
+    assert client.post(f"{url}/runs/{latest['id']}/cancel").status_code == 409
+    assert client.post(f"{url}/process?refresh=invalid").status_code == 422
+
+
+def test_stop_only_the_requested_run(
+    processing_client: TestClient, synthetic_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = processing_client
+    lecture = upload_lecture(client, synthetic_video.read_bytes(), "Stop")
+    url = f"/v1/lectures/{lecture}"
+    entered, release = threading.Event(), threading.Event()
+    original = pipeline_stages.probe
+
+    def pause(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(30)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_stages, "probe", pause)
+    run = client.post(f"{url}/process").json()
+    try:
+        assert entered.wait(30)
+        assert client.post(f"{url}/runs/{uuid.uuid4()}/cancel").status_code == 409
+        assert client.post(f"{url}/runs/{run['id']}/cancel").status_code == 202
+    finally:
+        release.set()
+    assert wait_for(client, lecture)["status"] == "failed"
+    assert "cancelled" in client.get(f"{url}/runs").json()[0]["error"]

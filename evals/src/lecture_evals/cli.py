@@ -75,6 +75,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     if unknown := [m for m in modes if m not in retrieval.MODES]:
         parser.error(f"unknown search mode(s): {', '.join(unknown)}")
 
+    if args.golden.is_dir():
+        if not suites or set(suites) - {"retrieval", "answers"}:
+            parser.error("For a golden directory, select --suites retrieval or retrieval,answers")
+        datasets = sorted(args.golden.glob("*.json"))
+        if not datasets:
+            parser.error("No golden datasets found")
+        # Validate every file before starting downloads or paid model requests.
+        for path in datasets:
+            if not GoldenSet.load(path).questions:
+                parser.error(f"No questions in {path}")
+        root = args.out
+        failures_by_lecture = []
+        for path in datasets:
+            print(f"\n# {path.stem}")
+            args.golden, args.out = path, root / path.stem
+            failures_by_lecture.append(_run(args, suites, modes))
+        return max(failures_by_lecture)
+
+    return _run(args, suites, modes)
+
+
+def _run(args: argparse.Namespace, suites: list[str], modes: list[str]) -> int:
     runners: dict[str, Callable[[httpx.Client], tuple[SuiteResult, str]]] = {
         "retrieval": lambda client: _with_text(
             retrieval.run(client, args.golden, args.out, modes), retrieval.to_markdown

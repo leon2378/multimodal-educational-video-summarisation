@@ -250,3 +250,10 @@ def test_reading_every_slide_with_the_llm_keeps_its_old_cache_key(tmp_path: Path
     )
     assert result.key == cache_key(before_ocr, {"slides": "deck"})
     assert [r.reader for r in result.output.readings] == ["vlm"] * 3
+
+
+def test_short_low_confidence_formula_can_trigger_vision() -> None:
+    lines = [*text_slide(1).lines, line("O(n)", 245, score=0.77)]
+    deck = DeckOcr(model="test", slides=[slide(1, lines)])
+    assert route(deck, RoutingConfig()) == {}
+    assert route(deck, RoutingConfig(check_symbols=True)) == {1: ["low confidence"]}

@@ -2,8 +2,15 @@
 # With an NVIDIA GPU (nvidia-smi finds one), the embedding model runs on it too
 # (infra/compose.gpu.yaml). `make up GPU=` keeps it on the CPU.
 GPU ?= $(shell nvidia-smi -L >/dev/null 2>&1 && echo 1)
+# Use the same pinned TEI build in Compose and the GPU benchmark.
+ifneq ($(GPU),)
+ifndef TEI_GPU_TAG
+TEI_GPU_TAG := $(shell python3 ml/bench/src/lecture_bench/tei.py)
+endif
+export TEI_GPU_TAG
+endif
 # .env also fills in the Compose file's ${...} values (the web app's Clerk keys).
-COMPOSE := docker compose $(if $(wildcard .env),--env-file .env) -f infra/compose.yaml $(if $(GPU),-f infra/compose.gpu.yaml)
+COMPOSE := docker compose $(if $(wildcard .env),--env-file .env) -f infra/compose.yaml -f infra/compose.$(if $(GPU),gpu,cpu).yaml
 ALEMBIC := uv run alembic -c packages/core/alembic.ini
 # The cloud demo (ADR 0010): its project and region, from infra/terraform/cloud.tfvars.
 TFVARS := infra/terraform/cloud.tfvars
@@ -33,7 +40,7 @@ speech-model: ## Download the speech model (1.6 GB, MIT licence) into data/model
 	echo "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da  $(WHISPER_DIR)/model.bin" | sha256sum -c -
 
 up: ## Start Postgres, SeaweedFS, Temporal (UI on http://localhost:8233), Qdrant and the embedding server
-	$(COMPOSE) up -d --wait postgres seaweedfs temporal qdrant embeddings
+	$(COMPOSE) up -d --wait postgres seaweedfs temporal qdrant embeddings $(if $(GPU),,embeddings-index)
 
 app: ## Build and run the API, the web app and the CPU worker in Docker (http://localhost:3000)
 	$(COMPOSE) --profile app up -d --build --wait
@@ -45,7 +52,7 @@ gpu-worker: ## Build and run the GPU services in Docker: speech recognition and 
 	$(COMPOSE) --profile gpu up -d --build --wait gpu-worker reranker
 
 worker: ## Run a CPU worker on the host instead of in Docker
-	uv run lecture-worker --queues cpu,llm
+	$(if $(GPU),,EMBEDDINGS_URL=http://localhost:8085 EMBEDDING_CONCURRENCY=1 )uv run lecture-worker --queues cpu,llm
 
 web: ## Run the web app with hot reload (http://localhost:3000); needs Node 24
 	cd apps/web && corepack enable && pnpm install && pnpm run dev

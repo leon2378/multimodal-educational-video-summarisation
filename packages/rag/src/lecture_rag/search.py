@@ -5,6 +5,7 @@ technical terms. Their top candidates are fused by reciprocal rank, then a cross
 reranks the fused list. The other modes exist so the retrieval eval can compare them.
 """
 
+import re
 import uuid
 from collections.abc import Sequence
 from enum import StrEnum
@@ -42,6 +43,29 @@ class Searcher:
         # The constant from the RRF paper (Cormack et al., 2009); Qdrant's default is 2.
         self.rrf_k = rrf_k
         self.adaptive = adaptive
+
+    def search_course(
+        self, query: str, *, lecture_ids: Sequence[uuid.UUID], limit: int, mode: SearchMode
+    ) -> list[Hit]:
+        """Alternate evidence for two explicit questions within the same readable course."""
+        parts = re.split(
+            r"(?:\?\s+|\s+and\s+)(?=(?:who|what|where|when|why|how|which)\b)",
+            query,
+            maxsplit=1,
+            flags=re.I,
+        )
+        if len(parts) == 1 or limit < 2 or not all(part.strip() for part in parts):
+            return self.search(query, lecture_ids=lecture_ids, limit=limit, mode=mode)
+        ranked = [
+            self.search(part, lecture_ids=lecture_ids, limit=limit, mode=mode) for part in parts
+        ]
+        unique: dict[tuple[uuid.UUID, str], Hit] = {}
+        for rank in range(limit):
+            for hits in ranked:
+                if rank < len(hits):
+                    hit = hits[rank]
+                    unique.setdefault((hit.lecture_id, hit.segment_id), hit)
+        return list(unique.values())[:limit]
 
     def search(
         self,

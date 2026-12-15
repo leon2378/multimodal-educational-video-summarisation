@@ -32,14 +32,19 @@ import { useAccount } from "./account";
 import { Callout } from "./common";
 import { useUpload } from "./upload";
 
+export const refreshStages = ["asr", "slides", "ocr", "read_slides", "timeline", "chapters", "draft_notes", "notes", "embed"] as const;
+export type RefreshStage = (typeof refreshStages)[number];
+
 /** Starts processing (again). The API is idempotent: while a run is going it returns that run. */
 export function useStartProcessing(id: string) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const start = async () => {
+  const start = async (refresh?: RefreshStage) => {
     setBusy(true);
     try {
-      unwrap(await api.POST("/v1/lectures/{lecture_id}/process", { params: { path: { lecture_id: id } } }));
+      unwrap(await api.POST("/v1/lectures/{lecture_id}/process", {
+        params: { path: { lecture_id: id }, query: { refresh } },
+      }));
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: lectureKey(id) }),
         queryClient.invalidateQueries({ queryKey: ["lectures"] }),
@@ -51,7 +56,20 @@ export function useStartProcessing(id: string) {
       setBusy(false);
     }
   };
-  return { start, busy };
+  const stop = async (runId: string) => {
+    setBusy(true);
+    try {
+      unwrap(await api.POST("/v1/lectures/{lecture_id}/runs/{run_id}/cancel", {
+        params: { path: { lecture_id: id, run_id: runId } },
+      }));
+      toast.success("Stop requested", { description: "Work already underway may finish." });
+    } catch (e) {
+      toast.error("Couldn't stop processing", { description: refusal(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { start, stop, busy };
 }
 
 function useNow(active: boolean): number {
@@ -189,8 +207,8 @@ export function ProcessingPanel({ lecture, event }: { lecture: Lecture; event: P
       </div>
       {!failed && (
         <p className="border-t px-5 py-3 text-xs text-muted-foreground">
-          You can leave this page: processing carries on. The notes, transcript, quiz and Q&amp;A appear here when
-          it&apos;s done.
+          Processing continues if you leave. You can study while search is being prepared.
+          {mine && " Use the lecture menu to request a stop."}
         </p>
       )}
     </Shell>

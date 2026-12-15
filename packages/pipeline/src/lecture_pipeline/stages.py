@@ -156,7 +156,10 @@ def slides(
             )
         return SlideDeck(slides=images, spans=detection.spans, slide_share=detection.slide_share)
 
-    spec = StageSpec("slides", "1", params={"fps": fps, **asdict(config)})
+    params = asdict(config)
+    if not config.title_changes:
+        del params["title_changes"]  # Preserve the original detector's cache keys.
+    spec = StageSpec("slides", "1", params={"fps": fps, **params})
     return ctx.cache.run(spec, {"video": video_sha256}, SlideDeck, compute)
 
 
@@ -227,6 +230,8 @@ def read_slides(
     params: dict[str, JsonValue] = {"mode": mode}
     if mode == "routed":
         params |= {**vlm_params, **asdict(routing)}
+        if not routing.check_symbols:
+            del params["check_symbols"]
     spec = StageSpec(
         "read_slides",
         "4" if mode == "routed" else "3",
@@ -366,20 +371,28 @@ def notes(
 
 
 def embed(
-    ctx: Context, timeline: StageResult[Timeline], dense: DenseEncoder, sparse: SparseEncoder
+    ctx: Context,
+    timeline: StageResult[Timeline],
+    dense: DenseEncoder,
+    sparse: SparseEncoder,
+    overlap_words: int = 0,
 ) -> StageResult[ChunkEmbeddings]:
     """Dense and BM25 vectors for each segment's chunk, ready to index for search."""
     spec = StageSpec(
         "embed",
         "1",
         model=dense.model_id,
-        params={"sparse": sparse.model_id, "chunking": CHUNKING_VERSION},
+        params={
+            "sparse": sparse.model_id,
+            "chunking": CHUNKING_VERSION,
+            **({"overlap_words": overlap_words} if overlap_words else {}),
+        },
     )
     return ctx.cache.run(
         spec,
         {"timeline": timeline.key},
         ChunkEmbeddings,
-        lambda _key: embed_chunks(build_chunks(timeline.output), dense, sparse),
+        lambda _key: embed_chunks(build_chunks(timeline.output, overlap_words), dense, sparse),
     )
 
 

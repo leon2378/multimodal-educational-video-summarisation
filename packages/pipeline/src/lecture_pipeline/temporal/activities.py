@@ -44,7 +44,7 @@ from lecture_llm.pricing import text_cost_usd
 from lecture_perception import fetch, media
 from lecture_perception.asr import Transcriber
 from lecture_perception.media import MediaError, MediaInfo
-from lecture_perception.ocr import DeckOcr, SlideOCR
+from lecture_perception.ocr import DeckOcr, RoutingConfig, SlideOCR
 from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
 from lecture_pipeline.cache import StageCache, StageResult
@@ -54,11 +54,13 @@ from lecture_pipeline.temporal.contracts import (
     DraftInput,
     FailInput,
     FetchInput,
+    FinishInput,
     IndexInput,
     IngestOutcome,
     PersistInput,
     ReadSlidesInput,
     SlidesInput,
+    StageInput,
     StageOutcome,
     StageRef,
     TimelineInput,
@@ -103,6 +105,8 @@ class Resources:
     ocr: SlideOCR = field(default_factory=SlideOCR)
     slide_reader: stages.SlideReaderMode = "routed"
     fetch: FetchSettings = field(default_factory=FetchSettings)
+    overlap_words: int = 0
+    detailed_slides: bool = False
 
 
 # What a fetched video is stored as, by the extension yt-dlp gave it.
@@ -120,6 +124,12 @@ class PipelineActivities:
         self.resources = resources
         self.ctx = stages.Context(StageCache(resources.storage), resources.storage)
         self._local = threading.local()
+
+    def _context(self, request: StageInput) -> stages.Context:
+        if not request.revision:
+            return self.ctx
+        store = self.resources.storage
+        return stages.Context(StageCache(store, request.revision), store)
 
     # CPU queue
 
@@ -192,7 +202,11 @@ class PipelineActivities:
         return _outcome(
             "slides",
             lambda: stages.slides(
-                self.ctx, video, request.video_sha256, info.output, DetectorConfig()
+                self._context(request),
+                video,
+                request.video_sha256,
+                info.output,
+                DetectorConfig(title_changes=self.resources.detailed_slides),
             ),
         )
 
@@ -200,27 +214,36 @@ class PipelineActivities:
     def ocr_slides(self, deck: StageRef) -> StageOutcome:
         ocr = self.resources.ocr
         deck_result = self._load(deck, SlideDeck)
-        return _outcome("ocr", lambda: stages.ocr_slides(self.ctx, deck_result, ocr))
+        return _outcome("ocr", lambda: stages.ocr_slides(self._context(deck), deck_result, ocr))
 
     @activity.defn(name="build_timeline")
     def build_timeline(self, request: TimelineInput) -> StageOutcome:
         transcript = self._load(request.transcript, Transcript)
         deck = self._load(request.slides, SlideDeck)
         readings = self._load(request.readings, stages.SlideReadings)
-        return _outcome("timeline", lambda: stages.timeline(self.ctx, transcript, deck, readings))
+        return _outcome(
+            "timeline", lambda: stages.timeline(self._context(request), transcript, deck, readings)
+        )
 
     @activity.defn(name="assemble_notes")
     def assemble_notes(self, request: AssembleInput) -> StageOutcome:
         timeline = self._load(request.timeline, Timeline)
         draft = self._load(request.draft, stages.NotesDraft)
-        return _outcome("notes", lambda: stages.notes(self.ctx, timeline, draft))
+        return _outcome("notes", lambda: stages.notes(self._context(request), timeline, draft))
 
     @activity.defn(name="embed_segments")
     def embed_segments(self, timeline: StageRef) -> StageOutcome:
         search = self._search()
         timeline_result = self._load(timeline, Timeline)
         return _outcome(
-            "embed", lambda: stages.embed(self.ctx, timeline_result, search.dense, search.sparse)
+            "embed",
+            lambda: stages.embed(
+                self._context(timeline),
+                timeline_result,
+                search.dense,
+                search.sparse,
+                self.resources.overlap_words,
+            ),
         )
 
     @activity.defn(name="index_lecture")
@@ -235,41 +258,65 @@ class PipelineActivities:
 
     @activity.defn(name="persist_results")
     async def persist_results(self, request: PersistInput) -> None:
-        """Replace the lecture's results in one transaction and mark it ready."""
+        """Publish all study material atomically. A retry must not duplicate the charge."""
         loaded = await asyncio.to_thread(self._load_for_persist, request)
         async with self._sessionmaker()() as session, session.begin():
-            lecture_id = request.lecture_id
+            run = await session.get(PipelineRun, request.run_id, with_for_update=True)
+            if run is None or run.status != RunStatus.RUNNING or run.llm_usage is not None:
+                return
+            lecture = await session.get(Lecture, request.lecture_id)
+            if lecture is None or run.lecture_id != lecture.id:
+                raise ApplicationError("Invalid processing run", non_retryable=True)
             for table in (TranscriptSegmentRow, SlideRow, TimelineSegmentRow, SummaryRow):
-                await session.execute(delete(table).where(table.lecture_id == lecture_id))
+                await session.execute(delete(table).where(table.lecture_id == lecture.id))
             session.add_all(_result_rows(request, loaded))
-
-            lecture = await session.get(Lecture, lecture_id)
-            if lecture is not None:
+            lecture.content_hash = request.video_sha256
+            lecture.duration_s = loaded.info.duration_s
+            run.stages = [info.model_dump() for info in request.stages]
+            run.llm_usage = loaded.usage
+            if loaded.spent_usd:
+                session.add(
+                    UsageEvent(
+                        user_id=lecture.owner_id, kind=UsageKind.LLM, cost_usd=loaded.spent_usd
+                    )
+                )
+            if not request.preview:
                 lecture.status = LectureStatus.READY
-                lecture.content_hash = request.video_sha256
-                lecture.duration_s = loaded.info.duration_s
-            run = await session.get(PipelineRun, request.run_id)
-            if run is not None:
                 run.status = RunStatus.SUCCEEDED
                 run.finished_at = datetime.now(UTC)
-                run.stages = [info.model_dump() for info in request.stages]
-                run.llm_usage = loaded.usage
-            if loaded.spent_usd:
-                # The quotas' ledger, which deleting the lecture leaves alone.
-                owner = lecture.owner_id if lecture is not None else None
-                session.add(
-                    UsageEvent(user_id=owner, kind=UsageKind.LLM, cost_usd=loaded.spent_usd)
-                )
+
+    @activity.defn(name="finish_run")
+    async def finish_run(self, request: FinishInput) -> None:
+        """Only make a lecture searchable once both its study material and index exist."""
+        async with self._sessionmaker()() as session, session.begin():
+            run = await session.get(PipelineRun, request.run_id, with_for_update=True)
+            if run is None or run.status != RunStatus.RUNNING:
+                return
+            lecture = await session.get(Lecture, request.lecture_id)
+            if lecture is None or run.lecture_id != lecture.id or run.llm_usage is None:
+                raise ApplicationError("Study material was not saved", non_retryable=True)
+            lecture.status = LectureStatus.READY
+            run.status = RunStatus.SUCCEEDED
+            run.finished_at = datetime.now(UTC)
+            run.stages = [
+                {**info.model_dump(), "revision": request.revisions[info.stage]}
+                if info.stage in request.revisions
+                else info.model_dump()
+                for info in request.stages
+            ]
 
     @activity.defn(name="mark_failed")
     async def mark_failed(self, request: FailInput) -> None:
         async with self._sessionmaker()() as session, session.begin():
-            run = await session.get(PipelineRun, request.run_id)
-            if run is not None:
-                run.status = RunStatus.FAILED
-                run.finished_at = datetime.now(UTC)
-                run.error = request.error
-                run.stages = [info.model_dump() for info in request.stages]
+            run = await session.get(PipelineRun, request.run_id, with_for_update=True)
+            if run is None or run.status != RunStatus.RUNNING:
+                return
+            if run.lecture_id != request.lecture_id:
+                raise ApplicationError("Invalid processing run", non_retryable=True)
+            run.status = RunStatus.FAILED
+            run.finished_at = datetime.now(UTC)
+            run.error = request.error
+            run.stages = [info.model_dump() for info in request.stages]
             lecture = await session.get(Lecture, request.lecture_id)
             if lecture is not None:
                 lecture.status = LectureStatus.FAILED
@@ -285,7 +332,9 @@ class PipelineActivities:
         # Heartbeats let Temporal tell a long transcription from a stuck one.
         return _outcome(
             "asr",
-            lambda: stages.transcribe(self.ctx, audio_result, transcriber, activity.heartbeat),
+            lambda: stages.transcribe(
+                self._context(audio), audio_result, transcriber, activity.heartbeat
+            ),
         )
 
     # LLM queue
@@ -295,15 +344,21 @@ class PipelineActivities:
         deck = self._load(request.slides, SlideDeck)
         texts = self._load(request.ocr, DeckOcr)
         mode = self.resources.slide_reader
+        routing = RoutingConfig(check_symbols=self.resources.detailed_slides)
         return _outcome(
             "read_slides",
-            lambda: stages.read_slides(self.ctx, deck, self._llm(), texts, mode),
+            lambda: stages.read_slides(
+                self._context(request), deck, self._llm(), texts, mode, routing
+            ),
         )
 
     @activity.defn(name="plan_chapters")
     def plan_chapters(self, timeline: StageRef) -> StageOutcome:
         timeline_result = self._load(timeline, Timeline)
-        return _outcome("chapters", lambda: stages.chapters(self.ctx, timeline_result, self._llm()))
+        return _outcome(
+            "chapters",
+            lambda: stages.chapters(self._context(timeline), timeline_result, self._llm()),
+        )
 
     @activity.defn(name="draft_notes")
     def draft_notes(self, request: DraftInput) -> StageOutcome:
@@ -312,7 +367,7 @@ class PipelineActivities:
         return _outcome(
             "draft_notes",
             lambda: stages.draft_notes(
-                self.ctx,
+                self._context(request),
                 timeline,
                 plan,
                 self._llm(),

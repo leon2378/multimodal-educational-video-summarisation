@@ -70,10 +70,17 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
+      - run: uv sync --locked
+      - name: Check Python before spending the evaluation budget
+        if: github.event_name == 'pull_request'
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy
+
       - name: Make room
         # SDKs the runner ships with and this job doesn't use; images and models need the space.
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - run: uv sync --locked
 
       - name: Restore the speech model
         id: whisper
@@ -135,6 +142,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=worker-asr
 
       - name: Start the stack
+        id: stack
         run: |
           mkdir -p .eval/tei .eval/stage-cache data/lectures
           $COMPOSE up -d --no-build api cpu-worker
@@ -149,6 +157,7 @@ jobs:
           path: .eval/tei
           key: ${{ steps.tei.outputs.cache-primary-key }}
       - name: Load the stage cache into storage
+        id: load_cache
         run: |
           aws configure set default.s3.addressing_style path  # SeaweedFS, not AWS
           aws s3 sync .eval/stage-cache s3://lectures/artifacts --endpoint-url "$S3_ENDPOINT" --only-show-errors
@@ -162,11 +171,14 @@ jobs:
           uv run python -m lecture_evals.performance --clients 4 --rounds 2 \
             --repeat-p95-ms 500 | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # A failed preflight has no storage service. Saving its empty directory would
+      # mask the last populated cache when restoring by prefix.
       - name: Keep the stage cache
-        if: always()
+        id: collect
+        if: always() && steps.load_cache.outcome == 'success'
         continue-on-error: true
         run: aws s3 sync s3://lectures/artifacts .eval/stage-cache --endpoint-url "$S3_ENDPOINT" --only-show-errors
-      - if: always()
+      - if: always() && steps.collect.outcome == 'success' && hashFiles('.eval/stage-cache/**/*.json') != ''
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -185,5 +197,5 @@ jobs:
           path: data/evals
           if-no-files-found: ignore
       - name: Service logs
-        if: failure()
+        if: failure() && (steps.stack.outcome == 'success' || steps.stack.outcome == 'failure')
         run: $COMPOSE logs --no-color --tail 300 api cpu-worker embeddings

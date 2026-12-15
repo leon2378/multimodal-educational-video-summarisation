@@ -17,6 +17,8 @@ RUN --mount=type=cache,target=/pnpm-store \
     pnpm config set store-dir /pnpm-store && pnpm install --frozen-lockfile
 
 COPY apps/web ./
+ARG NEXT_PUBLIC_HLS=false
+ENV NEXT_PUBLIC_HLS=$NEXT_PUBLIC_HLS
 ARG NEXT_PUBLIC_API_URL=http://localhost:8000
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=""
