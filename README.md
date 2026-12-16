@@ -79,9 +79,14 @@ frame detection and CPU/GPU benchmarks. CI evaluates hybrid retrieval without th
 ### Local GPU processing
 
 On an [RTX 5070 Laptop GPU](docs/performance.md#rtx-5070-laptop-gpu), a local test processed
-all 51 minutes of Lecture 10 through transcription, slide OCR and passage creation in **62.46 s**.
-Sequential processing took 68.04 s. Both runs produced the same 47 passages and timestamps.
-These timings exclude model downloads, embedding, indexing and Gemini note generation.
+all 51 minutes of Lecture 10 from upload to searchable study notes in **72.61 s**.
+That [single run](docs/performance.md#time-an-upload-through-searchable-notes) included
+transcription, OCR, Gemini slide readings and notes, embeddings and indexing. All 13 stages
+ran without cached results. Setup and the first search were timed separately.
+
+An earlier experiment timed only the work through passage creation. Overlapping transcription
+with slide processing took 62.46 s, compared with 68.04 s sequentially. Both runs produced
+the same 47 passages and timestamps.
 
 ### Five-lecture check
 
@@ -91,6 +96,11 @@ for default detection and **0.762** for the optional title-change detector. Thes
 measure OCR alone. The Lecture 10 study notes above also use vision for difficult slides.
 
 ### Search latency
+
+With the local GPU stack and 47 saved Lecture 10 passages, the first reranked search
+took about **2.4 s** in two runs. [Preloading BM25](docs/performance.md#first-search-latency)
+moved keyword model initialisation to API startup and brought the first search down to
+**310–442 ms** in two more runs. This is opt-in with `PRELOAD_BM25=true`.
 
 In a [four-client CPU test](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49186651649),
 the median hybrid search took **1,737 ms** on the first pass and **34 ms** when the same

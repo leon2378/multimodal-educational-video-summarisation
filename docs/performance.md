@@ -276,23 +276,121 @@ separate `WORKER_CHAPTER_CONCURRENCY` limit.
 
 ### Time an upload through searchable notes
 
-Start Docker Desktop with GPU support. Put Lecture 10 in `data/lectures` and the pinned
-Whisper model in `data/models`. The first command checks the file hashes and Compose
-configuration. The second builds a separate stack and makes paid Gemini calls for one
-public lecture. Leave the usual local service ports free.
+On 16 December 2026, one RTX 5070 Laptop GPU run took **72.612 s** from starting the
+upload to observing searchable study notes for MIT 6.0001 Lecture 10 (3,085.72 s).
+Upload took 0.798 s and processing took 71.814 s. The video hash matched, all 13 stages
+ran without stage cache hits and the notes contained four chapters. The readiness poll
+ran every 0.5 s. These timings include local HTTP and polling overhead.
+
+| Selected stage | Seconds |
+|---|---:|
+| Audio extraction | 3.34 |
+| Slide detection | 6.58 |
+| OCR | 9.30 |
+| Gemini slide reading | 12.17 |
+| Whisper transcription | 57.26 |
+| Embedding | 2.83 |
+| Drafting notes | 7.94 |
+| Indexing | 0.24 |
+
+Speech and slide work overlapped. Adding the rows would overstate wall time.
+Gemini 3.5 Flash-Lite used 77,064 input and 5,220 output tokens across eight pipeline
+requests, estimated at US$0.0362. Setup including model downloads took 503.17 s, the
+optional worker checks took 28.88 s and the first reranked search returned six hits
+in 3,004.92 ms. Those three measurements and the separate Gemini probe cost are excluded
+from the upload time and pipeline cost. The search verified that evidence was available.
+It did not score the notes or generate an answer.
+
+Use Python 3.12 or later and Docker with NVIDIA support. Leave the local service ports
+free. Put Lecture 10 in `data/lectures` and the pinned Whisper model in `data/models`.
+The first command verifies both file hashes and the Compose configuration. The second
+checks model metadata without generating text. The last command makes **paid Gemini
+calls** for one sample slide and one full public lecture.
 
 ```bash
 python scripts/benchmark_gpu.py
-python scripts/benchmark_gpu.py --run
+python scripts/benchmark_gpu.py --check-key
+python scripts/benchmark_gpu.py --check-workers --run --cache-models --profile-search
 ```
 
-Supply the key through the process environment or hidden terminal prompt. The CPU worker
-uses it for routed slide readings and notes. The benchmark checks for uncached stages,
-the ingested file hash, nonempty notes and a successful reranked search. It writes
-`data/bench/lecture-test-*.json` and tears down only its own temporary project and volumes.
-Setup and the first search are timed separately. Upload-to-ready time includes local
-transfer, transcription, slides, notes, embeddings and indexing, with up to one poll
-interval (0.5 seconds) plus request time before readiness is observed.
+Enter the key at the hidden prompt or use the process environment variable `GEMINI_API_KEY`.
+The benchmark ignores the project `.env` and passes the key only to the CPU worker.
+`--check-workers` can run separately to read a slide and transcribe 30 seconds on CUDA.
+Check failures and processing errors use fixed diagnostic messages. Reports go under
+`data/bench/`. The runner tears down its temporary project and volumes. With
+`--cache-models`, the public Qwen and BGE downloads survive in `data/bench/tei-models`
+or a dedicated path supplied with `--cache-dir`. The first run can still download weights.
+
+### Cached startup and GPU search
+
+To exercise the same services without a Gemini key, use saved Lecture 10 passages.
+The input is a local JSON array with `text`, `start` and `end` in seconds for each passage.
+Use the exact embedded text, including slide text. For example, given the output of
+`lecture_rag.chunks.build_chunks`, save
+`[dict(text=c.text, start=c.start_s, end=c.end_s) for c in chunks]` as JSON.
+Keep the passages private. The temporary CPU worker embeds them into a fresh Qdrant
+collection and registers a searchable lecture in an empty database. This skips
+transcription, Gemini and notes. Index preparation is timed separately.
+
+```bash
+python scripts/benchmark_gpu.py --passages data/bench/passages.json --cache-models --profile-search
+python scripts/benchmark_gpu.py --passages data/bench/passages.json --cache-models --profile-search --preload-bm25
+```
+
+Two baseline runs used the same 47 OCR-based passages as the earlier local test. The first rebuilt
+images and took 268.63 s to set up, including 158.79 s of build time. The second reused
+Docker layers and the Qwen and BGE downloads. It took **71.26 s** to set up, comprising
+4.19 s for the build, 31.07 s to start Qwen and 35.99 s to bring up the other services.
+Index preparation took another 4.45 s. These are individual observations. Host file caches,
+model downloads and Docker layer reuse can all affect startup.
+
+The second run sent 33 distinct content questions through the local API. The prefix
+“In this lecture,” keeps the queries distinct from the initial timing probe. Each request
+opens a new HTTP connection. Every pass waits for the previous pass to finish. Search
+checks lecture access, retrieves from Qdrant and reranks up to 20 passages with BGE.
+Repeat passes can reuse the API's cached query embeddings. All 132 requests returned hits.
+
+| Clients | Pass | Median | p95 | p99 | Successful requests/s |
+|---:|---|---:|---:|---:|---:|
+| 4 | New questions | 739 ms | 828 ms | 829 ms | 5.31 |
+| 4 | Repeat | 625 ms | 715 ms | 719 ms | 6.20 |
+| 1 | Repeat | 185 ms | 210 ms | 210 ms | 5.41 |
+| 8 | Repeat | 1,299 ms | 1,390 ms | 1,454 ms | 5.99 |
+
+The API allowed four concurrent reranker requests. Eight clients roughly doubled median
+latency with no throughput gain in this test. With only 33 requests per pass, nearest-rank
+p99 is the slowest observation. These short runs do not measure sustained capacity.
+
+### First search latency
+
+The two first reranked queries took 2,410 and 2,401 ms. Repeating the same question
+took 192 and 196 ms. To isolate the cost of starting the keyword encoder, the benchmark
+recreated just the API after each workload, keeping Qdrant and both GPU servers running.
+BM25 alone took 2,144 and 2,196 ms on first use, then 17 and 18 ms. The next reranked
+query took 368 and 396 ms. This points to lazy FastEmbed initialisation, including
+downloading BM25 files into the new API container, as the main source of the delay.
+
+`PRELOAD_BM25=true` in the API environment moves that initialisation before the API
+accepts requests. It uses the same sparse encoder as search. It leaves the dense query
+cache empty and makes no calls to the GPU servers. A failed download logs a warning
+and allows a later search to retry. The default is off so the API can start offline.
+The isolated benchmark ignores `.env`, so use `--preload-bm25` for that comparison.
+
+| Preload | Docker layers | Setup including build | First reranked search | Immediate repeat |
+|---|---|---:|---:|---:|
+| Off | Rebuilt | 268.63 s | 2,410 ms | 192 ms |
+| Off | Cached | 71.26 s | 2,401 ms | 196 ms |
+| On | Rebuilt | 154.09 s | 442 ms | 193 ms |
+| On | Cached | 71.14 s | 310 ms | 180 ms |
+
+With preloading enabled, the first BM25-only query after recreating the API took
+37 and 40 ms. All 528 workload searches across the four runs returned hits. This
+checks availability and latency only. The passages and question set cover one lecture.
+
+The two cached setups finished within 0.12 s of each other. The API starts alongside
+other services, so the setup timer can hide time spent loading the keyword model.
+The measurements show a drop in first-search latency on this laptop. They do not
+establish a startup speedup or a change in steady-state throughput.
 
 ## Five-lecture OCR comparison
 
