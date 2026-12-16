@@ -60,6 +60,11 @@ The lectures are MIT OpenCourseWare's 6.0001, Fall 2016 (CC BY-NC-SA 4.0).
 
 ## Results
 
+In a [five-lecture evaluation](docs/results.md#five-lecture-evaluation), hybrid search
+found relevant evidence in the top five for **164 of 165** questions. Q&A scored **177/180**
+on answerable questions. **165 of 177** attempted answers cited evidence near a reference
+timestamp. These results use draft labels from one course and an automated judge.
+
 The [v0.6.9 measurements](docs/results.md) use MIT 6.0001 Lecture 10, a 51-minute recording.
 They describe a single lecture. The answer judge has yet to be calibrated against human grades.
 

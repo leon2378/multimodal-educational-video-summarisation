@@ -1,16 +1,72 @@
 # Results
 
-What the measurements say, with the comparisons behind each choice: the pipeline against a
-single Gemini call, three ways of reading slides, a trained frame detector against a rule, and
-every self-hosted model run each way it could run. Most of it is on MIT 6.0001 Lecture 10 (51
-minutes), the lecture with eval datasets; Lectures 11 and 12 are processed too, and the frame
-detector uses Lectures 1 to 12. How the eval suites work is in the [README](../README.md#evals).
+The [five-lecture evaluation](#five-lecture-evaluation) covers summarisation, search,
+Q&A and citation timing. Earlier comparisons use mostly MIT 6.0001 Lecture 10 (51 minutes).
+The frame detector uses Lectures 1 to 12. The [README](../README.md#evals) describes each suite.
 
 The latest release (v0.6.9), as the CI eval gate scored it: answers correct 1.00 and faithful
 1.00, citations inside the passages 1.00 and near the answer 0.97, and 3 of 3 questions the
 lecture doesn't cover declined; slide text word F1 0.86; hybrid search Recall@5 0.97; 9 of 10
 checkable concepts cited within 10 s; a word error rate of 2.8%. The sections below are the
 measurements made as each part was built, and what they decided.
+
+## Five-lecture evaluation
+
+The [16 December 2026 run](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646)
+of [eb3c820](https://github.com/leon2378/multimodal-educational-video-summarisation/commit/eb3c820c926fa7ecf50a1365e137622886e272ff)
+covered 195 questions from five MIT 6.0001 lectures. Each lecture ran on a separate CPU
+stack with the GPU reranker off. All five jobs completed without answer errors.
+See the [benchmark instructions](performance.md#five-lecture-benchmark) to repeat the run.
+
+Hybrid search returned relevant evidence in its top five results for **164 of 165** queries.
+The largest gap was in citation timing. **563 of 567** citations fell inside retrieved
+passages, yet **12 of 177** attempted answers lacked a valid citation near a reference span.
+
+| Lecture | Summary points | Hybrid Recall@5 | Q&A points | Valid citations | Answers on target | Concepts near term |
+|---|---:|---:|---:|---:|---:|---:|
+| [1](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063299) | 6/6 | 33/33 | 36/36 | 118/119 | 34/36 | 12/16 |
+| [3](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063523) | 6/6 | 32/33 | 36/36 | 118/120 | 33/36 | 13/13 |
+| [6](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149062932) | 6/6 | 33/33 | 36/36 | 113/114 | 35/36 | 14/14 |
+| [10](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063326) | 6/6 | 33/33 | 35/36 | 104/104 | 31/35 | 8/8 |
+| [12](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063375) | 6/6 | 33/33 | 34/36 | 110/110 | 32/34 | 9/9 |
+| **All five** | **30/30** | **164/165** | **177/180** | **563/567** | **165/177** | **56/60** |
+
+- **Summary** and **Q&A** give one point for correct coverage and half for partial coverage.
+  Each summary has six predefined topics. Q&A scores the 36 answerable questions per lecture,
+  including three about lecture structure. Incorrect refusals score zero.
+- **On target** means an attempted answer has at least one valid citation inside or within
+  10 seconds of a reference span. The five whole-lecture questions accept any valid timestamp.
+  A passage match alone cannot establish that the cited text supports a claim.
+- **Concepts** count study-note timestamps within 10 seconds of the spoken term. Only 60
+  of 76 terms could be matched to the captions as written. All four timing misses came
+  from Lecture 1. No timestamps fell outside the videos and no chapter checks failed.
+
+| Lecture | Dense Recall@5 | BM25 Recall@5 | Hybrid Recall@5 | Hybrid MRR@10 | Supported answers | Correct refusals |
+|---|---:|---:|---:|---:|---:|---:|
+| [1](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063299) | 97.0% | 90.9% | 100.0% | 0.947 | 36/36 | 3/3 |
+| [3](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063523) | 93.9% | 93.9% | 97.0% | 0.804 | 36/36 | 3/3 |
+| [6](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149062932) | 100.0% | 97.0% | 100.0% | 0.833 | 36/36 | 3/3 |
+| [10](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063326) | 100.0% | 90.9% | 100.0% | 0.875 | 35/35 | 3/3 |
+| [12](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49716397646/job/153149063375) | 100.0% | 97.0% | 100.0% | 0.879 | 34/34 | 3/3 |
+| **All five** | **98.2%** | **93.9%** | **99.4%** | **0.868** | **177/177** | **15/15** |
+
+Recall@5 counts questions with a relevant passage among the first five hits. MRR@10
+averages the reciprocal rank of the first relevant hit, with zero for a miss. Each mode
+ran on the same 33 content questions per lecture. Hybrid search found two more matches
+than dense search, and nine more than BM25. The only hybrid miss came from Lecture 3.
+
+The system correctly declined all 15 questions the lectures could not answer. It also
+declined [Lecture 10 question 22](../evals/datasets/golden-qa/mit-6.0001-lecture-10.json)
+on the law of addition and [Lecture 12 questions 12 and 28](../evals/datasets/golden-qa/mit-6.0001-lecture-12.json)
+on sorting before a lookup and comparing two sorting demonstrations. The judge described
+the last refusal as justified, but the captions give the comparison counts at 21:45–21:56
+and 32:04–32:22. All three refusals remain in the score.
+
+**Limits.** Gemini 3.5 Flash-Lite generated and judged the answers and summaries. It judged
+all 177 attempted answers supported and flagged no unsupported summary claims. All five
+summaries received full marks, so this small topic checklist did not distinguish them.
+These grades await independent human calibration. The four new question sets are
+AI-authored drafts based on captions, and all five lectures come from one course.
 
 ## Study notes: the pipeline against one Gemini call
 

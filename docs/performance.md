@@ -420,6 +420,8 @@ All five videos come from one course.
 
 ## Five-lecture benchmark
 
+See the [measured results and limitations](results.md#five-lecture-evaluation) for each lecture.
+
 The standard CI gate still uses MIT 6.0001 Lecture 10. To run Q&A, retrieval, notes and
 summary grading on Lectures 1, 3, 6, 10 and 12, start the [eval workflow](../.github/workflows/eval.yml)
 manually with `five=true` or include `[x] Run the five-lecture benchmark` in the description
