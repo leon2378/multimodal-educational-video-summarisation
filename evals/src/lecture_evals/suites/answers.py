@@ -255,6 +255,10 @@ def metrics(report: AnswersReport) -> dict[str, float]:
     totals = [r.total_ms for r in results if r.total_ms is not None]
     tokens = [r.tokens for r in results if r.tokens is not None]
     values = {
+        "questions": float(len(results)),
+        "answered": float(len(answered)),
+        "attempted_answerable": float(len(attempted)),
+        "citations": float(len(citations)),
         "correctness": statistics.fmean(score(r) for r in answerable) if answerable else 0.0,
         "faithfulness": statistics.fmean(
             bool(r.judgement and r.judgement.supported) for r in answered
@@ -353,6 +357,13 @@ def _show(name: str, value: float) -> str:
         return f"${value:.6f}"
     if name.endswith("_ms"):
         return f"{value / 1000:.1f} s"
-    if name in {"errors", "tokens_per_answer"}:
+    if name in {
+        "errors",
+        "tokens_per_answer",
+        "questions",
+        "answered",
+        "attempted_answerable",
+        "citations",
+    }:
         return f"{value:.0f}"
     return f"{value:.2f}"

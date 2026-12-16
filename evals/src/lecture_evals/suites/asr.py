@@ -37,6 +37,8 @@ class CaptionsSet(BaseModel):
     lecture: GoldenLecture
     captions: CaptionsFile
     terms: list[str]
+    # Fixed before inspecting generated notes. Only used by the optional summary suite.
+    summary_topics: list[str] = []
 
     @classmethod
     def load(cls, path: Path) -> "CaptionsSet":

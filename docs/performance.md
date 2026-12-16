@@ -416,7 +416,39 @@ The [Slide benchmark workflow](../.github/workflows/slides.yml) also runs the co
 Each detected slide is scored against its best matching PDF page. Several frames can match
 the same page and the video can include material absent from the PDF. This score measures
 word overlap. It cannot establish title accuracy, reading order or slide boundary recall.
-All five videos come from one course. Only Lecture 10 has the question set used for Q&A.
+All five videos come from one course.
+
+## Five-lecture benchmark
+
+The standard CI gate still uses MIT 6.0001 Lecture 10. To run Q&A, retrieval, notes and
+summary grading on Lectures 1, 3, 6, 10 and 12, start the [eval workflow](../.github/workflows/eval.yml)
+manually with `five=true` or include `[x] Run the five-lecture benchmark` in the description
+when opening a pull request from a branch in this repository. Later pushes use the standard
+gate. The expanded run also checks ASR and slides on Lecture 10, the only lecture where
+CI enforces quality thresholds. It uses `GEMINI_API_KEY` and can incur additional charges.
+Each job uploads its full reports and unrounded scores in `metrics.json`. The expanded
+run fails if any requested benchmark suite is missing.
+
+Each [question set](../evals/datasets/golden-qa) contains 33 questions with evidence spans
+for retrieval, three about lecture structure and three the lecture cannot answer. Q&A uses
+all 39. The new labels for Lectures 1, 3, 6 and 12 are AI-authored drafts based on MIT
+OpenCourseWare captions. They await independent human review against the recordings.
+
+To run Lecture 3 on the [local stack](../README.md#quick-start), pair its question set
+with the matching [caption metadata](../evals/datasets/captions).
+
+```bash
+uv run lecture-eval \
+  --golden evals/datasets/golden-qa/mit-6.0001-lecture-03.json \
+  --captions evals/datasets/captions/mit-6.0001-lecture-03.json \
+  --prepare --suites answers,retrieval,notes,summary --modes dense,bm25,hybrid --pause 2
+```
+
+The optional `summary` suite asks Gemini to compare the overview and chapter summaries
+with the timed captions. The score averages six topics from the caption metadata, with
+one point for correct coverage, half for partial coverage and zero for wrong or absent
+coverage. Gemini flags unsupported claims separately for review. A slide may contain
+information missing from the captions.
 
 ## Broader validation
 
@@ -431,8 +463,8 @@ uv run python -m lecture_evals.corpus --pdf-dir data/lectures --minimum 5
 The command verifies PDF hashes and reports per-lecture word F1, untitled slides, missing
 inputs and the unweighted mean in `data/evals/corpus.json`. It exits unsuccessfully below
 the requested count. For another subject pass `--manifest` with matching video and PDF hashes
-and a per-entry `footer` pattern (use an empty string for none). Use a separate reviewed
-`--golden` dataset for retrieval and Q&A. The CI scores above cover only Lecture 10.
+and a per-entry `footer` pattern (use an empty string for none). For retrieval and Q&A
+on another subject, supply a reviewed `--golden` dataset for each lecture.
 
 To calibrate the judge, set `REPORT` to an individual answers JSON file. Export a fresh
 grading sheet and give the reviewer the source lecture and reference answers independently

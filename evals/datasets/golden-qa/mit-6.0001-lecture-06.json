@@ -1,0 +1,288 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 6: Recursion and Dictionaries",
+    "video": "MIT6_0001F16_Lecture_06_300k.mp4",
+    "video_sha256": "1ecea97ea15350faae11a6def9d54e8496832c3529b14d7347f7a1c57f7c969b",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_06_300k.mp4",
+    "duration": "48:21",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "status": "draft based on the lecture captions, pending human review and verification against the video",
+  "questions": [
+    {
+      "id": "q01",
+      "kind": "paraphrase",
+      "question": "Why might editing a list through one variable also change what I see through another variable?",
+      "answer": "Aliasing lets both names refer to the same mutable list. An edit through either name changes that shared list.",
+      "spans": [["01:06", "01:36"]]
+    },
+    {
+      "id": "q02",
+      "kind": "fact",
+      "question": "In the light bulb joke, how does the recursive answer count twists?",
+      "answer": "A bulb already in place needs zero twists. Otherwise, give it one twist and add one to the count for the remaining work.",
+      "spans": [["03:27", "03:46"]]
+    },
+    {
+      "id": "q03",
+      "kind": "concept",
+      "question": "What makes a problem suitable for the recursive strategy described in the lecture?",
+      "answer": "It can be reduced to a simpler instance of itself plus work we already know how to do. Repeating the reduction must reach a base case we can solve directly.",
+      "spans": [["04:02", "04:27"], ["04:56", "05:26"]]
+    },
+    {
+      "id": "q04",
+      "kind": "code",
+      "question": "How does mult_iter compute a times b using addition?",
+      "answer": "Start the result at zero. While b is positive, add a to the result and decrease b by one. Return the accumulated result.",
+      "spans": [["06:24", "06:39"], ["07:09", "07:44"]]
+    },
+    {
+      "id": "q05",
+      "kind": "code",
+      "question": "What smaller multiplication does the recursive version use, and what does it add to the answer?",
+      "answer": "It computes a times (b - 1) recursively and adds one more a.",
+      "spans": [["07:47", "08:14"], ["08:57", "09:15"]]
+    },
+    {
+      "id": "q06",
+      "kind": "code",
+      "question": "How is factorial defined recursively for positive integers in this lecture?",
+      "answer": "fact(1) returns 1. For n greater than 1, fact(n) returns n times fact(n - 1).",
+      "spans": [["09:36", "10:03"], ["10:32", "10:40"]]
+    },
+    {
+      "id": "q07",
+      "kind": "concept",
+      "question": "When fact(4) needs to call fact(3), where does Python find the definition of fact?",
+      "answer": "It looks in the current frame and then finds the function in the enclosing global frame.",
+      "spans": [["11:24", "11:33"], ["11:55", "12:09"]]
+    },
+    {
+      "id": "q08",
+      "kind": "code",
+      "question": "Once fact(1) returns, which results come back up the chain in the trace of fact(4)?",
+      "answer": "The successive multiplications give 2 times 1, then 3 times 2, then 4 times 6. The program prints 24.",
+      "spans": [["13:16", "13:37"]]
+    },
+    {
+      "id": "q09",
+      "kind": "paraphrase",
+      "question": "Why doesn't the n in one factorial call overwrite n in its caller?",
+      "answer": "Each call gets a separate frame with its own local binding for n. The earlier frames keep their values.",
+      "spans": [["12:17", "12:40"], ["13:41", "14:05"]]
+    },
+    {
+      "id": "q10",
+      "kind": "concept",
+      "question": "What trade-off does Grimson see between writing recursive factorial and running it?",
+      "answer": "He finds the recursive version easier to express and understand because it needs fewer variables to manage. Setting up the call frames can add execution overhead.",
+      "spans": [["15:13", "15:46"]]
+    },
+    {
+      "id": "q11",
+      "kind": "paraphrase",
+      "question": "How do we know the recursive multiplication won't keep calling itself forever when b is a positive integer?",
+      "answer": "The function stops at b equal to 1. Each larger b decreases by exactly one per call, so it must reach 1.",
+      "spans": [["16:22", "16:48"]]
+    },
+    {
+      "id": "q12",
+      "kind": "concept",
+      "question": "What two things must a mathematical induction proof establish?",
+      "answer": "Prove the statement for the starting integer. Then show that if it holds for an arbitrary n, it holds for n + 1.",
+      "spans": [["17:17", "17:57"]]
+    },
+    {
+      "id": "q13",
+      "kind": "fact",
+      "question": "In the proof about summing consecutive integers, what expression replaces the sum up to k, and what gets added next?",
+      "answer": "The induction hypothesis gives k(k + 1)/2 for the first k terms. The next term is k + 1.",
+      "spans": [["18:32", "19:12"]]
+    },
+    {
+      "id": "q14",
+      "kind": "paraphrase",
+      "question": "When reasoning about a recursive program, what can I assume about a smaller input and what do I still have to check?",
+      "answer": "With the base case established, assume the smaller call gives the correct result. Check that combining it with the remaining work gives the right answer for the larger input.",
+      "spans": [["19:29", "20:13"]]
+    },
+    {
+      "id": "q15",
+      "kind": "fact",
+      "question": "How many disks are in the Towers of Hanoi story, and which placement is forbidden?",
+      "answer": "The story has 64 disks. A larger disk must never go on top of a smaller one.",
+      "spans": [["20:25", "20:40"], ["20:58", "21:06"]]
+    },
+    {
+      "id": "q16",
+      "kind": "concept",
+      "question": "How does the spare peg help move a tower of n disks to its destination?",
+      "answer": "Move the top n - 1 disks to the spare peg, move the largest disk to the destination, then move the smaller tower from the spare peg onto it.",
+      "spans": [["22:25", "22:49"], ["23:38", "23:57"]]
+    },
+    {
+      "id": "q17",
+      "kind": "fact",
+      "question": "What assumptions about rabbit reproduction and survival drive Fibonacci's population puzzle?",
+      "answer": "A pair matures in one month and produces a new pair a month later. Mature females produce a pair each month, and all the rabbits survive.",
+      "spans": [["24:56", "25:23"]]
+    },
+    {
+      "id": "q18",
+      "kind": "concept",
+      "question": "Why does the number of female rabbits in month n include counts from both of the preceding months?",
+      "answer": "Last month's females all survive. Each female present two months ago has had time to produce a new female, giving the second term.",
+      "spans": [["26:30", "27:06"]]
+    },
+    {
+      "id": "q19",
+      "kind": "concept",
+      "question": "How do the sizes of the two recursive subproblems differ between Fibonacci and Towers of Hanoi?",
+      "answer": "Fibonacci uses n - 1 and n - 2. Hanoi moves a tower of size n - 1 twice.",
+      "spans": [["22:33", "22:49"], ["26:56", "27:17"]]
+    },
+    {
+      "id": "q20",
+      "kind": "code",
+      "question": "In the rabbit example, what do fib(0) and fib(1) return?",
+      "answer": "Both base cases return 1, representing one female rabbit in each of the first two months.",
+      "spans": [["26:16", "26:30"], ["27:32", "27:46"]]
+    },
+    {
+      "id": "q21",
+      "kind": "code",
+      "question": "How does the palindrome checker prepare a phrase containing capitals, commas and spaces?",
+      "answer": "It calls lower() and builds a new string containing only letters, discarding spaces and punctuation.",
+      "spans": [["30:06", "30:16"], ["31:28", "32:10"]]
+    },
+    {
+      "id": "q22",
+      "kind": "code",
+      "question": "Which strings does isPal accept immediately, and what does it check on longer strings?",
+      "answer": "It accepts a string of length zero or one. For a longer string, the first and last characters must match and the slice between them must also be a palindrome.",
+      "spans": [["30:24", "30:48"], ["32:10", "32:38"]]
+    },
+    {
+      "id": "q23",
+      "kind": "paraphrase",
+      "question": "Why would inserting a new student in just the names list cause trouble in the original grade database?",
+      "answer": "The same index links a name, grade and course across three lists. Inserting into only one list can break those associations.",
+      "spans": [["33:44", "34:14"], ["35:08", "35:21"]]
+    },
+    {
+      "id": "q24",
+      "kind": "code",
+      "question": "How can I retrieve John's grade directly from the dictionary, and what happens if that name is missing?",
+      "answer": "Use grades['John']. Python raises a KeyError if the key is absent.",
+      "spans": [["36:57", "37:20"]]
+    },
+    {
+      "id": "q25",
+      "kind": "code",
+      "question": "What does the expression 'Ana' in grades test when grades is a dictionary?",
+      "answer": "It checks whether 'Ana' is a key. It returns False if that key is absent.",
+      "spans": [["37:38", "37:54"]]
+    },
+    {
+      "id": "q26",
+      "kind": "concept",
+      "question": "What does it mean to say that the result of grades.keys() is iterable?",
+      "answer": "You can loop over the returned collection to visit the dictionary's keys without converting it to a list.",
+      "spans": [["38:23", "38:59"]]
+    },
+    {
+      "id": "q27",
+      "kind": "paraphrase",
+      "question": "Can two students share a grade in the dictionary, and why do their keys still have to be unique?",
+      "answer": "Values can repeat, so both students can have the same grade. Each key must identify one entry to make lookup unambiguous.",
+      "spans": [["39:16", "39:29"], ["39:39", "39:52"]]
+    },
+    {
+      "id": "q28",
+      "kind": "fact",
+      "question": "Why does the lecturer advise caution about using floats as dictionary keys?",
+      "answer": "A lookup needs an exactly matching value, and reproducing the same floating-point value can be difficult.",
+      "spans": [["40:01", "40:15"]]
+    },
+    {
+      "id": "q29",
+      "kind": "code",
+      "question": "How is the word frequency dictionary updated as the program scans the song lyrics?",
+      "answer": "Use each word as a key. Store a count of one on its first appearance and increment the existing count on later appearances.",
+      "spans": [["41:13", "41:29"], ["42:16", "42:47"]]
+    },
+    {
+      "id": "q30",
+      "kind": "code",
+      "question": "How does the most-common-word procedure handle a tie for the highest frequency?",
+      "answer": "It finds the maximum count with max on the dictionary values, collects every word with that count, and returns the list and count as a tuple.",
+      "spans": [["44:16", "45:06"]]
+    },
+    {
+      "id": "q31",
+      "kind": "paraphrase",
+      "question": "Why delete the most frequent words from the dictionary while looking for all the words above a frequency threshold?",
+      "answer": "Removing the whole group lets the next pass find the next highest count. The loop stops when no remaining group meets the threshold.",
+      "spans": [["45:23", "46:04"]]
+    },
+    {
+      "id": "q32",
+      "kind": "concept",
+      "question": "How does memoization prevent Fibonacci from repeatedly solving the same subproblems?",
+      "answer": "Start a dictionary with the base cases. Return a stored result when available. Otherwise compute it, save it under its input and return it.",
+      "spans": [["46:51", "47:27"]]
+    },
+    {
+      "id": "q33",
+      "kind": "fact",
+      "question": "For fib(34), how many calls does the lecturer report with and without the dictionary?",
+      "answer": "The dictionary version takes 65 calls. The original recursive version takes over 11 million.",
+      "spans": [["47:21", "47:44"]]
+    },
+    {
+      "id": "u01",
+      "kind": "unanswerable",
+      "question": "How do I change Python's recursion limit?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u02",
+      "kind": "unanswerable",
+      "question": "How does Python resolve hash collisions between two dictionary keys?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u03",
+      "kind": "unanswerable",
+      "question": "Which decorator from functools can automatically cache a function's return values?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "s01",
+      "kind": "structure",
+      "question": "Which earlier example does the lecture revisit at the end, and what changes in the solution?",
+      "answer": "It returns to Fibonacci and adds a dictionary of intermediate results to avoid repeated recursive work.",
+      "spans": [["46:16", "47:54"]]
+    },
+    {
+      "id": "s02",
+      "kind": "structure",
+      "question": "After the palindrome example and the recap of recursion, how does the lecture introduce dictionaries?",
+      "answer": "It starts with a grade database held in parallel lists. The trouble of keeping names, grades and courses aligned motivates looking up a record directly by name.",
+      "spans": [["33:28", "34:14"], ["35:08", "36:02"]]
+    },
+    {
+      "id": "s03",
+      "kind": "structure",
+      "question": "What are the main ideas of the whole lecture and how do they fit together?",
+      "answer": "Recursion solves smaller instances until a base case is reached. Multiplication and factorial illustrate how calls work, and induction explains how to reason about correctness. Towers of Hanoi, rabbit populations and palindromes show different ways to shrink a problem. Dictionaries associate keys with values, as illustrated by grades and song lyrics. Finally, a dictionary saves intermediate Fibonacci results so recursive calls can reuse them.",
+      "spans": [["00:00", "48:21"]]
+    }
+  ]
+}
