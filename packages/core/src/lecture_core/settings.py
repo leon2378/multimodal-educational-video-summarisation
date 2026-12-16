@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     embeddings_headers: dict[str, SecretStr] = {}
     query_cache_size: int = Field(default=128, ge=0, le=4096)
     query_cache_ttl_s: int = Field(default=300, ge=0, le=3600)
+    # Only the API needs to prime its own FastEmbed instance before accepting searches.
+    preload_bm25: bool = False
     # Keep CPU TEI serial (ADR 0008). The GPU overlay enables server-side dynamic batching.
     embedding_concurrency: int = Field(default=1, ge=1, le=16)
     embedding_batch_size: int = Field(default=8, ge=1, le=32)

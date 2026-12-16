@@ -1,7 +1,7 @@
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -81,6 +81,24 @@ def test_healthz(client: TestClient) -> None:
     response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_bm25_loads_lazily_by_default(app: FastAPI) -> None:
+    with patch("lecture_rag.encoders.BM25Encoder.embed_query") as embed, TestClient(app):
+        embed.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [None, OSError("offline")])
+def test_bm25_preload_is_optional_and_best_effort(error: OSError | None) -> None:
+    app = create_app(Settings(preload_bm25=True))
+    with (
+        patch(
+            "lecture_rag.encoders.BM25Encoder.embed_query", side_effect=error, autospec=True
+        ) as embed,
+        TestClient(app) as client,
+    ):
+        embed.assert_called_once_with(app.state.searcher.sparse, "lecture")
+        assert client.get("/healthz").status_code == 200
 
 
 def test_create_lecture_rejects_non_video(client: TestClient) -> None:

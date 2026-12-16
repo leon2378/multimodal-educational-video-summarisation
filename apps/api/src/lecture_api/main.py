@@ -52,6 +52,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         search_services = SearchServices.from_settings(settings)
         app.state.searcher = search_services.searcher()
         app.state.answerer = create_answerer()
+        if settings.preload_bm25:
+            # Use the searcher's own encoder. No Qdrant, query cache or GPU calls.
+            try:
+                await asyncio.to_thread(search_services.sparse.embed_query, "lecture")
+            except Exception:
+                # A transient download failure should not disable the rest of the API.
+                logger.warning("Could not preload BM25. The next sparse search will retry.")
         yield
         search_services.close()
         await engine.dispose()
