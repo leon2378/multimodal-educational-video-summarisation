@@ -221,8 +221,9 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
 3. Search (`SEARCH_MODE`) returns up to six segments by default. For one lecture, the API
    adds up to four distinct segments from that lecture's timeline. These include the lead-in
    to the top match and continuations of highly ranked segments. English cues about lecture
-   order can instead select opening, closing or transition passages. These extra sources
-   carry a zero search score. The budget fits whole passages in ranked order first, keeping
+   order can instead select opening, closing or transition passages. A comparison can use
+   two of the four slots for deeper search results. Timeline neighbours have a zero search
+   score. The budget fits whole passages in ranked order first, keeping
    at least three when available. Sources and citation checks use that same selection.
    The single-lecture prompt presents it in time order. The model sees each slide
    once per lecture, followed by references if it recurs. Sentences come from the lecture's
@@ -244,9 +245,11 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    - to answer the whole lecture chapter by chapter from their summaries, in as many points as
      the question asks for;
    - to take a follow-up such as "summarise it" as being about what was just discussed;
-   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v5.md`).
+   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v6.md`).
 
-   The answer streams out as it's written.
+   The model cites speech or chapter identifiers for a single lecture. The stream resolves
+   these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
+   before the app displays or stores it. Unknown identifiers remain plain text.
 5. Every `[mm:ss]` in the answer is checked: valid if it falls inside a retrieved segment or on a
    chapter's start. The web app makes valid ones play the video and strikes the others through.
 6. The answer is saved with its sources, citations, model, tokens, time to first token and total

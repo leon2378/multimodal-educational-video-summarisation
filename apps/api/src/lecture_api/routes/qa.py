@@ -43,7 +43,7 @@ from lecture_api.access import (
 )
 from lecture_api.auth import SignedInDep, Viewer
 from lecture_api.deps import AnswererDep, SearcherDep, SessionDep, SettingsDep
-from lecture_api.qa_context import with_context
+from lecture_api.qa_context import ranked_limit, with_context
 from lecture_api.schemas import (
     AskDelta,
     AskDone,
@@ -344,13 +344,18 @@ async def _answer(
             searcher.search_course if scope.course_id is not None else searcher.search,
             query,
             lecture_ids=scope.lecture_ids,
-            limit=settings.qa_passages,
+            limit=(
+                ranked_limit(query, settings.qa_passages)
+                if scope.lecture_id is not None
+                else settings.qa_passages
+            ),
             mode=SearchMode(settings.search_mode),
         )
         async with sessionmaker() as session:
             if scope.lecture_id is not None:
                 outline = await _outline(session, scope.lecture_id)
                 hits = await with_context(session, scope.lecture_id, query, hits, outline)
+                hits = hits[: settings.qa_passages + 4]
             passages = await _passages(session, hits)
             if scope.lecture_id is not None:
                 # Keep sources, citation validation and the judge aligned with the prompt.

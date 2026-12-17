@@ -19,6 +19,7 @@ from pydantic_ai.models import Model
 from lecture_core.notes import format_timestamp
 from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
+from lecture_llm.references import resolve_references
 
 # Earlier answers are shortened in prompts: they're context for the question, not evidence.
 _ANSWER_CHARS = 600
@@ -58,7 +59,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v5"),
+            answer=Prompt.load(prompts_dir, "answer.v6"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -134,13 +135,17 @@ class AnswerLLM:
         # for the model so a definition and its worked example read in sequence.
         course = any(p.label for p in passages)
         evidence = passages if course else sorted(passages, key=lambda p: p.start_s)
-        parts.append(render_passages(evidence))
+        # Only identifiers issued for this answer can resolve to player links.
+        # Keep the original time format for course questions and claim verification.
+        refs: dict[str, str] | None = None if course else {}
+        parts.append(render_passages(evidence, refs))
         if outline is not None and outline.chapters:
-            parts.append(render_outline(outline))
+            parts.append(render_outline(outline, refs))
         parts.append(f"<question>{_text(question)}</question>")
         agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:
-            async for delta in result.stream_text(delta=True, debounce_by=None):
+            stream = result.stream_text(delta=True, debounce_by=None)
+            async for delta in resolve_references(stream, refs) if refs else stream:
                 yield delta
             usage.add(result.usage)
 
@@ -165,18 +170,18 @@ def fit_passages(passages: list[Passage], budget: int) -> list[Passage]:
     if not budget or len(passages) <= 3:
         return passages
     used = len("<passages>\n</passages>")
-    for index, block in enumerate(_passage_blocks(passages)):
+    for index, block in enumerate(_passage_blocks(passages, {})):
         used += len(block) + 1
         if index >= 3 and used > budget:
             return passages[:index]
     return passages
 
 
-def render_passages(passages: Sequence[Passage]) -> str:
-    return "<passages>\n" + "\n".join(_passage_blocks(passages)) + "\n</passages>"
+def render_passages(passages: Sequence[Passage], refs: dict[str, str] | None = None) -> str:
+    return "<passages>\n" + "\n".join(_passage_blocks(passages, refs)) + "\n</passages>"
 
 
-def _passage_blocks(passages: Sequence[Passage]) -> Iterator[str]:
+def _passage_blocks(passages: Sequence[Passage], refs: dict[str, str] | None) -> Iterator[str]:
     """Each passage with its slide and its sentences, each sentence after its time. A passage
     isn't headed with its own span: given time="09:46-10:17", the model cited that, which
     isn't a citation the API or the web app reads."""
@@ -198,18 +203,29 @@ def _passage_blocks(passages: Sequence[Passage]) -> Iterator[str]:
                 slides[key] = len(slides) + 1
                 lines.append(f'<slide id="{slides[key]}">\n{slide}\n</slide>')
         lines.append("<speech>")
-        lines += [
-            f"[{prefix}{format_timestamp(s.start_s)}] {_text(s.text)}" for s in passage.sentences
-        ]
+        for sentence in passage.sentences:
+            time = format_timestamp(sentence.start_s)
+            if refs is None:
+                marker = f"[{prefix}{time}]"
+            else:
+                ref = f"S{len(refs) + 1}"
+                refs[ref] = time
+                marker = f"{time} [{ref}]"
+            lines.append(f"{marker} {_text(sentence.text)}")
         lines += ["</speech>", "</passage>"]
         yield "\n".join(lines)
 
 
-def render_outline(outline: Outline) -> str:
+def render_outline(outline: Outline, refs: dict[str, str] | None = None) -> str:
     """The lecture's summary, then each chapter's start and title, with its summary below."""
     lines = [f"<summary>{_text(outline.summary)}</summary>"] if outline.summary else []
-    for chapter in outline.chapters:
-        lines.append(f"[{format_timestamp(chapter.start_s)}] {_text(chapter.title)}")
+    for i, chapter in enumerate(outline.chapters, 1):
+        time = format_timestamp(chapter.start_s)
+        marker = f"[{time}]"
+        if refs is not None:
+            refs[f"C{i}"] = time
+            marker = f"{time} [C{i}]"
+        lines.append(f"{marker} {_text(chapter.title)}")
         if chapter.summary:
             lines.append(_text(chapter.summary))
     return "<outline>\n" + "\n".join(lines) + "\n</outline>"

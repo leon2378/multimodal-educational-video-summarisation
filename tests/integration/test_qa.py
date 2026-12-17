@@ -94,7 +94,7 @@ def test_ask_follow_up_and_rate(
     outline = fake_qa.prompts[-1].split("<outline>\n")[1].split("\n</outline>")[0]
     lines = outline.splitlines()
     assert lines[0].startswith("<summary>")
-    titles = [line.split("] ", 1)[1] for line in lines if line.startswith("[")]
+    titles = [line.split("] ", 1)[1] for line in lines if " [C" in line]
     assert titles == ["Memoisation", "Growth"]
 
     assert [e["type"] for e in events[:2]] == ["start", "sources"]

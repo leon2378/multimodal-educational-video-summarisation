@@ -59,13 +59,15 @@ jobs:
     name: ${{ matrix.lecture == '10' && 'Eval gate' || format('Benchmark Lecture {0}', matrix.lecture) }}
     # Pull requests from forks don't get the secret.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Pay for the expanded benchmark once on opt-in. Later pushes keep the regular gate.
+    # An opt-in on opening covers only that run. A follow-up must name its exact commit.
     strategy:
       fail-fast: false
       matrix:
         lecture: >-
           ${{ fromJSON((inputs.five == true ||
-          (github.event.action == 'opened' && contains(github.event.pull_request.body, '[x] Run the five-lecture benchmark')))
+          (github.event.action == 'opened' && contains(github.event.pull_request.body, '[x] Run the five-lecture benchmark')) ||
+          (github.event.action == 'synchronize' && contains(github.event.pull_request.body,
+          format('[x] Benchmark commit {0}', github.event.pull_request.head.sha))))
           && '["10","01","03","06","12"]' || '["10"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150

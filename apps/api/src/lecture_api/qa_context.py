@@ -18,6 +18,14 @@ _TOPIC = r"(?:topic|subject|section|chapter|example|algorithm|method|discussion|
 _END = re.compile(rf"\b(?:(?:last|final|closing) {_TOPIC}|at the end\b|wraps? up\b)", re.I)
 _START = re.compile(rf"\b(?:(?:first|opening) {_TOPIC}|at the beginning\b)", re.I)
 _AFTER = re.compile(r"\b(?:after|follows|comes next|moves? on to)\b", re.I)
+_COMPARISON = re.compile(
+    r"\b(?:compar(?:e|es|ed|ing|isons?)|contrast|versus|vs|differ(?:s|ences?)?|both)\b", re.I
+)
+
+
+def ranked_limit(query: str, limit: int) -> int:
+    """Reserve two context slots for deeper matches when evidence can be far apart."""
+    return limit + 2 if limit > 0 and _COMPARISON.search(query) else limit
 
 
 def context_ids(
