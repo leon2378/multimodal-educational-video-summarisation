@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 
+from lecture_api.qa_context import context_ids
 from lecture_core.notes import Chapter
 from lecture_core.qa import (
     ChatTurn,
@@ -16,6 +17,7 @@ from lecture_core.qa import (
     find_citations,
     label_lectures,
 )
+from lecture_core.settings import Settings
 from lecture_core.timeline import SlideReading
 from lecture_llm.agents import Usage
 from lecture_llm.qa import AnswerLLM, QAPrompts, fit_passages, render_conversation, render_passages
@@ -160,6 +162,67 @@ def test_duplicate_slides_keep_speech_and_do_not_cross_lectures() -> None:
     assert prompt.count("<speech>") == 3
     assert '<slide ref="1"/>' in prompt
     assert '<slide id="2">' in prompt
+
+
+def test_budget_preserves_a_later_comparison_before_adding_context() -> None:
+    # Two separate experiments are needed for a comparison. The second ranks sixth.
+    matches = [
+        Passage(
+            lecture_id=LECTURE,
+            segment_id=str(i),
+            start_s=i * 60,
+            end_s=i * 60 + 59,
+            chapter=None,
+            slide=None,
+            sentences=[Sentence(start_s=i * 60, text="measurement " * 200)],
+        )
+        for i in range(10)
+    ]
+    kept = fit_passages(matches, Settings().qa_passage_chars)
+    assert kept == matches[:6]
+    assert fit_passages(matches, 6000) == matches[:3]
+    assert find_citations("[05:00]", kept)[0].valid
+    assert not find_citations("[06:10]", kept)[0].valid
+
+
+def test_adjacent_context_is_bounded_and_keeps_ranked_evidence_unique() -> None:
+    timeline = [(str(i), 60.0 * i) for i in range(15)]
+    # A worked example in 4 can need its definition from 3 and the result in 5.
+    assert context_ids("Explain the result", ["4", "8", "12"], timeline, None) == [
+        "3",
+        "5",
+        "9",
+        "13",
+    ]
+    assert context_ids("Last character of a string?", ["4", "3", "5"], timeline, None) == ["6"]
+    assert context_ids("Example?", ["0", "14"], timeline, None) == ["1"]
+    assert context_ids("Last topic?", ["stale"], timeline, None) == []
+    assert context_ids("Last topic?", [], timeline, None) == []
+
+
+def test_navigation_uses_chapter_transitions_and_lecture_edges() -> None:
+    timeline = [(str(i), 60.0 * i) for i in range(50)]
+    # The final chapter starts at 39:25. Search may have found only the introduction.
+    assert context_ids("Last topic?", ["0"], timeline, OUTLINE) == ["48", "49", "40", "41"]
+    assert context_ids("What follows this?", ["8"], timeline, OUTLINE) == ["9", "10", "40", "41"]
+    assert context_ids("First topic?", ["1"], timeline, None) == ["0", "2", "3"]
+    assert context_ids("At the end?", ["0"], timeline[:2], None) == ["1"]
+
+
+def test_ranked_passages_are_rendered_in_time_order_without_reordering_sources() -> None:
+    fake = FakeQA()
+    ranked = PASSAGES[::-1]
+    usage = Usage()
+
+    async def ask() -> None:
+        async for _ in _answerer(fake).stream_answer("What follows?", ranked, [], usage):
+            pass
+
+    asyncio.run(ask())
+    assert usage.requests == 1
+    prompt = fake.prompts[0]
+    assert prompt.index("[01:30] Memoisation") < prompt.index("[1:00:00] An hour")
+    assert ranked[0].segment_id == "s010"
 
 
 def test_definition_in_history_saves_a_call_but_references_are_rewritten() -> None:

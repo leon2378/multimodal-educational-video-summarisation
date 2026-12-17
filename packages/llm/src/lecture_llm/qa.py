@@ -58,7 +58,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v4"),
+            answer=Prompt.load(prompts_dir, "answer.v5"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -130,11 +130,15 @@ class AnswerLLM:
         passages (lecture_core.qa.label_lectures) make it an answer across a course; an answer
         about one lecture also gets its outline."""
         parts = [render_conversation(history)] if history else []
-        parts.append(render_passages(passages))
+        # The budget is applied in retrieval order. Reassemble neighbouring passages
+        # for the model so a definition and its worked example read in sequence.
+        course = any(p.label for p in passages)
+        evidence = passages if course else sorted(passages, key=lambda p: p.start_s)
+        parts.append(render_passages(evidence))
         if outline is not None and outline.chapters:
             parts.append(render_outline(outline))
         parts.append(f"<question>{_text(question)}</question>")
-        agent = self._course_answer if any(p.label for p in passages) else self._answer
+        agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:
             async for delta in result.stream_text(delta=True, debounce_by=None):
                 yield delta
