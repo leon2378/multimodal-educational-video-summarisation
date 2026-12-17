@@ -1,0 +1,63 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 1: What is Computation?",
+    "video": "MIT6_0001F16_Lecture_01_300k.mp4",
+    "video_sha256": "06236664b370ca2309aa5e74918a36a39512fad690ad9938d50b776217c02dcf",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_01_300k.mp4",
+    "duration": "43:05",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "captions": {
+    "file": "MIT6_0001F16_Lecture_01_300k.srt",
+    "sha256": "ae7750a5fb0e8f55cad235f91fa19a18cfb8e5ea23bd169d21f9aaa5e7c33825",
+    "url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_01_300k.srt",
+    "source": "MIT OpenCourseWare lecture captions in SRT format, CC BY-NC-SA 4.0. Store the original in data/lectures/ outside version control."
+  },
+  "terms": [
+    "Python",
+    "Anaconda",
+    "data structures",
+    "control flow",
+    "algorithm",
+    "memory",
+    "declarative knowledge",
+    "imperative knowledge",
+    "square root",
+    "fixed-program computer",
+    "stored-program computer",
+    "central processing unit",
+    "arithmetic logic unit",
+    "program counter",
+    "interpreter",
+    "primitive operations",
+    "syntax",
+    "static semantics",
+    "debugging",
+    "shell",
+    "editor",
+    "scalar",
+    "non-scalar",
+    "integers",
+    "floats",
+    "Booleans",
+    "NoneType",
+    "expression",
+    "operands",
+    "remainder",
+    "precedence",
+    "assignment",
+    "variable",
+    "rebind",
+    "garbage collector"
+  ],
+  "summary_topics": [
+    "Computers perform calculations and store results.",
+    "Declarative knowledge describes a result. Imperative knowledge specifies steps to obtain it.",
+    "The square root example uses a sequence of steps, decisions and a stopping condition.",
+    "A stored program lets a machine perform different tasks by changing its instructions.",
+    "Syntax governs form and semantics governs meaning. A legal program can still give an unintended result.",
+    "Python objects have types, expressions produce values and assignment binds a name to a value."
+  ]
+}

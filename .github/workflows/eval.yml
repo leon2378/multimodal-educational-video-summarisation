@@ -1,7 +1,7 @@
 name: eval
 
 # The eval gate (Phase 4c): the stack in Docker on GitHub's runner, MIT 6.0001 Lecture 10 processed
-# through the API, and every suite scored against evals/thresholds.json. There's no GPU here, so
+# through the API, and the standard suites scored against evals/thresholds.json. There's no GPU here, so
 # speech recognition runs on the CPU and search without the reranker (infra/compose.eval.yaml).
 # The stage cache is kept between runs, so only the stages whose inputs changed run again: the
 # first run took 39 minutes (20 of them transcribing the lecture on the CPU), later ones about 9.
@@ -30,6 +30,10 @@ on:
     - cron: "23 4 * * 1"  # Mondays: catches drift in the hosted LLM
   workflow_dispatch:
     inputs:
+      five:
+        description: Benchmark all five lectures (paid processing, Q&A and summary grading)
+        type: boolean
+        default: false
       mixed:
         description: Run the mixed traffic check (one extra paid answer)
         type: boolean
@@ -52,9 +56,17 @@ env:
 
 jobs:
   eval:
-    name: Eval gate
+    name: ${{ matrix.lecture == '10' && 'Eval gate' || format('Benchmark Lecture {0}', matrix.lecture) }}
     # Pull requests from forks don't get the secret.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Pay for the expanded benchmark once on opt-in. Later pushes keep the regular gate.
+    strategy:
+      fail-fast: false
+      matrix:
+        lecture: >-
+          ${{ fromJSON((inputs.five == true ||
+          (github.event.action == 'opened' && contains(github.event.pull_request.body, '[x] Run the five-lecture benchmark')))
+          && '["10","01","03","06","12"]' || '["10"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     defaults:
@@ -62,6 +74,7 @@ jobs:
         shell: bash  # -eo pipefail, so a failing gate isn't hidden by tee
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      STAGE_KEY: ${{ matrix.lecture == '10' && 'eval-stage-cache' || format('benchmark-stage-{0}', matrix.lecture) }}
     steps:
       - name: Check for the Gemini key
         if: env.GEMINI_API_KEY == ''
@@ -112,7 +125,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/lectures
-          key: eval-media-${{ hashFiles('evals/datasets/**/*.json') }}
+          key: eval-media-${{ matrix.lecture }}-${{ hashFiles('evals/datasets/**/*.json') }}
       - name: Restore the embedding model
         id: tei
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -123,8 +136,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .eval/stage-cache
-          key: eval-stage-cache-${{ github.run_id }}
-          restore-keys: eval-stage-cache-
+          key: ${{ env.STAGE_KEY }}-${{ github.run_id }}
+          restore-keys: ${{ env.STAGE_KEY }}-
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -168,9 +181,32 @@ jobs:
           aws s3 sync .eval/stage-cache s3://lectures/artifacts --endpoint-url "$S3_ENDPOINT" --only-show-errors
 
       - name: Process Lecture 10 and run the gate
+        if: strategy.job-total == 1
         run: uv run lecture-eval --prepare --gate --modes dense,bm25,hybrid --pause 2 | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Benchmark Lecture ${{ matrix.lecture }}
+        if: strategy.job-total > 1
+        env:
+          NUMBER: ${{ matrix.lecture }}
+        run: |
+          dataset="mit-6.0001-lecture-$NUMBER.json"
+          suites=answers,retrieval,notes,summary
+          flags=()
+          if [[ "$NUMBER" == 10 ]]; then
+            suites=answers,retrieval,asr,notes,slides,summary
+            flags+=(--gate)
+          fi
+          status=0
+          uv run lecture-eval --prepare "${flags[@]}" --modes dense,bm25,hybrid --pause 2 \
+            --golden "evals/datasets/golden-qa/$dataset" --captions "evals/datasets/captions/$dataset" \
+            --suites "$suites" --metrics-json | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          # Preserve the unrounded scores even when a threshold is missed. Fail incomplete runs.
+          jq -c 'to_entries[]' data/evals/metrics.json
+          jq -e '.answers and .retrieval and .notes and .summary' data/evals/metrics.json
+          exit "$status"
+
       - name: Compare first and repeated searches with four clients
+        if: matrix.lecture == '10'
         # A generous ceiling for repeats on a shared runner. New queries include CPU inference.
         run: |
           uv run python -m lecture_evals.performance --clients 4 --rounds 2 \
@@ -178,9 +214,9 @@ jobs:
 
       - name: Check concurrent search, Q&A and upload on the disposable stack
         if: >-
-          inputs.mixed == true ||
+          matrix.lecture == '10' && (inputs.mixed == true ||
           (github.event_name == 'pull_request' &&
-          contains(github.event.pull_request.body, '[x] Run the mixed traffic check'))
+          contains(github.event.pull_request.body, '[x] Run the mixed traffic check')))
         env:
           GEMINI_API_KEY: ""
         run: |
@@ -204,7 +240,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .eval/stage-cache
-          key: eval-stage-cache-${{ github.run_id }}
+          key: ${{ env.STAGE_KEY }}-${{ github.run_id }}
       - if: always() && steps.media.outputs.cache-hit != 'true' && hashFiles('data/lectures/*.mp4') != ''
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -214,7 +250,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: eval-reports
+          name: ${{ matrix.lecture == '10' && 'eval-reports' || format('eval-reports-{0}', matrix.lecture) }}
           path: data/evals
           if-no-files-found: ignore
       - name: Service logs

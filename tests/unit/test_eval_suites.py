@@ -321,6 +321,10 @@ def test_answer_metrics() -> None:
 
     values = answers.metrics(report)
 
+    assert values["questions"] == 6
+    assert values["answered"] == 3
+    assert values["attempted_answerable"] == 2
+    assert values["citations"] == 4
     assert values["correctness"] == pytest.approx(1.5 / 4)
     assert values["faithfulness"] == pytest.approx(2 / 3)
     assert values["false_declines"] == pytest.approx(1 / 4)

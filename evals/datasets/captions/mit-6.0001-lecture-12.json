@@ -1,0 +1,57 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 12: Searching and Sorting",
+    "video": "MIT6_0001F16_Lecture_12_300k.mp4",
+    "video_sha256": "4a831997f8fcf16f75cc411e393df9f907bcee3c0444b440b1b37ff999baf7fa",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_12_300k.mp4",
+    "duration": "48:31",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "captions": {
+    "file": "MIT6_0001F16_Lecture_12_300k.srt",
+    "sha256": "27b6958e2f0789d5736c1a4cfc7a48fd2d970c3946351074011e655a30cbdbe8",
+    "url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_12_300k.srt",
+    "source": "The lecture's captions (SRT) from MIT OpenCourseWare, downloaded with the video. Not in git: they are the lecture's own text, CC BY-NC-SA 4.0. Put the file in data/lectures/."
+  },
+  "terms": [
+    "algorithm",
+    "complexity",
+    "implicit",
+    "explicit",
+    "exhaustive enumeration",
+    "bisection search",
+    "sorted list",
+    "linear",
+    "logarithmic",
+    "permutations",
+    "bubble sort",
+    "swap",
+    "flag",
+    "nested loops",
+    "quadratic",
+    "selection sort",
+    "invariant",
+    "prefix",
+    "suffix",
+    "induction",
+    "merge sort",
+    "divide and conquer",
+    "base case",
+    "indices",
+    "comparisons",
+    "log linear",
+    "abstraction",
+    "computational thinking",
+    "recursion"
+  ],
+  "summary_topics": [
+    "Sequential search can inspect every item. Bisection can halve a sorted search space at each step.",
+    "Sorting once can pay off when the same collection is searched many times.",
+    "Bubble sort exchanges out-of-order neighbours and can take quadratic time.",
+    "Selection sort extends a sorted prefix by choosing the smallest remaining element.",
+    "Merge sort recursively splits the input and merges sorted halves in linear time per level.",
+    "Logarithmically many levels of linear work give merge sort an n log n running time."
+  ]
+}

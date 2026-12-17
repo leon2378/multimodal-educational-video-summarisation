@@ -1,29 +1,33 @@
 """lecture-eval: score the running stack on the eval datasets, record the runs, and gate them.
 
-    uv run lecture-eval                          # every suite
+    uv run lecture-eval                          # standard suites
     uv run lecture-eval --suites retrieval,asr   # some of them
+    uv run lecture-eval --suites notes,summary   # opt in to summary grading with an LLM
     uv run lecture-eval --gate                   # exit 1 if a metric is past its threshold
     uv run lecture-eval --prepare --gate         # on a fresh stack: fetch media, process, gate
 
 Suites: retrieval (search), answers (Q&A, with an LLM judge), asr (word error rate against the
 captions), notes (concept citations against the captions) and slides (slide text against the
-slide PDF). Each prints a summary, writes a detailed report to data/evals/<suite>/, and is saved
+slide PDF). The optional summary suite scores topic coverage against human captions.
+Each prints a summary, writes a detailed report to data/evals/<suite>/, and is saved
 as an `eval_runs` row unless --no-save.
 """
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import httpx
 from pydantic_ai.exceptions import AgentRunError
+from pydantic_ai.models import Model
 
 from lecture_core.settings import Settings
 from lecture_evals import prepare
 from lecture_evals.golden import GoldenLecture, GoldenSet
 from lecture_evals.runs import Bound, SuiteResult, failures, load_thresholds, save
-from lecture_evals.suites import answers, asr, notes, retrieval, slides
+from lecture_evals.suites import answers, asr, notes, retrieval, slides, summary
 from lecture_llm.models import LLMConfigError, make_model
 from lecture_llm.settings import LLMSettings
 
@@ -62,14 +66,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="first download the datasets' missing media and process their lecture (as CI does)",
     )
-    parser.add_argument("--judge-model", help="provider:model for the answer judge (LLM_MODEL)")
+    parser.add_argument("--judge-model", help="provider:model for the LLM judges (LLM_MODEL)")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds between questions")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
+    parser.add_argument("--metrics-json", action="store_true", help="write metrics.json in --out")
     parser.add_argument("--no-save", action="store_true", help="don't record eval_runs rows")
     parser.add_argument("--gate", action="store_true", help=f"exit 1 past {THRESHOLDS}")
     args = parser.parse_args(argv)
     suites = [s.strip() for s in args.suites.split(",") if s.strip()]
-    if unknown := [s for s in suites if s not in SUITES]:
+    if unknown := [s for s in suites if s not in (*SUITES, "summary")]:
         parser.error(f"unknown suite(s): {', '.join(unknown)}")
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     if unknown := [m for m in modes if m not in retrieval.MODES]:
@@ -93,6 +98,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures_by_lecture.append(_run(args, suites, modes))
         return max(failures_by_lecture)
 
+    if "summary" in suites:
+        if args.notes_file:
+            parser.error("The summary suite requires notes from the running stack")
+        if {"answers", "retrieval"} & set(suites):
+            golden = GoldenSet.load(args.golden)
+            captions = asr.CaptionsSet.load(args.captions)
+            if golden.lecture.video_sha256 != captions.lecture.video_sha256:
+                parser.error("Use --golden and --captions for the same lecture")
     return _run(args, suites, modes)
 
 
@@ -107,6 +120,12 @@ def _run(args: argparse.Namespace, suites: list[str], modes: list[str]) -> int:
         "notes": lambda client: _with_text(
             notes.run(client, args.captions, args.captions_dir, args.out, args.notes_file),
             notes.to_markdown,
+        ),
+        "summary": lambda client: _with_text(
+            summary.run(
+                client, args.captions, args.captions_dir, args.out, _model(args.judge_model)
+            ),
+            summary.to_markdown,
         ),
         "slides": lambda client: _with_text(
             slides.run(client, args.slides, args.pdf_dir, args.out), slides.to_markdown
@@ -149,6 +168,12 @@ def _run(args: argparse.Namespace, suites: list[str], modes: list[str]) -> int:
                 print("Within thresholds.")
             results.append((result, None if failed is None else not failed))
 
+    if args.metrics_json:
+        args.out.mkdir(parents=True, exist_ok=True)
+        metrics = {r.suite: r.metrics for r, _ in results}
+        (args.out / "metrics.json").write_text(
+            json.dumps(metrics, indent=2) + "\n", encoding="utf-8"
+        )
     if results and not args.no_save:
         save(results, Settings())
     return 1 if args.gate and gate_failed else 0
@@ -170,7 +195,7 @@ def _prepare(client: httpx.Client, suites: Sequence[str], args: argparse.Namespa
     if {"retrieval", "answers"} & set(suites):
         golden = GoldenSet.load(args.golden)
         lectures[golden.lecture.video_sha256] = golden.lecture
-    if {"asr", "notes"} & set(suites):
+    if {"asr", "notes", "summary"} & set(suites):
         captions = asr.CaptionsSet.load(args.captions)
         lectures[captions.lecture.video_sha256] = captions.lecture
         srt = captions.captions
@@ -197,10 +222,14 @@ def _with_text[R](
 
 
 def _judge(model: str | None) -> answers.Judge:
+    return answers.Judge(_model(model))
+
+
+def _model(model: str | None) -> Model:
     settings = LLMSettings()
     if model:
         settings = settings.model_copy(update={"llm_model": model})
-    return answers.Judge(make_model(settings))
+    return make_model(settings)
 
 
 if __name__ == "__main__":

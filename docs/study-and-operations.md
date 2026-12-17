@@ -56,17 +56,20 @@ independently. The ordinary evaluation uses the default settings.
 
 ## Evaluation across lectures
 
-Pass a directory of reviewed golden files, one JSON file per lecture. Each file gets its
-own reports and thresholds. A failing lecture fails the combined gate. The default command
-below makes no new model calls against an already prepared local index.
+Pass a directory of question sets, one JSON file per lecture. The command below checks
+all five MIT 6.0001 lectures against the same thresholds and writes separate reports.
+A failing lecture fails the combined gate. With all five lectures indexed locally,
+retrieval makes no Gemini calls.
 
 ```sh
 uv run lecture-eval --golden evals/datasets/golden-qa --suites retrieval --modes hybrid --gate
 ```
 
 Use `--suites retrieval,answers` to include paid generation and grading. Use `--prepare`
-only for trusted datasets with reviewed media sources. The existing labelled questions
-cover one lecture. Supplying another validated set is required for cross-course results.
+only for trusted datasets with reviewed media sources. For notes and summary grading,
+pair each question set with its caption metadata as in the
+[five-lecture benchmark](performance.md#five-lecture-benchmark). The four new sets
+await human review. Evaluating another course requires its own labelled questions.
 
 For a local single-user database, export up to 100 recent thumbs-down search questions for
 one matching lecture into an untracked review file. The command excludes signed-in threads,
@@ -78,8 +81,8 @@ uv run python -m lecture_evals.feedback evals/datasets/golden-qa/mit-6.0001-lect
 
 Remove private text, check each question against the recording, supply the correct answer
 and timestamp spans, or record a genuinely unanswerable question with no answer or spans.
-Change the status from `needs-review` only after checking every label. The loader rejects
-unreviewed drafts.
+The loader rejects files marked `needs-review`. Change this status only after checking
+every label.
 
 ## Optional adaptive playback
 

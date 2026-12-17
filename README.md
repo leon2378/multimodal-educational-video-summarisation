@@ -60,6 +60,11 @@ The lectures are MIT OpenCourseWare's 6.0001, Fall 2016 (CC BY-NC-SA 4.0).
 
 ## Results
 
+In a [five-lecture evaluation](docs/results.md#five-lecture-evaluation), hybrid search
+found relevant evidence in the top five for **164 of 165** questions. Q&A scored **177/180**
+on answerable questions. **165 of 177** attempted answers cited evidence near a reference
+timestamp. These results use draft labels from one course and an automated judge.
+
 The [v0.6.9 measurements](docs/results.md) use MIT 6.0001 Lecture 10, a 51-minute recording.
 They describe a single lecture. The answer judge has yet to be calibrated against human grades.
 
@@ -88,7 +93,7 @@ An earlier experiment timed only the work through passage creation. Overlapping 
 with slide processing took 62.46 s, compared with 68.04 s sequentially. Both runs produced
 the same 47 passages and timestamps.
 
-### Five-lecture check
+### Five-lecture OCR comparison
 
 The [OCR comparison](docs/performance.md#five-lecture-ocr-comparison) runs on five
 full MIT 6.0001 recordings without a Gemini key. The initial mean word F1 was **0.769**
@@ -180,8 +185,8 @@ For the web app outside Docker use Node 24 and the pnpm version in
 
 ## Evals
 
-The five suites exercise the running API against the [evaluation datasets](evals/datasets)
-and [thresholds](evals/thresholds.json).
+The standard gate runs five suites against MIT 6.0001 Lecture 10 using the
+[evaluation datasets](evals/datasets) and [thresholds](evals/thresholds.json).
 
 | Suite | What it checks |
 |---|---|
@@ -190,6 +195,7 @@ and [thresholds](evals/thresholds.json).
 | `asr` | Word error rate, technical terms and real-time factor against human captions |
 | `notes` | Concept timestamps and chapter boundaries |
 | `slides` | Word precision, recall and F1 against the slide PDF |
+| `summary` (opt-in) | Gemini grades coverage of six topics against the captions and flags unsupported claims |
 
 ```bash
 uv run lecture-eval --prepare --gate     # fetch missing media, process and score
@@ -201,6 +207,10 @@ uv run lecture-eval --suites asr,notes    # run selected suites
 The [evaluation workflow](.github/workflows/eval.yml) runs on relevant changes and on Mondays.
 It uses `GEMINI_API_KEY` and can incur API charges. A cached run has taken about nine minutes
 and $0.12 in Gemini calls. Reports go to `data/evals/` and run summaries to Postgres.
+
+The optional [five-lecture benchmark](docs/performance.md#five-lecture-benchmark) runs Q&A,
+retrieval, notes and summary grading on Lectures 1, 3, 6, 10 and 12. The four new question
+sets are AI-authored drafts based on the captions and await independent human review.
 
 ## Deploying the demo
 

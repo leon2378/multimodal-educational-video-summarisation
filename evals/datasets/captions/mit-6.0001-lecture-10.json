@@ -50,5 +50,13 @@
     "primitive operation",
     "integer",
     "constant time"
+  ],
+  "summary_topics": [
+    "Time and space are different costs. The lecture focuses on how running time grows with input size.",
+    "Timing a program depends on the machine and implementation. Counting operations offers another comparison.",
+    "Worst-case analysis considers the most expensive input of a given size.",
+    "Big O describes growth while disregarding constant factors and lower-order terms.",
+    "Sequential parts add costs and nested repetitions can multiply costs.",
+    "Scanning a list is linear and examples with nested scans can be quadratic."
   ]
 }

@@ -1,0 +1,288 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 12: Searching and Sorting",
+    "video": "MIT6_0001F16_Lecture_12_300k.mp4",
+    "video_sha256": "4a831997f8fcf16f75cc411e393df9f907bcee3c0444b440b1b37ff999baf7fa",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_12_300k.mp4",
+    "duration": "48:31",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "status": "draft: evidence spans derived from MIT OpenCourseWare captions, pending independent video review",
+  "questions": [
+    {
+      "id": "q01",
+      "kind": "concept",
+      "question": "What can a search return from a collection?",
+      "answer": "An item or a group of items that the search is looking for.",
+      "spans": [["01:26", "01:43"]]
+    },
+    {
+      "id": "q02",
+      "kind": "paraphrase",
+      "question": "Why does the lecturer count finding a square root as a search even without a stored list?",
+      "answer": "The possible numeric answers form an implicit collection. A method such as bisection searches among those candidates.",
+      "spans": [["01:41", "02:11"]]
+    },
+    {
+      "id": "q03",
+      "kind": "fact",
+      "question": "What example illustrates searching an explicit collection?",
+      "answer": "Finding one student's record among the student records to enter a grade.",
+      "spans": [["02:11", "02:28"]]
+    },
+    {
+      "id": "q04",
+      "kind": "concept",
+      "question": "What alternative names does the lecture give for examining a list item by item?",
+      "answer": "Linear or brute-force search, also called exhaustive enumeration or the British Museum algorithm.",
+      "spans": [["02:48", "03:16"]]
+    },
+    {
+      "id": "q05",
+      "kind": "code",
+      "question": "Why does the flag-based scan of an unsorted list take linear time?",
+      "answer": "It loops over the list and does a constant amount of work for each item, so the cost grows with list length.",
+      "spans": [["03:40", "04:38"]]
+    },
+    {
+      "id": "q06",
+      "kind": "code",
+      "question": "When can an unsuccessful sequential search of a sorted list return early?",
+      "answer": "As soon as an element exceeds the target, since later elements cannot be smaller.",
+      "spans": [["04:42", "05:06"]]
+    },
+    {
+      "id": "q07",
+      "kind": "paraphrase",
+      "question": "Does stopping at the first item larger than the target improve the worst case for a sequential search of a sorted list?",
+      "answer": "No. It can improve typical behaviour, but the scan can still need all n elements, so the worst case is linear.",
+      "spans": [["05:06", "05:30"]]
+    },
+    {
+      "id": "q08",
+      "kind": "concept",
+      "question": "How does comparing the target with the middle element help bisection search?",
+      "answer": "On an ordered list a match ends the search. Otherwise the comparison identifies which half can be discarded.",
+      "spans": [["05:30", "06:08"]]
+    },
+    {
+      "id": "q09",
+      "kind": "code",
+      "question": "What information limits the part of the list examined by the bisection helper?",
+      "answer": "The start and end indices bound the current search interval.",
+      "spans": [["06:11", "06:34"]]
+    },
+    {
+      "id": "q10",
+      "kind": "code",
+      "question": "The bisection function shows two recursive calls. Why does the work not branch into two searches at each step?",
+      "answer": "The comparison selects just one of the calls. Only one remaining half is searched.",
+      "spans": [["06:41", "07:18"]]
+    },
+    {
+      "id": "q11",
+      "kind": "concept",
+      "question": "What keeps the work per bisection step constant in the version presented?",
+      "answer": "Passing bounds into the original list avoids copying sublists.",
+      "spans": [["07:37", "07:57"]]
+    },
+    {
+      "id": "q12",
+      "kind": "paraphrase",
+      "question": "What comparison would justify sorting an unsorted list to make a single lookup faster?",
+      "answer": "The cost of the sort plus a logarithmic lookup would have to be less than the cost of a linear scan.",
+      "spans": [["08:11", "08:45"]]
+    },
+    {
+      "id": "q13",
+      "kind": "concept",
+      "question": "Why is there a linear lower bound on sorting in the lecturer's single-search argument?",
+      "answer": "The algorithm must inspect all n elements to decide where they belong.",
+      "spans": [["09:07", "09:37"]]
+    },
+    {
+      "id": "q14",
+      "kind": "code",
+      "question": "How does doing k lookups alter the decision to sort a list first?",
+      "answer": "Pay for sorting once and add k logarithmic searches. Compare that total with k linear scans. Many searches spread out the one-time sorting cost.",
+      "spans": [["09:38", "10:25"]]
+    },
+    {
+      "id": "q15",
+      "kind": "fact",
+      "question": "How does the random version of BOGO sort attempt to put the items in order?",
+      "answer": "It randomly rearranges the items, checks their order and repeats if they are unsorted.",
+      "spans": [["11:17", "11:45"]]
+    },
+    {
+      "id": "q16",
+      "kind": "paraphrase",
+      "question": "Why is there no fixed finishing time for the random shuffle sort demonstration?",
+      "answer": "Random shuffling can keep producing unsorted orders indefinitely.",
+      "spans": [["12:25", "12:49"]]
+    },
+    {
+      "id": "q17",
+      "kind": "code",
+      "question": "What does bubble sort do when two adjacent items are in the wrong order?",
+      "answer": "It swaps the pair so the larger one moves towards the end of the list.",
+      "spans": [["12:49", "13:23"], ["14:00", "14:08"]]
+    },
+    {
+      "id": "q18",
+      "kind": "concept",
+      "question": "What positions are guaranteed to be correct after two complete passes of bubble sort?",
+      "answer": "The largest value is last and the second largest is next to last.",
+      "spans": [["14:09", "14:40"], ["16:19", "16:54"]]
+    },
+    {
+      "id": "q19",
+      "kind": "code",
+      "question": "How does the bubble sort loop detect that it can stop?",
+      "answer": "It tracks whether the pass required any swaps and stops after a complete pass with none.",
+      "spans": [["14:07", "14:19"], ["14:47", "15:49"]]
+    },
+    {
+      "id": "q20",
+      "kind": "fact",
+      "question": "Which value reaches the last position on the first pass in the printed bubble sort example?",
+      "answer": "25, the largest value in that example.",
+      "spans": [["16:12", "16:32"]]
+    },
+    {
+      "id": "q21",
+      "kind": "concept",
+      "question": "Where does the quadratic worst case for bubble sort come from?",
+      "answer": "There can be a linear number of passes with a linear number of comparisons per pass, giving order n squared.",
+      "spans": [["17:26", "18:12"]]
+    },
+    {
+      "id": "q22",
+      "kind": "paraphrase",
+      "question": "How does selection sort grow the sorted part of the list?",
+      "answer": "It puts the smallest remaining item at the front of the unsorted portion, then advances that boundary.",
+      "spans": [["18:18", "19:09"]]
+    },
+    {
+      "id": "q23",
+      "kind": "fact",
+      "question": "What did the students in the selection sort video line up by?",
+      "answer": "Height, with the shortest remaining student selected each round.",
+      "spans": [["19:20", "19:57"], ["20:38", "21:16"], ["21:40", "21:48"]]
+    },
+    {
+      "id": "q24",
+      "kind": "concept",
+      "question": "What two conditions make up the selection sort invariant?",
+      "answer": "The prefix is sorted and no element of it is larger than the minimum of the remaining suffix.",
+      "spans": [["22:31", "22:55"]]
+    },
+    {
+      "id": "q25",
+      "kind": "code",
+      "question": "Why can a pass of selection sort swap several times in this implementation?",
+      "answer": "It exchanges values as it finds smaller candidates. It could instead find the minimum first and move it once without changing the order of growth.",
+      "spans": [["25:08", "25:36"]]
+    },
+    {
+      "id": "q26",
+      "kind": "concept",
+      "question": "Why is selection sort quadratic even though its unsorted portion shrinks?",
+      "answer": "It makes a linear number of passes that scan the remaining elements. Adding those shrinking scan lengths gives quadratic work.",
+      "spans": [["25:36", "26:17"]]
+    },
+    {
+      "id": "q27",
+      "kind": "concept",
+      "question": "What are the divide and combine steps in merge sort?",
+      "answer": "Split the list in two, recursively sort the two parts and merge the sorted results into one list.",
+      "spans": [["26:34", "27:26"], ["37:01", "37:34"]]
+    },
+    {
+      "id": "q28",
+      "kind": "fact",
+      "question": "How many comparisons were counted for selection sort and merge sort in the student demonstrations?",
+      "answer": "Selection sort used 55 comparisons and merge sort used 28.",
+      "spans": [["21:45", "21:56"], ["32:04", "32:22"]]
+    },
+    {
+      "id": "q29",
+      "kind": "code",
+      "question": "How are the two input indices used when merging sorted lists?",
+      "answer": "Compare the current elements, append the smaller one and advance the index of the list it came from.",
+      "spans": [["34:20", "35:16"]]
+    },
+    {
+      "id": "q30",
+      "kind": "paraphrase",
+      "question": "When one side of a merge is exhausted, how does the code handle the items still on the other side?",
+      "answer": "It appends the remaining items in their existing order because that side is already sorted.",
+      "spans": [["27:09", "27:24"], ["33:34", "33:42"], ["35:12", "35:44"]]
+    },
+    {
+      "id": "q31",
+      "kind": "code",
+      "question": "What does the recursive sorting function return when its input is empty or has a single item?",
+      "answer": "It returns a copy of the already sorted list.",
+      "spans": [["36:55", "37:16"]]
+    },
+    {
+      "id": "q32",
+      "kind": "concept",
+      "question": "Why does merge sort have logarithmically many levels but n log n total work?",
+      "answer": "Halving produces logarithmically many levels. The sublists at any one level contain n elements in total, so merging costs linear work per level.",
+      "spans": [["40:33", "41:24"], ["41:47", "42:26"]]
+    },
+    {
+      "id": "q33",
+      "kind": "paraphrase",
+      "question": "What approach to difficult problems does the lecturer recommend in the closing discussion of recursion?",
+      "answer": "Break a problem into simpler instances of the same problem and build the solution from their answers.",
+      "spans": [["47:47", "48:06"]]
+    },
+    {
+      "id": "u01",
+      "kind": "unanswerable",
+      "question": "How does quicksort choose a pivot using the median-of-three rule?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u02",
+      "kind": "unanswerable",
+      "question": "What is the procedure for restoring a binary heap after removing the root?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u03",
+      "kind": "unanswerable",
+      "question": "How does a radix sort process numbers digit by digit?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "s01",
+      "kind": "structure",
+      "question": "Which sorting method comes after bubble sort, and how is it illustrated?",
+      "answer": "Selection sort follows. The demonstration builds a row of students in height order by choosing the shortest remaining student.",
+      "spans": [["18:16", "19:40"], ["20:40", "21:47"]]
+    },
+    {
+      "id": "s02",
+      "kind": "structure",
+      "question": "What does the lecturer discuss after finishing the sorting complexity analysis?",
+      "answer": "He reviews the course and computational thinking, including abstraction, decomposition, assessing difficulty and recursion.",
+      "spans": [["43:40", "48:24"]]
+    },
+    {
+      "id": "s03",
+      "kind": "structure",
+      "question": "Can you summarise the entire lecture?",
+      "answer": "The lecture compares scanning and bisection, weighs the cost of sorting for repeated searches, and illustrates BOGO, bubble, selection and merge sort. It contrasts quadratic sorts with the linear merges and logarithmic depth of merge sort, then closes with a reflection on computational thinking and recursion.",
+      "spans": [["00:00", "48:31"]]
+    }
+  ]
+}

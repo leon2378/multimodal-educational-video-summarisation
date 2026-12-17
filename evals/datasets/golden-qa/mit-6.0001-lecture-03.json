@@ -1,0 +1,288 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 3: String Manipulation, Guess and Check, Approximations, Bisection",
+    "video": "MIT6_0001F16_Lecture_03_300k.mp4",
+    "video_sha256": "0071878688a02e2e155374a413be81ce70fd2e3d1732d9199c1d218c25149ae5",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_03_300k.mp4",
+    "duration": "45:01",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "status": "draft: evidence spans based on MIT OpenCourseWare captions, not yet checked against the video or reviewed by a human",
+  "questions": [
+    {
+      "id": "q01",
+      "kind": "concept",
+      "question": "Does len count spaces and digits when it measures a string?",
+      "answer": "Yes. It counts every character, including spaces, digits and special characters.",
+      "spans": [["02:30", "02:51"]]
+    },
+    {
+      "id": "q02",
+      "kind": "code",
+      "question": "If s is 'abc', which characters do s[0] and s[1] select?",
+      "answer": "They select 'a' and 'b'. Python numbers positions from zero.",
+      "spans": [["03:45", "04:16"], ["05:03", "05:18"]]
+    },
+    {
+      "id": "q03",
+      "kind": "paraphrase",
+      "question": "How can I get the last two characters individually without calculating the string length?",
+      "answer": "Use index -1 for the last character and -2 for the one before it.",
+      "spans": [["04:25", "04:48"]]
+    },
+    {
+      "id": "q04",
+      "kind": "code",
+      "question": "What does the last line of the error for s[20] tell us when s is 'abc'?",
+      "answer": "It reports an IndexError because position 20 is outside a three-character string.",
+      "spans": [["05:35", "05:49"], ["05:57", "06:15"]]
+    },
+    {
+      "id": "q05",
+      "kind": "concept",
+      "question": "What operation lets me extract a substring or skip alternate letters?",
+      "answer": "Slicing selects a range of characters and can take steps through it.",
+      "spans": [["06:22", "06:53"], ["07:13", "07:33"]]
+    },
+    {
+      "id": "q06",
+      "kind": "code",
+      "question": "In a slice with just a start and a stop, what step does Python use and where does it finish?",
+      "answer": "The step defaults to 1. The last index included is one before the stop.",
+      "spans": [["07:20", "07:33"], ["07:44", "07:51"]]
+    },
+    {
+      "id": "q07",
+      "kind": "code",
+      "question": "Why does 'abcdefgh'[3:6:2] give 'df'?",
+      "answer": "Index 3 gives 'd'. A step of two skips 'e' and picks 'f' at index 5, then the slice ends.",
+      "spans": [["09:22", "09:34"]]
+    },
+    {
+      "id": "q08",
+      "kind": "code",
+      "question": "How does changing s[::] to s[::-1] affect the result?",
+      "answer": "The first gives the whole string in its original order. A step of -1 reads every character from the end back to the start.",
+      "spans": [["09:37", "10:21"]]
+    },
+    {
+      "id": "q09",
+      "kind": "paraphrase",
+      "question": "Why can't I turn 'hello' into 'yello' by assigning 'y' to s[0]?",
+      "answer": "Strings are immutable. Python raises an error if you try to change a character in the existing string.",
+      "spans": [["10:50", "11:12"], ["11:29", "11:56"]]
+    },
+    {
+      "id": "q10",
+      "kind": "code",
+      "question": "What happens to the binding of s when the instructor evaluates s = 'y' + s[1:] starting with 'hello'?",
+      "answer": "The slice gives 'ello'. Concatenation creates 'yello', and s now refers to that new string. The original string stays unchanged.",
+      "spans": [["12:08", "12:49"]]
+    },
+    {
+      "id": "q11",
+      "kind": "fact",
+      "question": "Which letters trigger the print statement in both versions of the string scanning example?",
+      "answer": "Each occurrence of 'i' or 'u' triggers the message.",
+      "spans": [["14:54", "15:08"], ["15:23", "15:43"]]
+    },
+    {
+      "id": "q12",
+      "kind": "concept",
+      "question": "What value does the loop variable take on each iteration of 'for char in s' for a string s?",
+      "answer": "It takes the next character of the string directly.",
+      "spans": [["16:01", "16:25"]]
+    },
+    {
+      "id": "q13",
+      "kind": "fact",
+      "question": "What does the robot cheerleader do with an enthusiasm rating of 6 for ROBOTS?",
+      "answer": "It cheers for each letter and then prints the whole word six times.",
+      "spans": [["17:14", "17:46"]]
+    },
+    {
+      "id": "q14",
+      "kind": "code",
+      "question": "How does the cheerleader program decide whether to say 'a' or 'an' before a letter?",
+      "answer": "It tests whether the current letter is in a string of letters that take 'an'. It uses 'a' for the rest.",
+      "spans": [["19:25", "20:05"]]
+    },
+    {
+      "id": "q15",
+      "kind": "paraphrase",
+      "question": "Which bookkeeping can I remove when I rewrite the cheerleader's while loop as 'for char in word'?",
+      "answer": "Direct iteration supplies the character, so the index lookup, counter initialisation and manual increment can all go.",
+      "spans": [["20:33", "20:47"], ["20:57", "21:12"]]
+    },
+    {
+      "id": "q16",
+      "kind": "fact",
+      "question": "Which three algorithms does Bell compare, and what problem does she solve with all three?",
+      "answer": "She finds cube roots using guess and check, fixed-step approximation and bisection search.",
+      "spans": [["22:19", "22:37"]]
+    },
+    {
+      "id": "q17",
+      "kind": "concept",
+      "question": "Why is guess and check also called exhaustive enumeration?",
+      "answer": "You test candidates systematically until one works or you run out of possibilities. You need a way to check a candidate.",
+      "spans": [["22:44", "22:49"], ["22:59", "23:04"], ["23:19", "23:35"]]
+    },
+    {
+      "id": "q18",
+      "kind": "paraphrase",
+      "question": "Why does the first cube root program stay silent for input 9, and how does the revised version improve the feedback?",
+      "answer": "The first program prints only on an exact integer match. The revision tells the user that 9 is not a perfect cube.",
+      "spans": [["23:59", "24:32"], ["24:43", "24:57"]]
+    },
+    {
+      "id": "q19",
+      "kind": "code",
+      "question": "How can the integer cube root loop handle a negative input while trying only nonnegative guesses?",
+      "answer": "Search using the absolute value of the input. If an exact root exists, negate it when the original input was negative.",
+      "spans": [["25:13", "25:18"], ["27:34", "27:55"]]
+    },
+    {
+      "id": "q20",
+      "kind": "code",
+      "question": "When looking for the cube root of 8, why does the revised for loop break at 2?",
+      "answer": "Two cubed is already 8. The loop has found a solution and can skip guesses 3 through 8.",
+      "spans": [["25:51", "26:22"]]
+    },
+    {
+      "id": "q21",
+      "kind": "concept",
+      "question": "Why can the integer search for the cube root of 9 stop as soon as it reaches 3?",
+      "answer": "Two cubed is below 9 and three cubed exceeds it. Every larger integer will also overshoot, so there is no integer root.",
+      "spans": [["26:34", "26:55"], ["27:04", "27:15"], ["27:25", "27:37"]]
+    },
+    {
+      "id": "q22",
+      "kind": "concept",
+      "question": "What quantity does the approximation algorithm compare with epsilon?",
+      "answer": "It checks how far the cube of the guess is from the input. The guess is acceptable when that difference in magnitude is below epsilon.",
+      "spans": [["28:52", "29:20"], ["30:30", "30:58"]]
+    },
+    {
+      "id": "q23",
+      "kind": "paraphrase",
+      "question": "How do a smaller increment and a larger epsilon affect the speed and accuracy of the search?",
+      "answer": "Smaller steps can improve accuracy but take more time. A larger epsilon accepts a wider error, so the search can finish sooner with less accuracy.",
+      "spans": [["29:19", "29:47"]]
+    },
+    {
+      "id": "q24",
+      "kind": "fact",
+      "question": "In the live approximation run for 27, how many guesses did it take and what root did it report?",
+      "answer": "It took 300 guesses and returned a value just below 3.",
+      "spans": [["31:32", "31:41"]]
+    },
+    {
+      "id": "q25",
+      "kind": "fact",
+      "question": "What made Bell stop the run on 10,000 with Ctrl+C?",
+      "answer": "The search still had no answer even though a much larger input had finished. She suspected an infinite loop and confirmed it.",
+      "spans": [["32:12", "32:42"]]
+    },
+    {
+      "id": "q26",
+      "kind": "concept",
+      "question": "Why did the search for the cube root of 10,000 loop forever with an increment of 0.01 and epsilon of 0.1?",
+      "answer": "Consecutive guesses jumped across the acceptable interval. After that, each increase took the cubed guess farther from 10,000.",
+      "spans": [["33:48", "34:31"]]
+    },
+    {
+      "id": "q27",
+      "kind": "code",
+      "question": "What extra stopping rule keeps the fixed-step approximation from continuing forever after it misses the target?",
+      "answer": "Use the input as an upper bound on the guess. If the search runs past that bound without getting close enough, report failure.",
+      "spans": [["34:33", "34:52"], ["35:23", "35:53"]]
+    },
+    {
+      "id": "q28",
+      "kind": "paraphrase",
+      "question": "In the classroom guessing game, how did the reply 'higher' to 50 lead to a guess of 75?",
+      "answer": "It ruled out the lower half of the range from 0 to 100. Bell picked the midpoint of the remaining interval from 50 to 100.",
+      "spans": [["37:00", "37:42"], ["39:51", "40:11"]]
+    },
+    {
+      "id": "q29",
+      "kind": "fact",
+      "question": "What was Sophie's secret number, and how many guesses did Bell need?",
+      "answer": "Sophie picked 76. Bell found it in six guesses.",
+      "spans": [["38:22", "38:44"]]
+    },
+    {
+      "id": "q30",
+      "kind": "code",
+      "question": "How does the first version of cube root bisection choose its initial bounds and first guess?",
+      "answer": "It sets low to zero and high to the input, then uses floating-point division to take their midpoint.",
+      "spans": [["40:26", "40:57"], ["41:06", "41:18"]]
+    },
+    {
+      "id": "q31",
+      "kind": "code",
+      "question": "After a bisection guess is too low or too high, how does the program compute the next one?",
+      "answer": "A low guess replaces the lower bound and a high guess replaces the upper bound. The next guess is halfway between the updated bounds.",
+      "spans": [["42:01", "42:39"]]
+    },
+    {
+      "id": "q32",
+      "kind": "concept",
+      "question": "Why does the number of guesses in bisection grow like log base 2 of N?",
+      "answer": "Each guess halves the search space. After k halvings its size is N / 2^k. Setting that to one gives k = log2(N).",
+      "spans": [["42:44", "43:22"]]
+    },
+    {
+      "id": "q33",
+      "kind": "paraphrase",
+      "question": "Why can't repeated halving find the cube root of 0.5 with the original bounds?",
+      "answer": "The interval starts at 0 and ends at 0.5. The root is greater than 0.5, so every smaller interval also excludes it.",
+      "spans": [["40:36", "40:47"], ["44:00", "44:38"]]
+    },
+    {
+      "id": "u01",
+      "kind": "unanswerable",
+      "question": "How does Python's split method handle two consecutive commas when the separator is a comma?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u02",
+      "kind": "unanswerable",
+      "question": "Which update formula does Newton's method use to approximate a cube root?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u03",
+      "kind": "unanswerable",
+      "question": "How does interpolation search choose a probe position in a sorted array?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "s01",
+      "kind": "structure",
+      "question": "What is the last algorithm in the lecture and how is it introduced?",
+      "answer": "Bell introduces bisection with a game of guessing a student's number, then applies the same halving strategy to cube roots.",
+      "spans": [["35:45", "36:51"], ["38:54", "40:11"], ["40:26", "40:57"]]
+    },
+    {
+      "id": "s02",
+      "kind": "structure",
+      "question": "What does Bell cover between exact integer cube roots and the number guessing game?",
+      "answer": "She explores approximate roots using small increments and an error tolerance. A missed solution leads to an infinite loop, which she fixes with an upper bound.",
+      "spans": [["27:59", "29:47"], ["32:12", "32:42"], ["33:48", "35:53"]]
+    },
+    {
+      "id": "s03",
+      "kind": "structure",
+      "question": "Can you summarise the entire lecture?",
+      "answer": "Bell shows how Python measures, indexes and slices strings, why strings are immutable, and how direct iteration simplifies a robot cheerleader program. She compares three ways to find cube roots. Integer enumeration detects perfect cubes, fixed steps can approximate a root but may skip the tolerance interval, and bisection halves the search space on each guess. The final example shows why the initial bounds must contain the root.",
+      "spans": [["00:00", "45:01"]]
+    }
+  ]
+}

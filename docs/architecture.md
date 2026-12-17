@@ -294,6 +294,8 @@ it at 1:04, and a big-O question from Lecture 10, at 29:30.
 | answers | correctness and faithfulness (LLM judge, `prompts/evals/judge-answer.v3.md`, given what the answer model saw: the passages with their slides, and the outline), citations inside the passages and near the answer span, declining uncovered questions, latency, tokens | the same golden set, with three questions about the lecture as a whole (its order, and a summary) that the retrieval suite leaves out |
 | asr | WER against the captions (`jiwer`), technical-term recall, real-time factor | the lecture's captions |
 | notes | concept citations against where the captions say the term; structural checks | the lecture's captions |
+| slides | word precision, recall and F1 | the slide PDF |
+| summary (opt-in) | Gemini grades coverage in the overview and chapter summaries and flags unsupported claims | six topics and the timed captions |
 
 - Both sides of a comparison with captions are normalised the same way
   (`lecture_evals.captions`): lower case, speaker labels and bracketed notes removed, hyphens
@@ -311,7 +313,9 @@ it at 1:04, and a big-O question from Lecture 10, at 29:30.
 `.github/workflows/eval.yml` runs the suites on GitHub's runner and fails the build past
 `evals/thresholds.json`: on pushes to main (and pull requests) that touch the API, the
 pipeline, prompts, search or the evals, every Monday (the hosted LLM can change under us), and
-on demand.
+on demand. The standard gate uses Lecture 10. The optional
+[five-lecture benchmark](performance.md#five-lecture-benchmark) runs answers, retrieval,
+notes and summary grading separately.
 
 - **The stack** is the Compose file with `infra/compose.eval.yaml` on top. The runner has no
   GPU, so one worker serves every queue with speech recognition on the CPU (the worker image's

@@ -1,0 +1,288 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 1: What is Computation?",
+    "video": "MIT6_0001F16_Lecture_01_300k.mp4",
+    "video_sha256": "06236664b370ca2309aa5e74918a36a39512fad690ad9938d50b776217c02dcf",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_01_300k.mp4",
+    "duration": "43:05",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "status": "draft: spans taken from the official captions, not yet checked against the video",
+  "questions": [
+    {
+      "id": "q01",
+      "kind": "fact",
+      "question": "Why does Bell suggest reading a problem set as soon as it comes out?",
+      "answer": "An early read makes unfamiliar terms easier to recognise and connect to explanations in the next lecture.",
+      "spans": [["02:29", "02:51"]]
+    },
+    {
+      "id": "q02",
+      "kind": "concept",
+      "question": "What three things does the course aim to teach, and where do students practise solving problems?",
+      "answer": "Students learn concepts, programming skills and problem solving. The problem sets give them practice solving problems.",
+      "spans": [["03:47", "04:18"]]
+    },
+    {
+      "id": "q03",
+      "kind": "paraphrase",
+      "question": "If I am the only person using my program, why bother making it readable and modular?",
+      "answer": "You may return to it months later and need to understand your own reasoning again.",
+      "spans": [["05:40", "06:09"]]
+    },
+    {
+      "id": "q04",
+      "kind": "fact",
+      "question": "What two basic jobs does a computer perform?",
+      "answer": "It performs calculations and stores their results in memory.",
+      "spans": [["06:54", "07:24"]]
+    },
+    {
+      "id": "q05",
+      "kind": "concept",
+      "question": "How can a programmer introduce a calculation beyond those built into a language?",
+      "answer": "Combine primitive calculations such as addition and multiplication to define a new computation.",
+      "spans": [["07:30", "08:04"]]
+    },
+    {
+      "id": "q06",
+      "kind": "concept",
+      "question": "How does the Google Cardboard giveaway illustrate declarative and imperative knowledge?",
+      "answer": "The promise that someone will win states a fact. The procedure for picking the winner supplies the steps a machine can follow.",
+      "spans": [["08:40", "09:07"], ["09:20", "10:06"]]
+    },
+    {
+      "id": "q07",
+      "kind": "fact",
+      "question": "Why did Bell use Python to pick a random response number for the raffle?",
+      "answer": "Picking a number herself could favour a personal preference, such as liking the number eight.",
+      "spans": [["10:34", "10:54"]]
+    },
+    {
+      "id": "q08",
+      "kind": "code",
+      "question": "Which Python function did Bell use in the raffle, and what number did it return?",
+      "answer": "She used random.randint and got 75.",
+      "spans": [["11:26", "11:53"]]
+    },
+    {
+      "id": "q09",
+      "kind": "concept",
+      "question": "Why is saying that the square root y satisfies y times y equals x insufficient for a computer to find y?",
+      "answer": "It describes a property of the solution. A computer still needs a procedure for obtaining the solution.",
+      "spans": [["12:41", "13:14"]]
+    },
+    {
+      "id": "q10",
+      "kind": "fact",
+      "question": "Why does the square root example reject the initial guess of 3 for the square root of 16?",
+      "answer": "Squaring 3 gives 9, which is too far from 16 to meet the stopping test.",
+      "spans": [["13:13", "13:45"]]
+    },
+    {
+      "id": "q11",
+      "kind": "code",
+      "question": "How does the square root algorithm update a guess g when its square is too far from x?",
+      "answer": "Replace g with the average of g and x/g, then repeat the test with the new guess.",
+      "spans": [["13:47", "14:17"]]
+    },
+    {
+      "id": "q12",
+      "kind": "concept",
+      "question": "What three ingredients in the square root recipe make it an algorithm?",
+      "answer": "It has a sequence of steps, control flow for decisions and repetition, and a stopping condition.",
+      "spans": [["14:23", "15:08"]]
+    },
+    {
+      "id": "q13",
+      "kind": "fact",
+      "question": "What example illustrates a fixed-program computer, and what task is beyond it?",
+      "answer": "A basic four-function calculator does arithmetic but cannot, for example, plot a graph or send email.",
+      "spans": [["15:49", "16:31"]]
+    },
+    {
+      "id": "q14",
+      "kind": "concept",
+      "question": "How does a stored-program computer let one machine perform different tasks?",
+      "answer": "It stores and executes instructions. Changing the stored sequence changes the task the same hardware performs.",
+      "spans": [["16:41", "17:03"]]
+    },
+    {
+      "id": "q15",
+      "kind": "fact",
+      "question": "What two things does memory hold in the basic machine architecture?",
+      "answer": "It holds the data and the sequence of instructions.",
+      "spans": [["17:46", "18:00"]]
+    },
+    {
+      "id": "q16",
+      "kind": "concept",
+      "question": "What does the arithmetic logic unit do with memory when it adds two numbers?",
+      "answer": "It can fetch both numbers from memory, add them and store the result back in memory.",
+      "spans": [["17:34", "17:46"], ["18:18", "18:37"]]
+    },
+    {
+      "id": "q17",
+      "kind": "paraphrase",
+      "question": "If the program counter usually increases by one, how can the machine go back and repeat earlier instructions?",
+      "answer": "A test can produce a true or false result that causes control to jump back by setting the program counter to an earlier instruction.",
+      "spans": [["18:37", "18:56"], ["19:11", "19:38"]]
+    },
+    {
+      "id": "q18",
+      "kind": "fact",
+      "question": "Which six primitive operations does the lecturer attribute to Turing's tape example?",
+      "answer": "The lecture lists moving left, moving right, reading, writing, scanning and doing nothing.",
+      "spans": [["20:28", "20:55"]]
+    },
+    {
+      "id": "q19",
+      "kind": "concept",
+      "question": "What theoretical claim does Bell make about computing the same result in Python and another programming language?",
+      "answer": "In theory a computation expressed by a Python program can also be expressed by a program in another language.",
+      "spans": [["21:11", "21:34"]]
+    },
+    {
+      "id": "q20",
+      "kind": "paraphrase",
+      "question": "Why is the example with a cat hugging a boy better formed than just listing a cat, a dog and a boy?",
+      "answer": "The first example follows the noun-verb-noun pattern. The list has three nouns in succession and lacks a verb.",
+      "spans": [["22:49", "23:12"]]
+    },
+    {
+      "id": "q21",
+      "kind": "concept",
+      "question": "What does trying to add a word to a number illustrate about syntax and static semantics?",
+      "answer": "An expression can follow the syntax for addition while the operation makes no sense for the two operand types.",
+      "spans": [["23:28", "23:44"], ["24:07", "24:36"]]
+    },
+    {
+      "id": "q22",
+      "kind": "paraphrase",
+      "question": "How can a program have one unambiguous meaning and still give me the wrong result?",
+      "answer": "The computer executes the instructions as written. Their meaning may differ from what the programmer intended.",
+      "spans": [["25:28", "26:03"], ["27:18", "27:52"]]
+    },
+    {
+      "id": "q23",
+      "kind": "fact",
+      "question": "Besides giving an unexpected answer, what two ways can a program misbehave in the debugging discussion?",
+      "answer": "It can crash and stop running, or keep running without stopping.",
+      "spans": [["27:48", "28:11"]]
+    },
+    {
+      "id": "q24",
+      "kind": "concept",
+      "question": "What does the type of a Python object tell Python?",
+      "answer": "The type determines which operations the object supports. For example, a number supports arithmetic.",
+      "spans": [["29:15", "29:47"]]
+    },
+    {
+      "id": "q25",
+      "kind": "concept",
+      "question": "Why is the number 5 scalar while a list containing 5, 6, 7 and 8 is non-scalar?",
+      "answer": "The individual number is treated as indivisible. The list has internal structure and can be broken into its elements.",
+      "spans": [["30:14", "30:57"]]
+    },
+    {
+      "id": "q26",
+      "kind": "fact",
+      "question": "What values can the Boolean and NoneType scalar types each take in Python?",
+      "answer": "The Boolean values are True and False, with capital initials. None is the only value of NoneType.",
+      "spans": [["31:11", "31:33"]]
+    },
+    {
+      "id": "q27",
+      "kind": "code",
+      "question": "How does the lecturer check the type of 5 in the shell and convert the integer 3 to a float?",
+      "answer": "type(5) identifies an integer. float(3) produces 3.0.",
+      "spans": [["31:34", "32:12"]]
+    },
+    {
+      "id": "q28",
+      "kind": "code",
+      "question": "What happens to the fractional part when int() converts a float to an integer?",
+      "answer": "The conversion truncates the fractional part, even when rounding to the nearest integer would change the result.",
+      "spans": [["32:12", "32:27"]]
+    },
+    {
+      "id": "q29",
+      "kind": "paraphrase",
+      "question": "I see 5 when I enter 3 + 2 in the shell. Why does running the same line in the editor show no output?",
+      "answer": "The shell displays the value of an expression for inspection. A script needs an explicit call such as print(3 + 2) to display it.",
+      "spans": [["33:04", "33:51"]]
+    },
+    {
+      "id": "q30",
+      "kind": "code",
+      "question": "For integer and float operands, how does the result type of / differ from that of +, - and *?",
+      "answer": "Division with / produces a float. The other three give an integer for two integer operands and a float if either operand is a float.",
+      "spans": [["34:30", "35:07"]]
+    },
+    {
+      "id": "q31",
+      "kind": "code",
+      "question": "Which Python operators give the remainder of i divided by j and raise i to the power j?",
+      "answer": "Use i % j for the remainder and i ** j for exponentiation.",
+      "spans": [["35:09", "35:40"]]
+    },
+    {
+      "id": "q32",
+      "kind": "code",
+      "question": "In pi_approx = 22 / 7, what does Python evaluate and what does the equals sign do?",
+      "answer": "Python evaluates 22 / 7 and binds the resulting value to the name pi_approx so it can be used later.",
+      "spans": [["36:40", "37:32"]]
+    },
+    {
+      "id": "q33",
+      "kind": "code",
+      "question": "If radius starts at 2.2, what happens to radius and the previously computed area after radius = radius + 1?",
+      "answer": "The name radius now refers to 3.2. The stored area stays the same until the program runs the area calculation again.",
+      "spans": [["41:08", "41:37"], ["42:16", "42:45"]]
+    },
+    {
+      "id": "u01",
+      "kind": "unanswerable",
+      "question": "What algorithm does Python's random number generator use internally?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u02",
+      "kind": "unanswerable",
+      "question": "How do you use a list comprehension to square each number in a list?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "u03",
+      "kind": "unanswerable",
+      "question": "How does Python's garbage collector detect cycles between objects?",
+      "answer": null,
+      "spans": []
+    },
+    {
+      "id": "s01",
+      "kind": "structure",
+      "question": "What example closes the discussion of variables, and what topic is previewed for the next class?",
+      "answer": "The circle example shows that changing radius leaves the stored area alone. The next lecture will cover control flow and choosing between actions.",
+      "spans": [["40:03", "40:42"], ["42:16", "42:55"]]
+    },
+    {
+      "id": "s02",
+      "kind": "structure",
+      "question": "What topic follows the square root recipe and its three ingredients?",
+      "answer": "The lecture turns to how computers implement recipes, comparing fixed-program calculators with machines that can store and run different instruction sequences.",
+      "spans": [["15:23", "17:04"]]
+    },
+    {
+      "id": "s03",
+      "kind": "structure",
+      "question": "Can you summarise the entire lecture?",
+      "answer": "Bell introduces the course and the role of practice, then explains computation through calculations, memory and algorithms. A raffle and a square root procedure distinguish facts from instructions. She describes stored programs and control flow, compares syntax and meaning, and demonstrates Python types, expressions, printing, assignment and rebinding.",
+      "spans": [["00:00", "43:05"]]
+    }
+  ]
+}

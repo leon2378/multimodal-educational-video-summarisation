@@ -1,0 +1,62 @@
+{
+  "lecture": {
+    "title": "MIT 6.0001 (Fall 2016) Lecture 6: Recursion and Dictionaries",
+    "video": "MIT6_0001F16_Lecture_06_300k.mp4",
+    "video_sha256": "1ecea97ea15350faae11a6def9d54e8496832c3529b14d7347f7a1c57f7c969b",
+    "video_url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_06_300k.mp4",
+    "duration": "48:21",
+    "source": "https://ocw.mit.edu/courses/6-0001-introduction-to-computer-science-and-programming-in-python-fall-2016/",
+    "licence": "CC BY-NC-SA 4.0",
+    "attribution": "Eric Grimson, John Guttag and Ana Bell. 6.0001 Introduction to Computer Science and Programming in Python, Fall 2016. MIT OpenCourseWare."
+  },
+  "captions": {
+    "file": "MIT6_0001F16_Lecture_06_300k.srt",
+    "sha256": "81ef1d90015419bf372f783a9781263382f8e255dc71590bc8172b2cd839b2df",
+    "url": "https://archive.org/download/MIT6.0001F16/MIT6_0001F16_Lecture_06_300k.srt",
+    "source": "MIT OpenCourseWare lecture captions (SRT), CC BY-NC-SA 4.0, mirrored by the Internet Archive. Keep the original file in data/lectures/ outside git."
+  },
+  "terms": [
+    "aliasing",
+    "mutable",
+    "immutable",
+    "tuple",
+    "recursion",
+    "recursive call",
+    "infinite recursion",
+    "divide and conquer",
+    "decrease and conquer",
+    "base case",
+    "iterative algorithm",
+    "state variable",
+    "integer multiplication",
+    "iteration",
+    "factorial",
+    "formal parameter",
+    "global frame",
+    "local scope",
+    "mathematical induction",
+    "inductive step",
+    "Towers of Hanoi",
+    "Fibonacci",
+    "palindrome",
+    "string",
+    "index",
+    "dictionary",
+    "curly brace",
+    "key error",
+    "iterable",
+    "float",
+    "Boolean",
+    "frequencies",
+    "memoization",
+    "intermediate value"
+  ],
+  "summary_topics": [
+    "Recursion reduces a problem to smaller instances until a base case applies.",
+    "Recursive calls have separate local bindings and return results to their callers.",
+    "An inductive argument checks a base case and a step from smaller problems to larger ones.",
+    "Recursive decomposition solves examples such as moving a tower of disks or testing a palindrome.",
+    "Dictionaries map unique keys to values and can count how often words appear.",
+    "Memoization stores earlier Fibonacci results to avoid recomputing the same subproblems."
+  ]
+}

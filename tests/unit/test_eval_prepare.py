@@ -2,6 +2,7 @@
 the gate leaving out search modes that weren't run."""
 
 import hashlib
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from lecture_evals import cli, prepare
 from lecture_evals.cli import _unmeasured
 from lecture_evals.golden import GoldenLecture
 from lecture_evals.runs import Bound, SuiteResult
-from lecture_evals.suites import answers, asr
+from lecture_evals.suites import answers, asr, summary
 
 VIDEO = b"not really a video"
 LECTURE = GoldenLecture(
@@ -180,3 +181,38 @@ def test_a_suite_that_cant_run_fails_the_gate_and_the_others_still_run(
     assert cli.main(["--suites", "answers,asr", "--gate", "--no-save"]) == 1
     assert ran == ["asr"]
     assert "Couldn't run" in capsys.readouterr().out
+
+
+def test_summary_rejects_other_lectures_captions(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "--suites",
+                "answers,summary",
+                "--captions",
+                "evals/datasets/captions/mit-6.0001-lecture-03.json",
+            ]
+        )
+    assert exc.value.code == 2
+    assert "same lecture" in capsys.readouterr().err
+
+
+def test_summary_is_opt_in_and_exports_unrounded_metrics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert "summary" not in cli.SUITES
+    result = SuiteResult(
+        suite="summary",
+        dataset="sample",
+        dataset_sha256="x",
+        lecture_id=None,
+        config={},
+        metrics={"score": 5 / 6},
+    )
+    monkeypatch.setattr(cli, "_model", lambda model: None)
+    monkeypatch.setattr(summary, "run", lambda *args: (result, "report"))
+    monkeypatch.setattr(summary, "to_markdown", lambda report: report)
+    args = ["--suites", "summary", "--no-save", "--metrics-json", "--out", str(tmp_path)]
+    assert cli.main(args) == 0
+    metrics = json.loads((tmp_path / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics == {"summary": {"score": 5 / 6}}
