@@ -32,6 +32,8 @@ from rapidocr.utils.output import RapidOCROutput
 
 from lecture_core.timeline import SlideReading
 
+from .gutter import strip_line_numbers
+
 Point = tuple[float, float]
 
 
@@ -101,7 +103,9 @@ class SlideOCR:
             )
         image = image.convert("RGB")
         # OpenCV's channel order, which RapidOCR expects of an array.
-        result = self._engine(np.ascontiguousarray(np.asarray(image)[:, :, ::-1]))
+        # The camera and slide feeds are upright. Keep the detector's deskew, but skip
+        # the 180-degree classifier: it can flip short formulas (O(n) becomes (u)o).
+        result = self._engine(np.ascontiguousarray(np.asarray(image)[:, :, ::-1]), use_cls=False)
         if not isinstance(result, RapidOCROutput):
             raise TypeError(f"expected a full OCR result, got {type(result).__name__}")
         lines = []
@@ -224,6 +228,26 @@ def _above_footer(ocr: SlideOcr) -> list[OcrLine]:
     return [line for line in ocr.lines if line.top < top + 0.92 * (bottom - top)]
 
 
+def _reading_lines(ocr: SlideOcr) -> list[OcrLine]:
+    """Clean the transcript only. Routing still sees all the original boxes and scores."""
+    _, top, _, bottom = ocr.area
+    lines = _above_footer(ocr)
+    # On low-resolution screen recordings a row of toolbar icons often decodes as
+    # a dozen unrelated words. Keep single labels, angles and larger or confident text.
+    body = [
+        line
+        for line in lines
+        if not (
+            line.top < top + 0.1 * (bottom - top)
+            and line.height <= 10
+            and line.score < 0.7
+            and abs(line.angle) <= 5
+            and len(line.text.split()) >= 2
+        )
+    ]
+    return strip_line_numbers(body or lines)
+
+
 # Bullet glyphs: symbol fonts map them to the private use area, others use real bullets.
 _BULLET = re.compile(r"^[\ue000-\uf8ff•▪◦●■□◆·*]+\s*")
 _PRIVATE_USE = re.compile(r"[\ue000-\uf8ff]")
@@ -252,7 +276,7 @@ def reading_from_ocr(ocr: SlideOcr) -> SlideReading:
     Lines in the bottom 8% are the template's footer (course name, page number) and dropped."""
     left, top, right, bottom = ocr.area
     height = bottom - top
-    lines = sorted(_above_footer(ocr), key=lambda line: (round(line.top / 4), line.box[0][0]))
+    lines = sorted(_reading_lines(ocr), key=lambda line: (round(line.top / 4), line.box[0][0]))
     title: list[OcrLine] = []
     rest = list(lines)
     if lines:

@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "packages/perception/src/lecture_perception/gutter.py"
+      - "packages/perception/src/lecture_perception/ocr.py"
+      - "packages/perception/src/lecture_perception/slides.py"
       - "scripts/benchmark_slides.py"
       - ".github/workflows/slides.yml"
 

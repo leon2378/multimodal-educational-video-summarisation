@@ -171,7 +171,7 @@ def ocr_slides(ctx: Context, deck: StageResult[SlideDeck], ocr: SlideOCR) -> Sta
             texts.append(ocr.read(slide.id, image))
         return DeckOcr(slides=texts, model=ocr.model_id)
 
-    spec = StageSpec("ocr", "1", model=ocr.model_id)
+    spec = StageSpec("ocr", "2", model=ocr.model_id)
     return ctx.cache.run(spec, {"slides": deck.key}, DeckOcr, compute)
 
 
@@ -234,7 +234,7 @@ def read_slides(
             del params["check_symbols"]
     spec = StageSpec(
         "read_slides",
-        "5" if mode == "routed" else "4",
+        "6" if mode == "routed" else "5",
         model=llm.model_name if mode == "routed" else None,
         params=params,
     )

@@ -415,6 +415,32 @@ verify them against the [manifest](../ml/detector/datasets/lectures.json) and wr
 `data/bench/slide-comparison.json`. Omit the flag for a local run. No API key is needed.
 The [Slide benchmark workflow](../.github/workflows/slides.yml) also runs the comparison.
 
+### Upright text and editor line numbers
+
+On the same 163 default-detector frames, the OCR reader now keeps lines upright, removes
+verified sequences of editor line numbers and suppresses tiny, uncertain toolbar text.
+The detector still straightens angled text. The reader assumes an upright recording and
+can miss text printed upside down. The number check needs at least five aligned consecutive
+rows with evidence of code fused to the numbers. It can miss short or interrupted gutters.
+
+| Lecture | Slides | Word F1 at e9650d1 | Updated word F1 | Vision candidates before | After |
+|---|---:|---:|---:|---:|---:|
+| 1 | 36 | 0.7462 | 0.7447 | 26 | 26 |
+| 3 | 37 | 0.6685 | 0.7174 | 30 | 29 |
+| 6 | 39 | 0.8583 | 0.8606 | 24 | 23 |
+| 10 | 24 | 0.8237 | 0.8252 | 14 | 14 |
+| 12 | 27 | 0.7474 | 0.7493 | 16 | 16 |
+
+In this local comparison, mean word F1 across lectures rose from 0.7688 to 0.7794.
+Mean precision rose from 0.7667 to 0.7752 and recall from 0.8141 to 0.8253. The default
+routing policy would send 108 of 163 frames to vision, down from 110. All frames count
+toward OCR scores, including those candidates. Neither pass called Gemini.
+
+Lecture 3 includes side-by-side code and terminal windows. Removing editor numbers
+restored identifiers such as `word` in `19word = input(...)`. Lecture 1 regressed slightly.
+On two of its frames the new reading recovered angled annotations about console output
+and assignment that the reference PDF text omits.
+
 Each detected slide is scored against its best matching PDF page. Several frames can match
 the same page and the video can include material absent from the PDF. This score measures
 word overlap. It cannot establish title accuracy, reading order or slide boundary recall.
