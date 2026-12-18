@@ -5,6 +5,7 @@ The lecture is processed by the in-process workers, then answered by the fake Q&
 passage.
 """
 
+import asyncio
 import uuid
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from lecture_core.db import create_engine, create_sessionmaker
+from lecture_core.models import TimelineSegmentRow
+from lecture_core.settings import Settings
 from tests.integration.helpers import ask as ask_at
 from tests.integration.helpers import upload_lecture
 from tests.unit.fakes import FakeQA
@@ -23,6 +27,58 @@ def ask(
     client: TestClient, lecture_id: str, question: str, thread_id: str | None = None
 ) -> list[dict[str, Any]]:
     return ask_at(client, f"/v1/lectures/{lecture_id}/ask", question, thread_id)
+
+
+def test_ask_adds_neighbours_from_the_same_lecture(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = processing_client
+    # A second lecture reuses a segment key but has different timing and speech.
+    other = upload_lecture(client, b"other synthetic lecture", "Other")
+
+    async def seed_other_lecture() -> None:
+        engine = create_engine(processing_settings)
+        try:
+            async with create_sessionmaker(engine)() as session, session.begin():
+                session.add(
+                    TimelineSegmentRow(
+                        lecture_id=uuid.UUID(other),
+                        segment_id="s001",
+                        index=1,
+                        start_s=81.0,
+                        end_s=85.0,
+                        transcript="Unrelated speech",
+                        slide_id=None,
+                    )
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(seed_other_lecture())
+    # Search supplies only s002. The surrounding passages must come from the timeline.
+    monkeypatch.setattr(processing_settings, "qa_passages", 1)
+    events = ask(client, processed_lecture, "big O notation")
+
+    assert events[-1]["type"] == "done"
+    sources = events[1]["sources"]
+    assert [s["segment_id"] for s in sources] == ["s002", "s001", "s003"]
+    assert {s["lecture_id"] for s in sources} == {processed_lecture}
+    assert [s["score"] for s in sources[1:]] == [0.0, 0.0]
+    assert [s["slide_title"] for s in sources[1:]] == ["Slide 0", "Slide 0"]
+    answer = events[-1]["answer"]
+    assert answer["sources"] == sources
+    prompt = fake_qa.prompts[-1]
+    assert "Unrelated speech" not in prompt
+    assert "welcome back everyone" not in prompt
+    assert prompt.index("today memoisation") < prompt.index("big O notation describes growth")
+    assert prompt.index("big O notation describes growth") < prompt.index("so memoisation again")
+    # The fake model cites the first sentence, now in the preceding passage.
+    citation = answer["citations"][0]
+    assert (citation["valid"], citation["segment_id"], citation["at_s"]) == (True, "s001", 2)
 
 
 def test_ask_follow_up_and_rate(
@@ -38,7 +94,7 @@ def test_ask_follow_up_and_rate(
     outline = fake_qa.prompts[-1].split("<outline>\n")[1].split("\n</outline>")[0]
     lines = outline.splitlines()
     assert lines[0].startswith("<summary>")
-    titles = [line.split("] ", 1)[1] for line in lines if line.startswith("[")]
+    titles = [line.split("] ", 1)[1] for line in lines if " [C" in line]
     assert titles == ["Memoisation", "Growth"]
 
     assert [e["type"] for e in events[:2]] == ["start", "sources"]

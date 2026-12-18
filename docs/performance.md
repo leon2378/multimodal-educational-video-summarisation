@@ -110,14 +110,16 @@ changing them. Compare each change against the same lecture and question set.
 | `WHISPER_KEEP_LOADED` | true | The local speech worker keeps one model between jobs. False releases it after each transcription at the cost of another load. |
 | `PIPELINE_PARALLEL_ASR` | true | Overlap speech recognition with slide detection and OCR for local CUDA CLI runs. CPU runs are sequential. Temporal already overlaps these stages. |
 | `PIPELINE_CHAPTER_CONCURRENCY` | 2 | Draft up to this many chapters at once in the local CLI (1–8). Set to 1 for serial calls or a tight provider quota. |
-| `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 6000 | Retrieve up to six passages. For one lecture keep a ranked prefix of whole passages, retaining at least three when available. Zero characters disables the soft limit. |
+| `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 16000 | Retrieve up to six ranked matches. For one lecture, allow four more context passages, including up to two deeper matches for comparisons. Keep whole passages within the soft budget and at least three when available. Zero disables the character limit. |
 | `QA_HISTORY_TURNS` | 3 | Number of complete exchanges to include. |
 | `WORKER_CHAPTER_CONCURRENCY` | 2 | Shared chapter drafting threads per worker, from 1 to 8. Set to 1 for serial drafts. |
 
 The API stores query vectors in memory under hashed keys. Each request still checks access
 and searches the current index. The character budget covers rendered passages, including
-timestamps and slide text. The outline and conversation are separate. Course answers retain
-all selected passages. To inspect GPU utilisation, sampled memory peaks, cost and latency
+timestamps and slide text. A larger budget can increase input token costs. An explicit
+`QA_PASSAGE_CHARS` in an existing environment still takes precedence. The outline and
+conversation are separate. Course answers retain all ranked matches without timeline
+expansion. To inspect GPU utilisation, sampled memory peaks, cost and latency
 percentiles, enable [observability](reference.md#observability).
 
 Updated routed readings, drafts and note assembly use new stage versions. Reprocessing can
@@ -426,7 +428,8 @@ The standard CI gate still uses MIT 6.0001 Lecture 10. To run Q&A, retrieval, no
 summary grading on Lectures 1, 3, 6, 10 and 12, start the [eval workflow](../.github/workflows/eval.yml)
 manually with `five=true` or include `[x] Run the five-lecture benchmark` in the description
 when opening a pull request from a branch in this repository. Later pushes use the standard
-gate. The expanded run also checks ASR and slides on Lecture 10, the only lecture where
+gate unless you add `[x] Benchmark commit <full SHA>` to the PR description before pushing
+that specific commit. The expanded run also checks ASR and slides on Lecture 10, the only lecture where
 CI enforces quality thresholds. It uses `GEMINI_API_KEY` and can incur additional charges.
 Each job uploads its full reports and unrounded scores in `metrics.json`. The expanded
 run fails if any requested benchmark suite is missing.

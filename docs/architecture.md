@@ -218,9 +218,14 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    of the reply is kept, without any tag copied from the prompt. First questions and simple
    definition requests naming a topic from the last exchange skip the call. The API reads
    backwards until it finds up to three complete exchanges, skipping failed answers.
-3. Search (`SEARCH_MODE`) returns up to six segments by default. For a single lecture, the API
-   fits whole passages into a soft character budget, keeping at least the top three when
-   available. Sources and citation checks use that same selection. The model sees each slide
+3. Search (`SEARCH_MODE`) returns up to six segments by default. For one lecture, the API
+   adds up to four distinct segments from that lecture's timeline. These include the lead-in
+   to the top match and continuations of highly ranked segments. English cues about lecture
+   order can instead select opening, closing or transition passages. A comparison can use
+   two of the four slots for deeper search results. Timeline neighbours have a zero search
+   score. The budget fits whole passages in ranked order first, keeping
+   at least three when available. Sources and citation checks use that same selection.
+   The single-lecture prompt presents it in time order. The model sees each slide
    once per lecture, followed by references if it recurs. Sentences come from the lecture's
    transcript rows and their slides from its slide readings, so the model sees each sentence with
    its `[mm:ss]`. A passage isn't headed with its span: given `time="09:46-10:17"`, the model
@@ -235,14 +240,16 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
    for the chapters between. The model is told:
    - to use only the passages and outline;
-   - to cite by copying a sentence's time, or a chapter's start for a question about the
-     lecture's order or the whole lecture;
+   - to cite the specific sentence that explains a point or transition, using the chapter
+     start as a fallback for order questions. Comparisons cite each side.
    - to answer the whole lecture chapter by chapter from their summaries, in as many points as
      the question asks for;
    - to take a follow-up such as "summarise it" as being about what was just discussed;
-   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v4.md`).
+   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v6.md`).
 
-   The answer streams out as it's written.
+   The model cites speech or chapter identifiers for a single lecture. The stream resolves
+   these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
+   before the app displays or stores it. Unknown identifiers remain plain text.
 5. Every `[mm:ss]` in the answer is checked: valid if it falls inside a retrieved segment or on a
    chapter's start. The web app makes valid ones play the video and strikes the others through.
 6. The answer is saved with its sources, citations, model, tokens, time to first token and total

@@ -199,7 +199,7 @@ class FakeQA:
         self.instructions.append(info.instructions or "")
         if self.fail:
             raise ModelHTTPError(503, "fake-qa", {"error": "high demand"})
-        cited = re.search(r"\[(?:L\d+ )?\d+:\d{2}\]", self._prompt(messages))
+        cited = re.search(r"\[(?:S\d+|(?:L\d+ )?\d+:\d{2})\]", self._prompt(messages))
         yield "Memoisation stores results "
         yield cited.group(0) if cited else ""
         yield ", and more [59:59]."

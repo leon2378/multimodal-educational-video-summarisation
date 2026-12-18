@@ -8,10 +8,9 @@ GET  /v1/threads/{id}           one conversation with its questions and answers
 DELETE /v1/threads/{id}         delete a conversation, with its answers and ratings
 POST /v1/feedback               thumbs up or down on an answer, with an optional reason
 
-A follow-up question is first rewritten to stand on its own, then searched; the answer is
-generated from the top segments only, and each citation is checked against them. An answer
-about one lecture also gets the lecture's outline, for questions about its order (search can't
-find "the last topic"), and may cite a chapter's start.
+A follow-up is made standalone before search. For a single lecture, nearby timeline
+segments can fill gaps in the search results. Citations are checked against the sources
+shown to the model and, for one lecture, chapter starts in its outline.
 """
 
 import asyncio
@@ -44,6 +43,7 @@ from lecture_api.access import (
 )
 from lecture_api.auth import SignedInDep, Viewer
 from lecture_api.deps import AnswererDep, SearcherDep, SessionDep, SettingsDep
+from lecture_api.qa_context import ranked_limit, with_context
 from lecture_api.schemas import (
     AskDelta,
     AskDone,
@@ -344,13 +344,20 @@ async def _answer(
             searcher.search_course if scope.course_id is not None else searcher.search,
             query,
             lecture_ids=scope.lecture_ids,
-            limit=settings.qa_passages,
+            limit=(
+                ranked_limit(query, settings.qa_passages)
+                if scope.lecture_id is not None
+                else settings.qa_passages
+            ),
             mode=SearchMode(settings.search_mode),
         )
         async with sessionmaker() as session:
-            passages = await _passages(session, hits)
             if scope.lecture_id is not None:
                 outline = await _outline(session, scope.lecture_id)
+                hits = await with_context(session, scope.lecture_id, query, hits, outline)
+                hits = hits[: settings.qa_passages + 4]
+            passages = await _passages(session, hits)
+            if scope.lecture_id is not None:
                 # Keep sources, citation validation and the judge aligned with the prompt.
                 passages = fit_passages(passages, settings.qa_passage_chars)
                 hits = hits[: len(passages)]
@@ -474,7 +481,9 @@ async def _passages(session: AsyncSession, hits: Sequence[Hit]) -> list[Passage]
     passages = []
     for hit in hits:
         said = [
-            Sentence(start_s=row.start_s, text=row.text)
+            # The half-second slack can cross a whole-second boundary. Keep a
+            # copied time inside the passage even after the prompt rounds it down.
+            Sentence(start_s=max(row.start_s, hit.start_s), text=row.text)
             for row in sentences
             if row.lecture_id == hit.lecture_id
             and hit.start_s - _SENTENCE_SLACK_S <= row.start_s < hit.end_s

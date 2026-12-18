@@ -55,8 +55,8 @@ class Settings(BaseSettings):
     # Q&A: how many retrieved segments an answer draws on, and how many earlier exchanges in a
     # thread it sees.
     qa_passages: int = 6
-    # Soft limit on rendered passages for one lecture. Zero keeps all search hits.
-    qa_passage_chars: int = Field(default=6000, ge=0)
+    # Soft limit on ranked passages and timeline context for one lecture. Zero keeps all.
+    qa_passage_chars: int = Field(default=16_000, ge=0)
     qa_history_turns: int = 3
     qa_verify_claims: bool = False
 
