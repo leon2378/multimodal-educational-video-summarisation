@@ -3,9 +3,11 @@
 import io
 import math
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
+from rapidocr.utils.output import RapidOCROutput
 
 from lecture_core.storage import LocalStorage
 from lecture_core.timeline import SlideDeck, SlideImage
@@ -80,6 +82,49 @@ def test_ocr_reads_a_slides_title_and_text() -> None:
     assert reading.reader == "ocr"
     assert reading.title.upper() == "COUNTING OPERATIONS"
     assert reading.text.lower().splitlines() == ["assume these steps take", "count the operations"]
+
+
+def test_upright_slide_skips_half_turn_classifier_and_invalidates_old_cache(tmp_path: Path) -> None:
+    ctx, deck = _deck_with_images(tmp_path)
+    reader = SlideOCR()
+    with patch("lecture_perception.ocr.RapidOCR") as factory:
+        engine = factory.return_value
+        engine.return_value = RapidOCROutput()
+        result = stages.ocr_slides(ctx, deck, reader)
+        assert stages.ocr_slides(ctx, deck, reader).cached
+        assert engine.call_count == len(deck.output.slides)
+        for call in engine.call_args_list:
+            assert call.kwargs["use_cls"] is False
+            assert call.args[0].shape == (480, 640, 3)
+    old = StageSpec("ocr", "1", model=reader.model_id)
+    assert result.key != cache_key(old, {"slides": deck.key})
+    assert all(not s.lines for s in result.output.slides)
+
+
+def test_tiny_uncertain_toolbar_text_is_excluded_only_from_the_reading() -> None:
+    noise = line("0w bw j0", 2, height=9, score=0.55)
+    lines = [
+        noise,
+        line("DECISION TREES", 15, height=10),
+        line("V2", 8, height=9, score=0.6),
+        line("small text", 80, height=9, score=0.6),
+        line("O(n) vs O(1)", 28, height=16, score=0.65),
+    ]
+    original = slide(0, lines)
+    reading = reading_from_ocr(original)
+    assert reading.title == "DECISION TREES"
+    assert reading.text.splitlines() == ["V2", "O(n) vs O(1)", "small text"]
+    assert original.lines == lines
+    assert reading_from_ocr(slide(1, [noise])).text == noise.text
+
+
+def test_reading_separates_editor_numbers_before_title_and_body_extraction() -> None:
+    lines = [line("EXAMPLE", 10, height=40)]
+    lines.extend(line(f"{i}print({i})", 65 + 25 * i) for i in range(1, 6))
+    reading = reading_from_ocr(slide(1, lines))
+    assert reading.title == "EXAMPLE"
+    assert reading.text.splitlines() == [f"print({i})" for i in range(1, 6)]
+    assert lines[-1].text == "5print(5)"
 
 
 def test_the_slide_area_leaves_out_bars_beside_it() -> None:

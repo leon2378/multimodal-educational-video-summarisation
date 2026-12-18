@@ -13,7 +13,7 @@ from lecture_core.storage import LocalStorage
 from lecture_detector.dataset import LectureEntry, LectureSet
 from lecture_evals.prepare import MediaFile, fetch
 from lecture_evals.suites.slides import DEFAULT_DATASET, SlidesPdf, SlidesSet, score
-from lecture_perception.ocr import SlideOCR, reading_from_ocr
+from lecture_perception.ocr import RoutingConfig, SlideOCR, reading_from_ocr, route
 from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
 from lecture_pipeline.cache import StageCache
@@ -85,6 +85,10 @@ def measure(
         "pages": len(pages),
         "distinct_best_pages": len({s.page for s in matches if s.overlap.f1 > 0}),
         "untitled": sum(not s.title for s in matches),
+        # Count the slides the default policy would send to vision. Score every slide by OCR.
+        "would_route_to_vision": len(route(texts, RoutingConfig())),
+        "word_precision": statistics.fmean(s.overlap.precision for s in matches),
+        "word_recall": statistics.fmean(s.overlap.recall for s in matches),
         "word_f1": statistics.fmean(s.overlap.f1 for s in matches),
         "detect_s": round(detected - start, 3),
         "ocr_s": round(finished - detected, 3),
