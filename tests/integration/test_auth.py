@@ -8,17 +8,19 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import jwt
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from lecture_api import quotas
-from lecture_api.auth import Viewer, get_verifier
+from lecture_api.auth import TokenVerifier, Viewer, get_verifier, get_viewer
 from lecture_api.deps import get_searcher, get_temporal
 from lecture_api.main import create_app
 from lecture_core.db import create_engine, create_sessionmaker
@@ -180,6 +182,63 @@ def test_parallel_uploads_cannot_both_claim_the_last_slot(api: TestClient) -> No
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         assert sorted(pool.map(upload, range(3))) == [201, 429, 429]
+
+
+def test_simultaneous_first_requests_share_one_user(api: TestClient) -> None:
+    subject = who("new")
+
+    def sign_in(_: int) -> str:
+        response = api.get("/v1/me", headers=as_(subject))
+        assert response.status_code == 200
+        return str(response.json()["user"]["id"])
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert len(set(pool.map(sign_in, range(3)))) == 1
+
+
+def test_profile_changes_are_immediate_and_unchanged_activity_is_coalesced(
+    signed: Settings,
+) -> None:
+    async def check() -> None:
+        engine = create_engine(signed)
+        sessions = create_sessionmaker(engine)
+        subject = who("profile")
+        issuer = Mock(spec=TokenVerifier)
+        request = Request({"type": "http", "headers": [(b"authorization", b"Bearer test")]})
+
+        async def visit(**profile: str) -> User:
+            issuer.claims.return_value = {"sub": subject, **profile}
+            async with sessions() as session:
+                viewer = await get_viewer(request, session, signed, issuer)
+                assert not session.in_transaction()
+                assert viewer.user is not None
+                return viewer.user
+
+        try:
+            first = await visit(name="Alice", email="a@example.org")
+            assert (await visit()).last_seen_at == first.last_seen_at
+            assert (await visit(name="Alice")).last_seen_at == first.last_seen_at
+            renamed = await visit(name="Alex")
+            assert (renamed.name, renamed.email) == ("Alex", "a@example.org")
+            changed = await visit(email="b@example.org")
+            assert (changed.name, changed.email) == ("Alex", "b@example.org")
+
+            old = datetime(2000, 1, 1, tzinfo=UTC)
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(User).where(User.id == first.id).values(last_seen_at=old)
+                )
+            refreshed = await visit()
+            assert refreshed.last_seen_at > old
+            assert (refreshed.id, refreshed.name, refreshed.email) == (
+                first.id,
+                "Alex",
+                "b@example.org",
+            )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(check())
 
 
 def test_a_file_over_the_size_limit_doesnt_use_up_an_upload(api: TestClient) -> None:

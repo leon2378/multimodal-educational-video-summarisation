@@ -9,7 +9,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
-from lecture_api.access import course_or_404, lecture_or_404, readable
+from lecture_api.access import course_or_404, readable
 from lecture_api.auth import ViewerDep
 from lecture_api.deps import SearcherDep, SessionDep, SettingsDep
 from lecture_api.schemas import SearchHitOut, SearchResults
@@ -41,21 +41,30 @@ async def search(
     """The passages that best match `q`, best first, each with its place in the video. Only
     lectures the caller may read are searched: the public ones, and their own."""
     mode = mode or SearchMode(settings.search_mode)
-    eligible = select(Lecture.id).where(
-        readable(Lecture, viewer), Lecture.status == LectureStatus.READY
-    )
-    if course_id is not None:
-        if lecture_id:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT, "Search a course or lectures, not both."
-            )
-        await course_or_404(session, course_id, viewer)
-        eligible = eligible.where(Lecture.course_id == course_id)
-    elif lecture_id:
-        for wanted in lecture_id:
-            await lecture_or_404(session, wanted, viewer)
-        eligible = eligible.where(Lecture.id.in_(lecture_id))
-    lecture_ids = list(await session.scalars(eligible))
+    if course_id is not None and lecture_id:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Search a course or lectures, not both."
+        )
+    visible = readable(Lecture, viewer)
+    if lecture_id:
+        # Authorize every distinct ID before filtering by readiness. An inaccessible or
+        # missing lecture must fail the whole request, even alongside a public hit.
+        wanted = set(lecture_id)
+        rows = await session.execute(
+            select(Lecture.id, Lecture.status).where(visible, Lecture.id.in_(wanted))
+        )
+        lectures = rows.all()
+        if len(lectures) != len(wanted):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Lecture not found.")
+        lecture_ids = [key for key, state in lectures if state == LectureStatus.READY]
+    else:
+        eligible = select(Lecture.id).where(visible, Lecture.status == LectureStatus.READY)
+        if course_id is not None:
+            await course_or_404(session, course_id, viewer)
+            eligible = eligible.where(Lecture.course_id == course_id)
+        lecture_ids = list(await session.scalars(eligible))
+    # Release the database connection before waiting on the encoder and vector index.
+    await session.close()
     if not lecture_ids:
         return SearchResults(query=q, mode=mode, hits=[])
     try:

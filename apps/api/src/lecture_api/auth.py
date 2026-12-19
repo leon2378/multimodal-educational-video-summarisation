@@ -13,11 +13,12 @@ no quotas: development, the tests and the eval gate.
 
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Annotated, Any, Protocol
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from starlette.concurrency import run_in_threadpool
 
@@ -115,25 +116,36 @@ async def get_viewer(
         ) from error
     except jwt.PyJWTError as error:
         raise _unauthorised("The session token isn't valid. Sign in again.") from error
-    # Email and name are there when the issuer's session token carries them (a Clerk setting).
-    added = insert(User).values(
-        subject=claims["sub"], email=claims.get("email"), name=claims.get("name")
+    # A page can issue several requests at once. Avoid locking the user row on each
+    # request just to record activity. Profile changes still take effect immediately.
+    subject, email, name = claims["sub"], claims.get("email"), claims.get("name")
+    recent = select(User).where(
+        User.subject == subject, User.last_seen_at > func.now() - timedelta(minutes=5)
     )
-    upsert = added.on_conflict_do_update(
-        index_elements=[User.subject],
-        set_={
-            "last_seen_at": func.now(),
-            "email": func.coalesce(added.excluded.email, User.email),
-            "name": func.coalesce(added.excluded.name, User.name),
-        },
-    )
-    user = await session.scalar(
-        upsert.returning(User), execution_options={"populate_existing": True}
-    )
+    if email is not None:
+        recent = recent.where(User.email == email)
+    if name is not None:
+        recent = recent.where(User.name == name)
+    user = await session.scalar(recent)
+    if user is None:
+        # Concurrent first requests may both miss. Preserve any fields the token omits.
+        added = insert(User).values(subject=subject, email=email, name=name)
+        upsert = added.on_conflict_do_update(
+            index_elements=[User.subject],
+            set_={
+                "last_seen_at": func.now(),
+                "email": func.coalesce(added.excluded.email, User.email),
+                "name": func.coalesce(added.excluded.name, User.name),
+            },
+        )
+        user = await session.scalar(
+            upsert.returning(User), execution_options={"populate_existing": True}
+        )
+    # Release the connection on both paths. The session keeps loaded attributes on commit.
     await session.commit()
     if user is None:
         raise RuntimeError("the user upsert returned no row")
-    return Viewer(user=user, admin=claims["sub"] in settings.admin_users)
+    return Viewer(user=user, admin=subject in settings.admin_users)
 
 
 def require_signed_in(viewer: Annotated[Viewer, Depends(get_viewer)]) -> Viewer:
