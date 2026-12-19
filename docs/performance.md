@@ -93,6 +93,26 @@ k6 run -e LECTURE_ID="$LECTURE_ID" -e CLIENTS=4 -e P95_MS=2500 ml/bench/search.j
 This optional script uses only the API on 127.0.0.1. It cycles through the 33 questions
 three times and checks all 99 requests for non-empty hits. Its p95 spans the whole run.
 
+## Reprocessing a lecture
+
+An exact embedding cache hit still uses the original timeline key. When the timeline
+changes, the worker checks one prior embedding artifact for the same video, encoder
+revisions, chunking settings and refresh revision. It encodes each new passage once.
+Only identical input text can reuse vectors. The new timeline supplies all citation
+times, slide references and segment IDs. A partial reuse still counts as a stage miss
+in `cached_names`.
+
+The small `artifacts/embed-reuse/` entries each hold a timeline key. The first run
+seeds one even on an existing cache hit. A missing hint or unreadable previous entry
+means a full encode. Forcing an embedding refresh starts a new namespace, and retries
+can reuse the refreshed result.
+
+For repeat ingest, each worker remembers up to 256 source keys in memory. It checks
+object metadata, including size and a version ID or strong ETag, then verifies the
+local bytes against their SHA-256. A link import can seed this lookup when the upload
+marker matches. A different worker or a worker restart can require another download.
+The limit applies to the lookup table. Disk cleanup remains a separate operation.
+
 ## Settings
 
 These are set in [the environment](../.env.example). Recreate the affected services after

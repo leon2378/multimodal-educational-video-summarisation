@@ -5,6 +5,7 @@ Key layout:
     raw/{lecture}/source.{ext}             uploaded original
     artifacts/{stage}/{cache_key}.json     stage cache entries (ADR 0001)
     artifacts/{stage}/{cache_key}/...      files a stage writes: audio, slide images
+    artifacts/embed-reuse/{scope}.txt      previous timeline key for incremental embedding
     media/{lecture}/hls/...                playback renditions (later)
     demo/lectures.json, demo/videos/...    the demo's lectures, loaded on each deploy (ADR 0010)
 """
@@ -25,6 +26,7 @@ from lecture_core.settings import Settings
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
+    from mypy_boto3_s3.type_defs import GetObjectOutputTypeDef, HeadObjectOutputTypeDef
 
 _NOT_FOUND_CODES = {"404", "NoSuchKey", "NotFound"}
 # An upload in parts that's over: finished, aborted, or cleared by the bucket's lifecycle rule.
@@ -41,6 +43,26 @@ MAX_PARTS = 10_000
 class ObjectInfo:
     size: int
     content_type: str | None
+    version_id: str | None = None
+    etag: str | None = None
+    upload_marker: str | None = None
+
+    @property
+    def identifiable(self) -> bool:
+        """A null version can be overwritten. An opaque multipart ETag is still a validator."""
+        version = (self.version_id or "").strip()
+        tag = (self.etag or "").strip()
+        return version not in {"", "null"} or (tag not in {"", '""'} and not tag.startswith("W/"))
+
+
+def _object_info(response: "GetObjectOutputTypeDef | HeadObjectOutputTypeDef") -> ObjectInfo:
+    return ObjectInfo(
+        size=response["ContentLength"],
+        content_type=response.get("ContentType"),
+        version_id=response.get("VersionId"),
+        etag=response.get("ETag"),
+        upload_marker=response.get("Metadata", {}).get("upload-marker"),
+    )
 
 
 @dataclass(frozen=True)
@@ -180,6 +202,10 @@ class ObjectStorage:
 
     def download_hashed(self, key: str, path: Path) -> str:
         """Write a fresh temporary file in order, hashing each block as it arrives."""
+        return self.download_with_info(key, path)[0]
+
+    def download_with_info(self, key: str, path: Path) -> tuple[str, ObjectInfo]:
+        """Bind the hash to the GET response itself, even if another writer replaces the key."""
         path.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         response = self._client.get_object(Bucket=self.bucket, Key=key)
@@ -187,13 +213,19 @@ class ObjectStorage:
             while chunk := body.read(1024 * 1024):
                 digest.update(chunk)
                 target.write(chunk)
-        return digest.hexdigest()
+        info = _object_info(response)
+        if path.stat().st_size != info.size:
+            raise OSError(f"Incomplete download of {key}")
+        return digest.hexdigest(), info
 
-    def upload_file(self, path: Path, key: str, content_type: str) -> None:
+    def upload_file(
+        self, path: Path, key: str, content_type: str, *, upload_marker: str | None = None
+    ) -> None:
         """A file from disk, in parts when it's big (a lecture fetched from a link)."""
-        self._client.upload_file(
-            str(path), self.bucket, key, ExtraArgs={"ContentType": content_type}
-        )
+        options: dict[str, object] = {"ContentType": content_type}
+        if upload_marker:
+            options["Metadata"] = {"upload-marker": upload_marker}
+        self._client.upload_file(str(path), self.bucket, key, ExtraArgs=options)
 
     def head(self, key: str) -> ObjectInfo | None:
         try:
@@ -202,7 +234,7 @@ class ObjectStorage:
             if _is_not_found(error):
                 return None
             raise
-        return ObjectInfo(size=response["ContentLength"], content_type=response.get("ContentType"))
+        return _object_info(response)
 
     def get_bytes(self, key: str) -> bytes | None:
         try:

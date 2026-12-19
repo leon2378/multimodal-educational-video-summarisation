@@ -57,6 +57,11 @@ class TimelineInput(StageInput):
     readings: StageRef
 
 
+class EmbedInput(StageRef):
+    # Activities scheduled before incremental embedding carry only a StageRef.
+    video_sha256: str | None = None
+
+
 class DraftInput(StageInput):
     timeline: StageRef
     chapters: StageRef

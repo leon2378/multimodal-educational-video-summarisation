@@ -29,6 +29,7 @@ with workflow.unsafe.imports_passed_through():
     from lecture_pipeline.temporal.contracts import (
         AssembleInput,
         DraftInput,
+        EmbedInput,
         FailInput,
         FetchInput,
         FinishInput,
@@ -161,8 +162,11 @@ class ProcessLecture:
                 self._progress.done.append(StageInfo(stage="save", seconds=elapsed, cached=False))
             return materials
 
+        embed_input = EmbedInput(
+            stage=timeline.stage, key=timeline.key, video_sha256=ingest.video_sha256
+        )
         embeddings, materials = await asyncio.gather(
-            self._stage("embed", "embed_segments", timeline, QUEUE_CPU, minutes=30),
+            self._stage("embed", "embed_segments", embed_input, QUEUE_CPU, minutes=30),
             study(),
         )
         # Indexed before the lecture is marked ready, so a ready lecture is searchable.
