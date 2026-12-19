@@ -1,13 +1,18 @@
 """Checking the issuer's session tokens: signature, expiry, issuer, audience and origin."""
 
+import asyncio
 import time
 from typing import Any
+from unittest.mock import AsyncMock
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from lecture_api.auth import TokenVerifier
+from lecture_api.auth import TokenVerifier, get_viewer
+from lecture_core.models import User
 from lecture_core.settings import Settings
 
 ISSUER = "https://clerk.issuer.test"
@@ -37,6 +42,29 @@ def test_a_valid_token_names_its_user() -> None:
     claims = verifier(auth_authorized_parties=[WEB_APP]).claims(token(email="a@example.org"))
 
     assert (claims["sub"], claims["email"]) == ("user_1", "a@example.org")
+
+
+def test_recent_user_requires_a_verified_token_and_only_one_read() -> None:
+    settings = Settings(auth_issuer=ISSUER, admin_users=["user_1"])
+    session = AsyncMock(spec=AsyncSession)
+    user = User(subject="user_1")
+    session.scalar.return_value = user
+
+    def request(bearer: str) -> Request:
+        headers = [(b"authorization", f"Bearer {bearer}".encode())]
+        return Request({"type": "http", "headers": headers})
+
+    viewer = asyncio.run(get_viewer(request(token()), session, settings, verifier()))
+    assert viewer.user is user
+    assert viewer.admin
+    session.scalar.assert_awaited_once()
+    assert session.scalar.await_args.args[0].is_select
+    session.commit.assert_awaited_once()
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(get_viewer(request(token(OTHER_KEY)), session, settings, verifier()))
+    assert refused.value.status_code == 401
+    session.scalar.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

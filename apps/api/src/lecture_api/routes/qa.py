@@ -158,8 +158,8 @@ async def ask_course(
     await course_or_404(session, course_id, viewer)
     # In the course page's order (routes.courses), so [L3 12:34] is the lecture listed third.
     in_course = (
-        await session.scalars(
-            select(Lecture)
+        await session.execute(
+            select(Lecture.id, Lecture.title, Lecture.status)
             .where(Lecture.course_id == course_id, readable(Lecture, viewer))
             .order_by(Lecture.created_at, Lecture.id)
         )
