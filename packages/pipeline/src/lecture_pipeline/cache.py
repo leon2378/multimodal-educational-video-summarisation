@@ -55,10 +55,13 @@ class StageCache:
         # Only the selected stage gets a new namespace. Retries keep the same one.
         return {**inputs, "revision": self._revision} if self._revision else inputs
 
+    def key_for(self, spec: StageSpec, inputs: Mapping[str, str]) -> str:
+        return cache_key(spec, self._inputs(inputs))
+
     def get[T: BaseModel](
         self, spec: StageSpec, inputs: Mapping[str, str], output_type: type[T]
     ) -> StageResult[T] | None:
-        return self._read(spec.name, cache_key(spec, self._inputs(inputs)), output_type)
+        return self._read(spec.name, self.key_for(spec, inputs), output_type)
 
     def load[T: BaseModel](self, stage: str, key: str, output_type: type[T]) -> StageResult[T]:
         """A stored result by its key: how Temporal activities hand results to each other."""

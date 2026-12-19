@@ -249,14 +249,24 @@ def _sparse(embedding: "SparseEmbedding") -> SparseVector:
 
 
 def embed_chunks(
-    chunks: Sequence[Chunk], dense: DenseEncoder, sparse: SparseEncoder
+    chunks: Sequence[Chunk],
+    dense: DenseEncoder,
+    sparse: SparseEncoder,
+    *,
+    previous: Sequence[EmbeddedChunk] = (),
 ) -> ChunkEmbeddings:
-    texts = [chunk.text for chunk in chunks]
+    """Reuse only vectors for identical encoder inputs from the same model revisions."""
+    vectors = {chunk.text: (chunk.dense, chunk.sparse) for chunk in previous}
+    missing = list(dict.fromkeys(chunk.text for chunk in chunks if chunk.text not in vectors))
+    if missing:
+        encoded = zip(dense.embed_documents(missing), sparse.embed_documents(missing), strict=True)
+        vectors.update(zip(missing, encoded, strict=True))
+    # IDs, timestamps and slide references always come from the current timeline.
     return ChunkEmbeddings(
         chunks=[
-            EmbeddedChunk(**chunk.model_dump(), dense=dense_vector, sparse=sparse_vector)
-            for chunk, dense_vector, sparse_vector in zip(
-                chunks, dense.embed_documents(texts), sparse.embed_documents(texts), strict=True
+            EmbeddedChunk(
+                **chunk.model_dump(), dense=vectors[chunk.text][0], sparse=vectors[chunk.text][1]
             )
+            for chunk in chunks
         ]
     )

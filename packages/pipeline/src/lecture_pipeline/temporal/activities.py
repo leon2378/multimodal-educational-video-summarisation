@@ -49,9 +49,11 @@ from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
 from lecture_pipeline.cache import StageCache, StageResult
 from lecture_pipeline.fuse import split_sentences
+from lecture_pipeline.media_cache import VideoCache
 from lecture_pipeline.temporal.contracts import (
     AssembleInput,
     DraftInput,
+    EmbedInput,
     FailInput,
     FetchInput,
     FinishInput,
@@ -123,6 +125,7 @@ class PipelineActivities:
     def __init__(self, resources: Resources) -> None:
         self.resources = resources
         self.ctx = stages.Context(StageCache(resources.storage), resources.storage)
+        self._videos = VideoCache(resources.media_dir, resources.storage)
         self._local = threading.local()
 
     def _context(self, request: StageInput) -> stages.Context:
@@ -144,6 +147,7 @@ class PipelineActivities:
             return _measured(StageInfo(stage="fetch", seconds=0.0, cached=True))
         settings = self.resources.fetch
         youtube = is_youtube(request.url)
+        await asyncio.to_thread(self.resources.media_dir.mkdir, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.resources.media_dir) as tmp:
             try:
                 fetched = await fetch.download(
@@ -171,7 +175,7 @@ class PipelineActivities:
                 ) from error
             content_type = _CONTENT_TYPES.get(fetched.ext, "video/mp4")
             await asyncio.to_thread(
-                storage.upload_file, fetched.path, request.source_key, content_type
+                self._videos.upload, fetched.path, request.source_key, content_type
             )
         async with self._sessionmaker()() as session, session.begin():
             lecture = await session.get(Lecture, request.lecture_id)
@@ -232,7 +236,7 @@ class PipelineActivities:
         return _outcome("notes", lambda: stages.notes(self._context(request), timeline, draft))
 
     @activity.defn(name="embed_segments")
-    def embed_segments(self, timeline: StageRef) -> StageOutcome:
+    def embed_segments(self, timeline: EmbedInput) -> StageOutcome:
         search = self._search()
         timeline_result = self._load(timeline, Timeline)
         return _outcome(
@@ -243,6 +247,7 @@ class PipelineActivities:
                 search.dense,
                 search.sparse,
                 self.resources.overlap_words,
+                video_sha256=timeline.video_sha256,
             ),
         )
 
@@ -379,23 +384,19 @@ class PipelineActivities:
     # Helpers
 
     def _video(self, source_key: str, expected_sha256: str | None) -> tuple[Path, str]:
-        """The source video on local disk, downloaded once per worker and named by hash."""
+        """Reuse a verified local copy, checking the workflow's pinned hash before publishing."""
+        cached = self._videos.lookup(source_key, expected_sha256)
+        if cached is not None:
+            return cached
         suffix = Path(source_key).suffix
-        media_dir = self.resources.media_dir
-        if expected_sha256 is not None:
-            cached = media_dir / f"{expected_sha256}{suffix}"
-            if cached.is_file():
-                return cached, expected_sha256
-        download = media_dir / f"download-{uuid.uuid4().hex}{suffix}"
+        download = self.resources.media_dir / f"download-{uuid.uuid4().hex}{suffix}"
         try:
-            sha = self.resources.storage.download_hashed(source_key, download)
+            sha, info = self.resources.storage.download_with_info(source_key, download)
             if expected_sha256 is not None and sha != expected_sha256:
                 raise ApplicationError(
                     f"{source_key} changed during processing", non_retryable=True
                 )
-            target = media_dir / f"{sha}{suffix}"
-            download.replace(target)
-            return target, sha
+            return self._videos.publish(source_key, download, sha, info), sha
         finally:
             download.unlink(missing_ok=True)
 
