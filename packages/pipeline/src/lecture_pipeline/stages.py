@@ -11,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Literal
 
 from PIL import Image
@@ -31,7 +32,7 @@ from lecture_perception.ocr import (
     recover_slide,
     route,
 )
-from lecture_perception.slides import DetectorConfig, detect_slides
+from lecture_perception.slides import DetectedSlide, DetectorConfig, detect_slides_to
 from lecture_pipeline.assemble import ChapterRange, assemble, chapter_ranges
 from lecture_pipeline.cache import ArtifactStore, StageCache, StageResult, StageSpec, files_prefix
 from lecture_pipeline.fuse import build_timeline
@@ -147,16 +148,27 @@ def slides(
 ) -> StageResult[SlideDeck]:
     def compute(key: str) -> SlideDeck:
         path = video() if callable(video) else video
-        detection = detect_slides(media.sample_frames(path, fps), info.duration_s, config)
-        images = []
-        for slide in detection.slides:
-            buffer = io.BytesIO()
-            slide.image.save(buffer, "JPEG", quality=90)
-            image_key = f"{files_prefix('slides', key)}/{slide.id:03d}.jpg"
-            ctx.store.put_bytes(image_key, buffer.getvalue(), "image/jpeg")
-            images.append(
-                SlideImage(id=slide.id, image_key=image_key, first_seen_s=slide.first_seen_s)
+        # Append one JPEG per stable span. A revisit replaces the offset for that ID.
+        # Publish only final images, even if two workers compute the same cache key.
+        with TemporaryFile() as spool:
+
+            def save(slide: DetectedSlide) -> tuple[SlideImage, int, int]:
+                offset = spool.tell()
+                slide.image.save(spool, "JPEG", quality=90)
+                image_key = f"{files_prefix('slides', key)}/{slide.id:03d}.jpg"
+                image = SlideImage(
+                    id=slide.id, image_key=image_key, first_seen_s=slide.first_seen_s
+                )
+                return image, offset, spool.tell() - offset
+
+            detection = detect_slides_to(
+                media.sample_frames(path, fps), info.duration_s, config, save
             )
+            images = []
+            for image, offset, length in detection.slides:
+                spool.seek(offset)
+                ctx.store.put_bytes(image.image_key, spool.read(length), "image/jpeg")
+                images.append(image)
         return SlideDeck(slides=images, spans=detection.spans, slide_share=detection.slide_share)
 
     params = asdict(config)

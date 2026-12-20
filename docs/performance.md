@@ -414,6 +414,38 @@ other services, so the setup timer can hide time spent loading the keyword model
 The measurements show a drop in first-search latency on this laptop. They do not
 establish a startup speedup or a change in steady-state throughput.
 
+## Slide detection memory
+
+On a slide cache miss, the worker keeps the current representative frame and matches
+revisits using small hashes and optional title masks. Each completed span appends one
+quality-90 JPEG to a private temporary file. A revisit updates the offset for that slide.
+Only the final JPEG for each ID reaches object storage. The file closes on completion,
+failure or cancellation. A cache hit skips frame sampling and temporary storage.
+
+Allow temporary space for all spans, including revisits. Use a disk-backed temporary
+directory on memory-constrained workers. A memory-backed filesystem charges these bytes
+to memory too. The 200-slide synthetic deck below used 32.2 MiB of temporary space.
+Metadata still grows with the deck. The separate `detect_slides` interface used by the
+training tools continues to return all original images.
+
+| Unique 1080p slides | Peak increase at `a9febcf` | Peak increase with streaming | Stage time before | Stage time after |
+|---:|---:|---:|---:|---:|
+| 24 | 199.6 MiB | 25.5 MiB | 0.33 s | 0.36 s |
+| 100 | 801.7 MiB | 25.7 MiB | 1.44 s | 1.33 s |
+| 200 | 1,594.1 MiB | 25.8 MiB | 2.77 s | 2.64 s |
+
+Each value is the median of three fresh Windows processes with Python 3.13 and Pillow 13.
+Peak increase is the process high-water mark minus its working set after a one-slide
+warm-up. The 200-slide total process peak fell from 1,703.4 to 135.3 MiB. The timing
+samples are too small to establish a speedup.
+
+The test fed the default slide stage two consecutive samples per slide. Each slide used
+a 40 × 70 grid from NumPy's `default_rng(0)`, setting draws below 0.22 to 24 and the rest
+to 255, then scaling to 1920 × 1080 with nearest-neighbour sampling and converting to RGB.
+The stage included generation, detection, JPEG encoding and a store that hashed each
+upload. It excluded video decoding, networking, OCR and other worker activities. Cache
+keys, deck metadata and every JPEG digest matched the baseline.
+
 ## Five-lecture OCR comparison
 
 The [first run](https://github.com/leon2378/multimodal-educational-video-summarisation/actions/runs/49545523820)
