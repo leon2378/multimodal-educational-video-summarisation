@@ -12,7 +12,7 @@ For decks with a fixed template, title_changes also checks for replaced text nea
 It is opt-in because a moving lecturer can look like changing text.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -46,8 +46,8 @@ class DetectedSlide:
 
 
 @dataclass
-class Detection:
-    slides: list[DetectedSlide]
+class Detection[T]:
+    slides: list[T]
     spans: list[SlideSpan]
     # Share of samples that showed a slide rather than the camera.
     slide_share: float
@@ -77,9 +77,24 @@ def distance(a: np.ndarray, b: np.ndarray) -> float:
 
 
 @dataclass
-class _Candidate:
+class _Signature:
     hash: np.ndarray
-    image: Image.Image
+    title: np.ndarray | None
+
+    def matches(self, other: "_Signature", threshold: float) -> bool:
+        if distance(self.hash, other.hash) >= threshold:
+            return False
+        if self.title is None or other.title is None:
+            return True
+        # A reveal only adds ink. Require both a deletion and an addition.
+        old, new = self.title, other.title
+        changed = min(np.count_nonzero(old & ~new), np.count_nonzero(new & ~old))
+        return bool(changed < 0.012 * old.size)
+
+
+@dataclass
+class _Slide:
+    signature: _Signature
     first_s: float
     samples: int = 1
 
@@ -90,33 +105,31 @@ def _title(image: Image.Image) -> np.ndarray:
     return np.asarray(band.convert("L").resize((160, 32), Image.Resampling.BOX)) < 155
 
 
-def _same(
-    frame_hash: np.ndarray,
-    image: Image.Image,
-    previous: DetectedSlide | _Candidate,
-    threshold: float,
-    config: DetectorConfig,
-) -> bool:
-    if distance(frame_hash, previous.hash) >= threshold:
-        return False
-    if not config.title_changes:
-        return True
-    old, new = _title(previous.image), _title(image)
-    # A reveal only adds ink. Require both a deletion and an addition.
-    changed = min(np.count_nonzero(old & ~new), np.count_nonzero(new & ~old))
-    return bool(changed < 0.012 * old.size)
-
-
 def detect_slides(
     frames: Iterable[tuple[float, Image.Image]],
     duration_s: float,
     config: DetectorConfig | None = None,
-) -> Detection:
-    config = config or DetectorConfig()
-    slides: list[DetectedSlide] = []
+) -> Detection[DetectedSlide]:
+    """Keep the original pixels for callers that need the full deck in memory."""
+    return detect_slides_to(frames, duration_s, config or DetectorConfig(), lambda slide: slide)
+
+
+def detect_slides_to[T](
+    frames: Iterable[tuple[float, Image.Image]],
+    duration_s: float,
+    config: DetectorConfig,
+    save: Callable[[DetectedSlide], T],
+) -> Detection[T]:
+    """Save the last frame of each stable span. Revisits replace the same slide ID.
+
+    Only the active slide needs its original pixels. Match revisits against the latest
+    raw hash and title mask, even when the caller saves a lossy image.
+    """
+    slides: dict[int, T] = {}
+    seen: list[_Slide] = []
     spans: list[SlideSpan] = []
     current: DetectedSlide | None = None
-    candidate: _Candidate | None = None
+    candidate: _Slide | None = None
     samples = slide_samples = 0
 
     for time_s, image in frames:
@@ -125,45 +138,53 @@ def detect_slides(
         if not is_slide(gray, config):
             continue
         slide_samples += 1
-        frame_hash = difference_hash(gray)
+        signature = _Signature(
+            difference_hash(gray), _title(image) if config.title_changes else None
+        )
 
-        if current is not None and _same(frame_hash, image, current, config.change_share, config):
+        if current is not None and signature.matches(
+            seen[current.id].signature, config.change_share
+        ):
             # Same slide, perhaps with another bullet revealed: keep the most complete frame.
-            current.image, current.hash = image, frame_hash
+            current.image, current.hash = image, signature.hash
+            seen[current.id].signature = signature
             candidate = None
             continue
 
-        if candidate is not None and _same(
-            frame_hash, image, candidate, config.change_share, config
-        ):
+        if candidate is not None and signature.matches(candidate.signature, config.change_share):
             candidate.samples += 1
-            candidate.image, candidate.hash = image, frame_hash
+            candidate.signature = signature
         else:
-            candidate = _Candidate(frame_hash, image, time_s)
+            candidate = _Slide(signature, time_s)
 
         if candidate.samples >= config.min_stable_samples:
-            current = _accept(candidate, slides, config)
-            if spans:
+            if current is not None:
+                slides[current.id] = save(current)
                 spans[-1].end_s = candidate.first_s
+            current = _accept(candidate, image, seen, config)
             spans.append(
                 SlideSpan(slide_id=current.id, start_s=candidate.first_s, end_s=duration_s)
             )
             candidate = None
 
+    if current is not None:
+        slides[current.id] = save(current)
     return Detection(
-        slides=slides,
+        slides=list(slides.values()),
         spans=spans,
         slide_share=slide_samples / samples if samples else 0.0,
     )
 
 
 def _accept(
-    candidate: _Candidate, slides: list[DetectedSlide], config: DetectorConfig
+    candidate: _Slide,
+    image: Image.Image,
+    seen: list[_Slide],
+    config: DetectorConfig,
 ) -> DetectedSlide:
-    for earlier in slides:
-        if _same(candidate.hash, candidate.image, earlier, config.revisit_share, config):
-            earlier.image, earlier.hash = candidate.image, candidate.hash
-            return earlier
-    slide = DetectedSlide(len(slides), candidate.image, candidate.first_s, candidate.hash)
-    slides.append(slide)
-    return slide
+    for slide_id, earlier in enumerate(seen):
+        if candidate.signature.matches(earlier.signature, config.revisit_share):
+            earlier.signature = candidate.signature
+            return DetectedSlide(slide_id, image, earlier.first_s, candidate.signature.hash)
+    seen.append(candidate)
+    return DetectedSlide(len(seen) - 1, image, candidate.first_s, candidate.signature.hash)
