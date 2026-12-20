@@ -6,6 +6,7 @@ passing cache keys between them rather than payloads.
 
 import hashlib
 import io
+import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -36,6 +37,8 @@ from lecture_pipeline.cache import ArtifactStore, StageCache, StageResult, Stage
 from lecture_pipeline.fuse import build_timeline
 from lecture_rag.chunks import CHUNKING_VERSION, build_chunks
 from lecture_rag.encoders import ChunkEmbeddings, DenseEncoder, SparseEncoder, embed_chunks
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -376,6 +379,8 @@ def embed(
     dense: DenseEncoder,
     sparse: SparseEncoder,
     overlap_words: int = 0,
+    *,
+    video_sha256: str | None = None,
 ) -> StageResult[ChunkEmbeddings]:
     """Dense and BM25 vectors for each segment's chunk, ready to index for search."""
     spec = StageSpec(
@@ -388,12 +393,40 @@ def embed(
             **({"overlap_words": overlap_words} if overlap_words else {}),
         },
     )
-    return ctx.cache.run(
-        spec,
-        {"timeline": timeline.key},
-        ChunkEmbeddings,
-        lambda _key: embed_chunks(build_chunks(timeline.output, overlap_words), dense, sparse),
-    )
+    # A small hint points to one existing artifact per video and encoder configuration.
+    # Look up the old timeline through StageCache so even a stale hint cannot bypass
+    # model, chunking or explicit refresh invalidation.
+    hint = prior = None
+    if video_sha256:
+        scope = ctx.cache.key_for(spec, {"video": video_sha256})
+        hint = f"artifacts/embed-reuse/{scope}.txt"
+        try:
+            prior = (ctx.store.get_bytes(hint) or b"").decode()
+        except Exception:
+            logger.warning("Could not read embedding reuse hint", exc_info=True)
+
+    def compute(_key: str) -> ChunkEmbeddings:
+        previous = None
+        if prior and prior != timeline.key:
+            try:
+                previous = ctx.cache.get(spec, {"timeline": prior}, ChunkEmbeddings)
+            except Exception:
+                logger.warning("Could not reuse previous embeddings", exc_info=True)
+        return embed_chunks(
+            build_chunks(timeline.output, overlap_words),
+            dense,
+            sparse,
+            previous=previous.output.chunks if previous else (),
+        )
+
+    result = ctx.cache.run(spec, {"timeline": timeline.key}, ChunkEmbeddings, compute)
+    # Seed the hint even for pre-existing hits. Concurrent updates can only affect reuse.
+    if hint and prior != timeline.key:
+        try:
+            ctx.store.put_bytes(hint, timeline.key.encode(), "text/plain")
+        except Exception:
+            logger.warning("Could not update embedding reuse hint", exc_info=True)
+    return result
 
 
 def _require(store: ArtifactStore, key: str) -> bytes:
