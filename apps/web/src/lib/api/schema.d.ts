@@ -166,6 +166,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/lectures/covers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lecture Covers
+         * @description List first-slide URLs for visible cards. Omit unavailable lectures so a stale
+         *     card cannot prevent the others loading or reveal whether a private lecture exists.
+         */
+        get: operations["lecture_covers_v1_lectures_covers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/lectures/from-url": {
         parameters: {
             query?: never;
@@ -751,6 +772,15 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LectureCovers */
+        LectureCovers: {
+            /** Expires In S */
+            expires_in_s: number;
+            /** Urls */
+            urls: {
+                [key: string]: string;
+            };
         };
         /** LectureCreate */
         LectureCreate: {
@@ -1680,6 +1710,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LectureCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lecture_covers_v1_lectures_covers_get: {
+        parameters: {
+            query: {
+                lecture_id: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LectureCovers"];
                 };
             };
             /** @description Validation Error */

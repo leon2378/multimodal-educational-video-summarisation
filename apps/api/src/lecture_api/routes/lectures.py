@@ -19,7 +19,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from sqlalchemy import select
@@ -31,6 +31,7 @@ from lecture_api.auth import SignedInDep, Viewer, ViewerDep
 from lecture_api.deps import SearcherDep, SessionDep, SettingsDep, StorageDep, get_temporal
 from lecture_api.routes.processing import start_workflow
 from lecture_api.schemas import (
+    LectureCovers,
     LectureCreate,
     LectureCreated,
     LectureFromUrl,
@@ -48,6 +49,7 @@ from lecture_core.models import (
     Lecture,
     LectureStatus,
     PipelineRun,
+    SlideRow,
     UsageKind,
     Visibility,
 )
@@ -178,6 +180,44 @@ async def list_lectures(
         .limit(limit)
     )
     return [LectureOut.model_validate(lecture) for lecture in result]
+
+
+@router.get("/covers")
+async def lecture_covers(
+    lecture_id: Annotated[list[uuid.UUID], Query(min_length=1, max_length=100)],
+    session: SessionDep,
+    viewer: ViewerDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+    response: Response,
+) -> LectureCovers:
+    """List first-slide URLs for visible cards. Omit unavailable lectures so a stale
+    card cannot prevent the others loading or reveal whether a private lecture exists."""
+    response.headers["Cache-Control"] = "private, no-store"
+    # The (lecture_id, slide_id) primary key gives the same first slide as the player.
+    first_image = (
+        select(SlideRow.image_key)
+        .where(SlideRow.lecture_id == Lecture.id)
+        .order_by(SlideRow.slide_id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    result = await session.execute(
+        select(Lecture.id, first_image).where(
+            readable(Lecture, viewer),
+            Lecture.status == LectureStatus.READY,
+            Lecture.id.in_(set(lecture_id)),
+        )
+    )
+    keys = {lid: key for lid, key in result if key is not None}
+    await session.close()
+    ttl = settings.upload_url_ttl_s
+
+    def sign() -> dict[uuid.UUID, str]:
+        return {lid: storage.presign_get(key, ttl) for lid, key in keys.items()}
+
+    urls = await run_in_threadpool(sign) if keys else {}
+    return LectureCovers(urls=urls, expires_in_s=ttl)
 
 
 @router.get("/{lecture_id}")

@@ -1,9 +1,10 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { API_URL, ApiError, type Lecture, type ProgressEvent, api, unwrap } from "./api";
+import { requestCover } from "./covers";
 import type { Scope } from "./scope";
 import { streamEvents } from "./stream";
 
@@ -71,13 +72,31 @@ export function useTranscript(id: string, enabled: boolean, preview: string | nu
   });
 }
 
-export function useSlides(id: string, enabled: boolean, preview: string | null = null) {
+export function useCover(lecture: Lecture, enabled: boolean) {
   return useQuery({
+    queryKey: key(lecture.id, "cover", lecture.updated_at),
+    queryFn: ({ signal }) => requestCover(lecture.id, signal),
+    enabled,
+    // On remount or focus, refresh after half the URL lifetime or 30 minutes.
+    staleTime: (query) => Math.min(PRESIGNED, (query.state.data?.expiresInS ?? 0) * 500),
+  });
+}
+
+function slideQuery(id: string, preview: string | null = null) {
+  return {
     queryKey: preview ? key(id, "slides", preview) : key(id, "slides"),
     queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/slides", path(id))),
-    enabled,
     staleTime: PRESIGNED,
-  });
+  };
+}
+
+/** Start the player request on navigation so it overlaps the page load. */
+export function prefetchSlides(client: QueryClient, lecture: Lecture) {
+  if (lecture.status === "ready") void client.prefetchQuery(slideQuery(lecture.id));
+}
+
+export function useSlides(id: string, enabled: boolean, preview: string | null = null) {
+  return useQuery({ ...slideQuery(id, preview), enabled });
 }
 
 export function useNotes(id: string, enabled: boolean, preview: string | null = null) {

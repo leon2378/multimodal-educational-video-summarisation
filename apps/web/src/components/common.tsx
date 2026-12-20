@@ -16,7 +16,7 @@ import { type ReactNode, Suspense, use, useCallback, useEffect, useId, useMemo, 
 import { Badge } from "@/components/ui/badge";
 import type { Lecture, LectureStatus } from "@/lib/api";
 import { coverGradient } from "@/lib/format";
-import { useSlides } from "@/lib/queries";
+import { useCover } from "@/lib/queries";
 import { formatTime } from "@/lib/timeline";
 
 const STATUS: Record<LectureStatus, { label: string; icon: ReactNode; className: string }> = {
@@ -145,9 +145,7 @@ export function useSeen<T extends Element>(margin = "300px"): [(node: T | null) 
   return [setNode, seen];
 }
 
-/** A lecture's cover: its first slide once it's processed, over a colour of its own that shows
- *  until the slide has loaded. Its slides are asked for only once the cover is near the screen,
- *  so a long library doesn't load every lecture's slides at once. */
+/** Load the first slide as a cover when a ready lecture comes near the screen. */
 export function LectureCover({
   lecture,
   className,
@@ -158,10 +156,9 @@ export function LectureCover({
   children?: ReactNode;
 }) {
   const [ref, seen] = useSeen<HTMLDivElement>();
-  const slides = useSlides(lecture.id, lecture.status === "ready" && seen);
-  const first = slides.data?.[0];
-  // The slide frame's shape once it has loaded, and a link that failed to load (it may have
-  // expired; the slides' next refresh brings a new one).
+  const enabled = lecture.status === "ready" && seen;
+  const cover = useCover(lecture, enabled);
+  const url = enabled ? cover.data?.url : null;
   const [shape, setShape] = useState<"wide" | "narrow" | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const measure = (image: HTMLImageElement) =>
@@ -175,7 +172,7 @@ export function LectureCover({
       <div className="absolute inset-0 flex items-center justify-center">
         <FilmIcon className="size-8 text-white/80" aria-hidden />
       </div>
-      {first && first.image_url !== failed && (
+      {url && url !== failed && (
         // Presigned storage URLs, loaded directly rather than through next/image. A 4:3 frame
         // often has dark bars at its sides, and a thin one at the top: zoom past them, keeping
         // the top, where a slide's title is. A 16:9 frame fills the cover as it is.
@@ -183,11 +180,18 @@ export function LectureCover({
           ref={(image) => {
             if (image?.complete && image.naturalWidth > 0) measure(image);
           }}
-          src={first.image_url}
+          src={url}
           alt=""
           decoding="async"
-          onLoad={(event) => measure(event.currentTarget)}
-          onError={() => setFailed(first.image_url)}
+          onLoad={(event) => {
+            setFailed(null);
+            measure(event.currentTarget);
+          }}
+          onError={() => {
+            // Retry an expired signature once. Keep the gradient if storage is down.
+            setFailed(url);
+            if (!failed && !cover.isFetching) void cover.refetch();
+          }}
           className={cn(
             "absolute inset-0 size-full object-cover transition-opacity duration-300",
             shape ? "opacity-100" : "opacity-0",

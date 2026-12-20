@@ -72,6 +72,11 @@ class LectureOut(BaseModel):
     updated_at: datetime
 
 
+class LectureCovers(BaseModel):
+    urls: dict[uuid.UUID, str]
+    expires_in_s: int
+
+
 class CourseCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300, pattern=r"\S")
     description: str | None = Field(default=None, max_length=2000)

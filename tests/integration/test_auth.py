@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import jwt
 import pytest
@@ -24,7 +25,7 @@ from lecture_api.auth import TokenVerifier, Viewer, get_verifier, get_viewer
 from lecture_api.deps import get_searcher, get_temporal
 from lecture_api.main import create_app
 from lecture_core.db import create_engine, create_sessionmaker
-from lecture_core.models import Lecture, LectureStatus, QAThread, UsageKind, User
+from lecture_core.models import Lecture, LectureStatus, QAThread, SlideRow, UsageKind, User
 from lecture_core.processing import ProcessInput
 from lecture_core.settings import Settings
 
@@ -148,6 +149,69 @@ def test_courses_and_search_cover_only_what_the_caller_may_read(api: TestClient)
         "/v1/search", params={"q": "x", "lecture_id": lecture["id"]}, headers=as_(alice)
     )
     assert found.status_code == 404
+
+
+def test_covers_include_only_readable_ready_lectures_with_slides(
+    api: TestClient, signed: Settings
+) -> None:
+    alice = who("alice")
+    public = new_lecture(api, "admin")["id"]
+    private = new_lecture(api, alice)["id"]
+    empty = new_lecture(api, alice)["id"]
+    api.patch(f"/v1/lectures/{public}", json={"visibility": "public"}, headers=as_("admin"))
+
+    async def seed() -> None:
+        engine = create_engine(signed)
+        try:
+            async with create_sessionmaker(engine).begin() as session:
+                ids = [uuid.UUID(key) for key in (public, private, empty)]
+                await session.execute(
+                    update(Lecture).where(Lecture.id.in_(ids)).values(status=LectureStatus.READY)
+                )
+                # Insert out of order. The first slide by ID needn't be numbered zero.
+                for key in (public, private):
+                    for i in (7, 3):
+                        session.add(
+                            SlideRow(
+                                lecture_id=uuid.UUID(key),
+                                slide_id=i,
+                                image_key=f"{key}/{i}.jpg",
+                                first_seen_s=10 - i,
+                                title="",
+                                text="",
+                                figure_description="",
+                                latex=[],
+                                code="",
+                                spans=[],
+                            )
+                        )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(seed())
+    path = "/v1/lectures/covers"
+    assert api.get(path).status_code == 422
+    assert api.get(path, params={"lecture_id": [public] * 101}).status_code == 422
+    assert api.get(path, params={"lecture_id": private}).json()["urls"] == {}
+    params = {"lecture_id": [private, str(uuid.uuid4()), public, empty, private]}
+    for viewer, expected in (
+        (None, {public}),
+        (who("bob"), {public}),
+        (alice, {public, private}),
+        ("admin", {public, private}),
+    ):
+        response = api.get(path, params=params, headers=as_(viewer) if viewer else {})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.json()["expires_in_s"] == signed.upload_url_ttl_s
+        urls = response.json()["urls"]
+        assert set(urls) == expected
+        for key, url in urls.items():
+            assert urlsplit(url).path.endswith(f"/{key}/3.jpg")
+
+    # During reprocessing the old deck may still be in the database.
+    asyncio.run(_set_status(signed, uuid.UUID(private), LectureStatus.PROCESSING))
+    assert set(api.get(path, params=params, headers=as_(alice)).json()["urls"]) == {public}
 
 
 def test_uploads_are_limited_per_day_except_for_admins(api: TestClient) -> None:

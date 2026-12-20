@@ -553,6 +553,30 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "LectureCovers": {
+        "properties": {
+          "expires_in_s": {
+            "title": "Expires In S",
+            "type": "integer"
+          },
+          "urls": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Urls",
+            "type": "object"
+          }
+        },
+        "required": [
+          "urls",
+          "expires_in_s"
+        ],
+        "title": "LectureCovers",
+        "type": "object"
+      },
       "LectureCreate": {
         "properties": {
           "attribution": {
@@ -2657,6 +2681,55 @@
           }
         },
         "summary": "Create Lecture",
+        "tags": [
+          "lectures"
+        ]
+      }
+    },
+    "/v1/lectures/covers": {
+      "get": {
+        "description": "List first-slide URLs for visible cards. Omit unavailable lectures so a stale\ncard cannot prevent the others loading or reveal whether a private lecture exists.",
+        "operationId": "lecture_covers_v1_lectures_covers_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "title": "Lecture Id",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LectureCovers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lecture Covers",
         "tags": [
           "lectures"
         ]

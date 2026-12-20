@@ -30,7 +30,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { refusal } from "@/lib/access";
 import { type Course, type Lecture, api, unwrap } from "@/lib/api";
 import { coverGradient, formatDuration, formatRelative, pluralise } from "@/lib/format";
-import { useCourses, useLectures } from "@/lib/queries";
+import { prefetchSlides, useCourses, useLectures } from "@/lib/queries";
 import { lectureHref } from "@/lib/scope";
 import { formatTime } from "@/lib/timeline";
 
@@ -178,11 +178,13 @@ function Count({ n }: { n: number }) {
 }
 
 function LectureCard({ lecture, course }: { lecture: Lecture; course?: string }) {
+  const queryClient = useQueryClient();
   const mine = useAccount().canChange(lecture);
   return (
     <div className="group/card relative">
       <Link
         href={lectureHref(lecture.id)}
+        onNavigate={() => prefetchSlides(queryClient, lecture)}
         className="group flex flex-col gap-3 rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
       >
         <LectureCover
