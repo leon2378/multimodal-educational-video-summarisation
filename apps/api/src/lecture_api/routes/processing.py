@@ -7,9 +7,12 @@ GET  /v1/lectures/{id}/events    progress as server-sent events, until the run e
 
 import asyncio
 import contextlib
+import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from datetime import timedelta
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -147,6 +150,7 @@ async def cancel_run(
     run = await _running_run(session, lecture_id)
     if run is None or run.id != run_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "This run is no longer active.")
+    await session.close()
     try:
         await temporal.get_workflow_handle(run.workflow_id).signal(
             CANCEL_SIGNAL, str(run_id), rpc_timeout=timedelta(seconds=5)
@@ -168,6 +172,27 @@ async def list_runs(lecture_id: uuid.UUID, session: SessionDep, viewer: ViewerDe
     return [RunOut.model_validate(run) for run in runs]
 
 
+@dataclass
+class _ProgressPoll:
+    """One poll per active lecture per API process. The last subscriber owns its lifetime."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    event: ProgressEvent | None = None
+    expires: float = 0
+
+    async def read(
+        self, maker: async_sessionmaker[AsyncSession], temporal: Client, lecture_id: uuid.UUID
+    ) -> ProgressEvent:
+        async with self.lock:
+            if self.event is not None and time.monotonic() < self.expires:
+                return self.event
+            event = await _progress_event(maker, temporal, lecture_id)
+            # A new stream after a restart must never terminate on an earlier run's outcome.
+            self.event = event if event.progress and event.progress.status == "running" else None
+            self.expires = time.monotonic() + 1
+            return event
+
+
 @router.get(
     "/{lecture_id}/events",
     response_class=StreamingResponse,
@@ -187,12 +212,19 @@ async def events(
 ) -> StreamingResponse:
     """Server-sent events: one JSON ProgressEvent per change, until the run finishes."""
     await lecture_or_404(session, lecture_id, viewer)
+    # This request can outlive the entire workflow. Release its authorization connection
+    # before the first poll, which needs a connection of its own even with a one-slot pool.
+    await session.close()
     sessionmaker: async_sessionmaker[AsyncSession] = request.app.state.sessionmaker
+    if not hasattr(request.app.state, "progress_polls"):
+        request.app.state.progress_polls = WeakValueDictionary()
+    polls: WeakValueDictionary[uuid.UUID, _ProgressPoll] = request.app.state.progress_polls
+    poll = polls.setdefault(lecture_id, _ProgressPoll())
 
     async def stream() -> AsyncIterator[str]:
         last = None
         while not await request.is_disconnected():
-            event = await _progress_event(sessionmaker, temporal, lecture_id)
+            event = await poll.read(sessionmaker, temporal, lecture_id)
             data = event.model_dump_json()
             if data != last:
                 yield f"data: {data}\n\n"
@@ -225,17 +257,19 @@ async def _progress_event(
 ) -> ProgressEvent:
     async with sessionmaker() as session:
         # Who may watch was checked when the stream opened.
-        lecture = await session.get(Lecture, lecture_id)
-        if lecture is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Lecture not found.")
-        run = await session.scalar(
-            select(PipelineRun)
-            .where(PipelineRun.lecture_id == lecture_id)
+        result = await session.execute(
+            select(Lecture.status, PipelineRun)
+            .outerjoin(PipelineRun, PipelineRun.lecture_id == Lecture.id)
+            .where(Lecture.id == lecture_id)
             .order_by(PipelineRun.started_at.desc())
             .limit(1)
         )
+        row = result.one_or_none()
+        if row is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Lecture not found.")
+        lecture_status, run = row
     if run is None:
-        return ProgressEvent(lecture_status=lecture.status, run_id=None, progress=None)
+        return ProgressEvent(lecture_status=lecture_status, run_id=None, progress=None)
     progress = Progress(
         status=run.status.value,
         done=[StageInfo.model_validate(info) for info in run.stages],
@@ -253,4 +287,4 @@ async def _progress_event(
             fresh = await _progress_event(sessionmaker, temporal, lecture_id, ask_workflow=False)
             if fresh.progress is not None and fresh.progress.status != "running":
                 return fresh
-    return ProgressEvent(lecture_status=lecture.status, run_id=run.id, progress=progress)
+    return ProgressEvent(lecture_status=lecture_status, run_id=run.id, progress=progress)

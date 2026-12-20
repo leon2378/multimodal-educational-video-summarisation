@@ -29,6 +29,8 @@ async def readyz(session: SessionDep, storage: StorageDep, response: Response) -
     except Exception:
         logger.warning("readiness: database check failed", exc_info=True)
         checks["database"] = "error"
+    finally:
+        await session.close()
     try:
         await run_in_threadpool(storage.ping)
         checks["storage"] = "ok"
