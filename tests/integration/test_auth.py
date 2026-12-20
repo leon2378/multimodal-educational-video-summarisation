@@ -18,7 +18,7 @@ import jwt
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from lecture_api import quotas
 from lecture_api.auth import TokenVerifier, Viewer, get_verifier, get_viewer
@@ -152,19 +152,31 @@ def test_courses_and_search_cover_only_what_the_caller_may_read(api: TestClient)
 
 
 def test_covers_include_only_readable_ready_lectures_with_slides(
-    api: TestClient, signed: Settings
+    api: TestClient, signed: Settings, request: pytest.FixtureRequest
 ) -> None:
     alice = who("alice")
     public = new_lecture(api, "admin")["id"]
     private = new_lecture(api, alice)["id"]
     empty = new_lecture(api, alice)["id"]
+    ids = [uuid.UUID(key) for key in (public, private, empty)]
+
+    async def cleanup() -> None:
+        # The demo export reads every public, ready lecture in the shared test database.
+        # These synthetic decks have no source video to export.
+        engine = create_engine(signed)
+        try:
+            async with create_sessionmaker(engine).begin() as session:
+                await session.execute(delete(Lecture).where(Lecture.id.in_(ids)))
+        finally:
+            await engine.dispose()
+
+    request.addfinalizer(lambda: asyncio.run(cleanup()))
     api.patch(f"/v1/lectures/{public}", json={"visibility": "public"}, headers=as_("admin"))
 
     async def seed() -> None:
         engine = create_engine(signed)
         try:
             async with create_sessionmaker(engine).begin() as session:
-                ids = [uuid.UUID(key) for key in (public, private, empty)]
                 await session.execute(
                     update(Lecture).where(Lecture.id.in_(ids)).values(status=LectureStatus.READY)
                 )
