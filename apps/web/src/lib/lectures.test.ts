@@ -35,6 +35,52 @@ describe("listLectures", () => {
   });
 });
 
+describe("prefetchSlides", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function setup(expires: number) {
+    const image_url = `https://storage.test/slide.jpg?X-Amz-Expires=${expires}&X-Amz-Signature=test`;
+    const fetch = vi.fn(async () => Response.json([{ image_url }]));
+    vi.stubGlobal("fetch", fetch);
+    vi.resetModules();
+    const { prefetchSlides } = await import("./queries");
+    const client = new QueryClient();
+    const card: Lecture = { ...lecture("a"), status: "ready", updated_at: "2026-01-01T00:00:00Z" };
+    return { client, card, fetch, prefetchSlides };
+  }
+
+  it("shares a deck until a new revision and keeps the new cover cached", async () => {
+    const { client, card, fetch, prefetchSlides } = await setup(3600);
+    client.setQueryData(lectureKey(card.id), card);
+    await prefetchSlides(client, card);
+    await prefetchSlides(client, card);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const newer = { ...card, updated_at: "2026-01-02T00:00:00Z" };
+    const cover = lectureKey(card.id, "cover", newer.updated_at);
+    client.setQueryData(cover, { url: "/cover" });
+    await prefetchSlides(client, newer);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(client.getQueryData(lectureKey(card.id))).toBeUndefined();
+    expect(client.getQueryData(cover)).toEqual({ url: "/cover" });
+  });
+
+  it.each([[90, 45_000], [7200, 1_800_000]])("refreshes a %i-second signature on navigation", async (ttl, limit) => {
+    const { client, card, fetch, prefetchSlides } = await setup(ttl);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    await prefetchSlides(client, card);
+    vi.setSystemTime(start + limit - 1);
+    await prefetchSlides(client, card);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(start + limit);
+    await prefetchSlides(client, card);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("deleteLecture", () => {
   afterEach(() => vi.unstubAllGlobals());
 

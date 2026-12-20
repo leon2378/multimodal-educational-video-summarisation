@@ -112,7 +112,9 @@ and asks for a new URL once if the image fails to load.
 The counts cover slide metadata for MIT 6.0001 Lectures 1, 3, 6, 10 and 12. The lecture
 list and the five JPEG downloads are unchanged. Opening a ready lecture now starts its
 full deck request during navigation. For Lecture 10 this adds one request and 29,757
-bytes on the first visit from the library. The player can reuse the deck on repeat visits.
+bytes on the first visit from the library. Repeat visits reuse the deck for the same
+lecture revision. On navigation, signed slide links refresh after half their lifetime
+or 30 minutes, whichever comes first. A new revision also refreshes notes and transcript.
 
 In 11 local Chrome visits per version, median time from navigation to all five loaded
 covers fell from 342 to 262 ms. Time from clicking Lecture 10 to seeing its slide count

@@ -117,7 +117,15 @@ async function testCovers(page) {
       if (batches.length === 1) urls[id] = "data:image/gif;base64,AAAA";
       return route.fulfill({ headers, json: { urls, expires_in_s: 3600 } });
     }
-    if (url.pathname.endsWith("/slides")) decks.push(url.pathname);
+    if (url.pathname.endsWith("/slides")) {
+      decks.push(url.pathname);
+      const slides = [1, 2].map((n) => ({
+        slide_id: n, image_url: image, title: "Frame " + n, first_seen_s: n * 5,
+        spans: [{ start_s: n * 5, end_s: n * 5 + 5 }], text_parts: [], latex_not_in_text: [],
+        text: "", latex: [], figure_description: "", code: "", reader: "ocr",
+      }));
+      return route.fulfill({ headers, json: slides });
+    }
     return route.fallback();
   });
 
@@ -132,6 +140,10 @@ async function testCovers(page) {
   assert.deepEqual(decks, []);
   await Promise.all([page.waitForResponse(`**/${id}/slides`), link(cards[0]).click()]);
   await page.getByText(notes.tldr).waitFor();
+  await page.getByRole("button", { name: /^Frame 2, from / }).waitFor();
+  await page.goBack();
+  await link(cards[0]).click();
+  await page.getByRole("button", { name: /^Frame 2, from / }).waitFor();
   assert.deepEqual(decks, [`/v1/lectures/${id}/slides`]);
 }
 
