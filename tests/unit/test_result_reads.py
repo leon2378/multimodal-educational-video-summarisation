@@ -6,12 +6,12 @@ import uuid
 from unittest.mock import Mock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from lecture_api.auth import ANONYMOUS, LOCAL
-from lecture_api.routes import results
+from lecture_api.routes import lectures, results
 from lecture_core.models import Lecture, SlideRow, Visibility
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage
@@ -81,3 +81,29 @@ def test_inaccessible_slides_never_get_signed() -> None:
     assert caught.value.status_code == 404
     session.scalars.assert_not_awaited()
     storage.presign_get.assert_not_called()
+
+
+def test_cover_signing_uses_one_worker_after_one_read_and_releases_the_session() -> None:
+    ids = [uuid.uuid4() for _ in range(3)]
+    session = Mock(spec=AsyncSession)
+    session.execute.return_value = [(ids[0], "a.jpg"), (ids[1], None), (ids[2], "b.jpg")]
+    storage = Mock(spec=ObjectStorage)
+    main_thread = threading.get_ident()
+
+    def sign(key: str, expires_in_s: int) -> str:
+        session.close.assert_awaited_once()
+        assert threading.get_ident() != main_thread
+        return f"{key}?expires={expires_in_s}"
+
+    storage.presign_get.side_effect = sign
+    with patch.object(lectures, "run_in_threadpool", wraps=run_in_threadpool) as dispatch:
+        covers = asyncio.run(
+            lectures.lecture_covers(
+                ids, session, ANONYMOUS, storage, Settings(upload_url_ttl_s=90), Response()
+            )
+        )
+    session.execute.assert_awaited_once()
+    dispatch.assert_awaited_once()
+    assert covers.expires_in_s == 90
+    assert covers.urls == {ids[0]: "a.jpg?expires=90", ids[2]: "b.jpg?expires=90"}
+    assert storage.presign_get.call_count == 2

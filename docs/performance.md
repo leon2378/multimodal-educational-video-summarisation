@@ -93,6 +93,34 @@ k6 run -e LECTURE_ID="$LECTURE_ID" -e CLIENTS=4 -e P95_MS=2500 ml/bench/search.j
 This optional script uses only the API on 127.0.0.1. It cycles through the 33 questions
 three times and checks all 99 requests for non-empty hits. Its p95 spans the whole run.
 
+## Library covers
+
+Library and course cards request a cover when a ready lecture comes within 300 pixels
+of the viewport. Cards requested together share a `GET /v1/lectures/covers` call with
+up to 100 repeated `lecture_id` parameters. The API selects the first image by slide ID
+for each readable, ready lecture in one query. It omits missing or unavailable covers.
+The client caches the result per lecture, refreshes stale links on remount or focus,
+and asks for a new URL once if the image fails to load.
+
+| Five visible cards | Full decks at `d15cedc` | Covers |
+|---|---:|---:|
+| Metadata requests | 5 | 1 |
+| Database reads | 10 | 1 |
+| Signed URLs | 163 | 5 |
+| Uncompressed response bytes | 221,664 | 2,080 |
+
+The counts cover slide metadata for MIT 6.0001 Lectures 1, 3, 6, 10 and 12. The lecture
+list and the five JPEG downloads are unchanged. Opening a ready lecture now starts its
+full deck request during navigation. For Lecture 10 this adds one request and 29,757
+bytes on the first visit from the library. Repeat visits reuse the deck for the same
+lecture revision. On navigation, signed slide links refresh after half their lifetime
+or 30 minutes, whichever comes first. A new revision also refreshes notes and transcript.
+
+In 11 local Chrome visits per version, median time from navigation to all five loaded
+covers fell from 342 to 262 ms. Time from clicking Lecture 10 to seeing its slide count
+rose from 54 to 65 ms. These runs used production web builds, local SQLite fixtures,
+saved JPEGs and mocked ancillary endpoints. Network and storage latency will vary.
+
 ## Reprocessing a lecture
 
 An exact embedding cache hit still uses the original timeline key. When the timeline

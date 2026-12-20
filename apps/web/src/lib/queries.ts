@@ -1,9 +1,10 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { API_URL, ApiError, type Lecture, type ProgressEvent, api, unwrap } from "./api";
+import { requestCover } from "./covers";
 import type { Scope } from "./scope";
 import { streamEvents } from "./stream";
 
@@ -16,9 +17,9 @@ export const scopeKey = (scope: Scope, ...rest: string[]) =>
   scope.kind === "lecture" ? lectureKey(scope.id, ...rest) : courseKey(scope.id, ...rest);
 const path = (id: string) => ({ params: { path: { lecture_id: id } } });
 
-/** Presigned storage URLs last an hour: refetching sooner only makes images load again. */
+/** Refresh signed images on remount or focus after half their lifetime, at most 30 minutes. */
 const PRESIGNED = 30 * 60 * 1000;
-/** Results change only when a lecture is processed again, which invalidates its queries. */
+const imageFreshness = (seconds: number) => Math.min(PRESIGNED, seconds * 500);
 const RESULTS = 10 * 60 * 1000;
 
 /** Filtering, counts and the command palette need every visible lecture. */
@@ -62,27 +63,56 @@ export function useMedia(id: string, enabled: boolean) {
   });
 }
 
-export function useTranscript(id: string, enabled: boolean, preview: string | null = null) {
+export function useTranscript(id: string, enabled: boolean, revision?: string) {
   return useQuery({
-    queryKey: preview ? key(id, "transcript", preview) : key(id, "transcript"),
+    queryKey: key(id, "transcript", revision ?? ""),
     queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/transcript", path(id))),
     enabled,
     staleTime: RESULTS,
   });
 }
 
-export function useSlides(id: string, enabled: boolean, preview: string | null = null) {
+export function useCover(lecture: Lecture, enabled: boolean) {
   return useQuery({
-    queryKey: preview ? key(id, "slides", preview) : key(id, "slides"),
-    queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/slides", path(id))),
+    queryKey: key(lecture.id, "cover", lecture.updated_at),
+    queryFn: ({ signal }) => requestCover(lecture.id, signal),
     enabled,
-    staleTime: PRESIGNED,
+    staleTime: (query) => imageFreshness(query.state.data?.expiresInS ?? 0),
   });
 }
 
-export function useNotes(id: string, enabled: boolean, preview: string | null = null) {
+function slideQuery(id: string, revision?: string) {
+  return queryOptions({
+    queryKey: key(id, "slides", revision ?? ""),
+    queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/slides", path(id))),
+    staleTime: (query) => {
+      // The server signs every slide in a deck with the same S3 lifetime.
+      const url = query.state.data?.[0]?.image_url;
+      const ttl = url && new URLSearchParams(url.split("?")[1]).get("X-Amz-Expires");
+      return ttl && Number.isFinite(Number(ttl)) ? imageFreshness(Number(ttl)) : PRESIGNED;
+    },
+  });
+}
+
+/** Start the player request on navigation so it overlaps the page load. */
+export function prefetchSlides(client: QueryClient, lecture: Lecture) {
+  if (lecture.status !== "ready") return;
+  // A card may have refreshed after another tab reprocessed this lecture.
+  const detail = key(lecture.id);
+  const cached = client.getQueryData<Lecture>(detail);
+  if (cached && cached.updated_at !== lecture.updated_at) {
+    client.removeQueries({ queryKey: detail, exact: true });
+  }
+  return client.prefetchQuery(slideQuery(lecture.id, lecture.updated_at));
+}
+
+export function useSlides(id: string, enabled: boolean, revision?: string) {
+  return useQuery({ ...slideQuery(id, revision), enabled });
+}
+
+export function useNotes(id: string, enabled: boolean, revision?: string) {
   return useQuery({
-    queryKey: preview ? key(id, "notes", preview) : key(id, "notes"),
+    queryKey: key(id, "notes", revision ?? ""),
     queryFn: async () => unwrap(await api.GET("/v1/lectures/{lecture_id}/notes", path(id))),
     enabled,
     staleTime: RESULTS,

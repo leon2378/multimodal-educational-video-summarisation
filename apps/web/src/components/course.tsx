@@ -40,7 +40,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { refusal } from "@/lib/access";
 import { ApiError, api, ensureOk } from "@/lib/api";
 import { coverGradient, formatDuration, pluralise } from "@/lib/format";
-import { useCourse } from "@/lib/queries";
+import { prefetchSlides, useCourse } from "@/lib/queries";
 import { type Open, lectureHref } from "@/lib/scope";
 import { ConceptMap } from "./review";
 import { formatTime } from "@/lib/timeline";
@@ -191,6 +191,7 @@ export function CourseView({ id }: { id: string }) {
                   <li key={lecture.id} className="group/card relative">
                     <Link
                       href={lectureHref(lecture.id)}
+                      onNavigate={() => prefetchSlides(queryClient, lecture)}
                       className={cn(
                         "group flex items-center gap-4 rounded-xl border bg-card p-2.5 shadow-xs transition hover:border-primary/40 hover:shadow-md",
                         // Room for its menu.

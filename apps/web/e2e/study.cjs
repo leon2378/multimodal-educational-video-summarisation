@@ -92,7 +92,59 @@ async function test(page) {
   assert.deepEqual(await page.getByText(/^Topic \d$/).allTextContents(), ["Topic 1", "Topic 2"]);
   await page.getByRole("tab", { name: "Quiz" }).click();
   await page.getByText(/Flashcards · 1 due/).waitFor();
+  await testCovers(page);
   assert.deepEqual(errors, []);
+}
+
+async function testCovers(page) {
+  // The last ready card starts well beyond the viewport and its 300px preload margin.
+  const cards = Array.from({ length: 24 }, (_, i) => ({
+    ...lecture, id: id.slice(0, -2) + String(i + 1).padStart(2, "0"), title: "Lecture " + (i + 1),
+    status: i < 2 || i === 23 ? "ready" : "processing",
+  }));
+  const batches = [], decks = [];
+  const image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+  await page.route("http://localhost:8000/v1/**", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const url = new URL(route.request().url());
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    if (url.pathname === "/v1/lectures") return route.fulfill({ headers, json: cards });
+    if (url.pathname === "/v1/lectures/covers") {
+      const ids = url.searchParams.getAll("lecture_id");
+      batches.push(ids.sort());
+      const urls = Object.fromEntries(ids.map((key) => [key, image]));
+      // Simulate an expired link. Only the affected card should ask for a new URL.
+      if (batches.length === 1) urls[id] = "data:image/gif;base64,AAAA";
+      return route.fulfill({ headers, json: { urls, expires_in_s: 3600 } });
+    }
+    if (url.pathname.endsWith("/slides")) {
+      decks.push(url.pathname);
+      const slides = [1, 2].map((n) => ({
+        slide_id: n, image_url: image, title: "Frame " + n, first_seen_s: n * 5,
+        spans: [{ start_s: n * 5, end_s: n * 5 + 5 }], text_parts: [], latex_not_in_text: [],
+        text: "", latex: [], figure_description: "", code: "", reader: "ocr",
+      }));
+      return route.fulfill({ headers, json: slides });
+    }
+    return route.fallback();
+  });
+
+  await page.goto("http://127.0.0.1:3000/");
+  const link = (card) => page.locator(`a[href="/lectures/${card.id}"]`);
+  const loaded = (card) => link(card).locator(`img[src="${image}"]`).waitFor();
+  await Promise.all([loaded(cards[0]), loaded(cards[1])]);
+  assert.deepEqual(batches, [[id, cards[1].id], [id]]);
+  await link(cards.at(-1)).scrollIntoViewIfNeeded();
+  await loaded(cards.at(-1));
+  assert.deepEqual(batches.slice(2), [[cards.at(-1).id]]);
+  assert.deepEqual(decks, []);
+  await Promise.all([page.waitForResponse(`**/${id}/slides`), link(cards[0]).click()]);
+  await page.getByText(notes.tldr).waitFor();
+  await page.getByRole("button", { name: /^Frame 2, from / }).waitFor();
+  await page.goBack();
+  await link(cards[0]).click();
+  await page.getByRole("button", { name: /^Frame 2, from / }).waitFor();
+  assert.deepEqual(decks, [`/v1/lectures/${id}/slides`]);
 }
 
 (async () => {

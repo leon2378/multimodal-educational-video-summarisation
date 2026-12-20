@@ -67,6 +67,11 @@ def test_upload_process_and_read_results(
     image = httpx2.get(slides[0]["image_url"])
     assert image.status_code == 200
     assert image.content[:3] == b"\xff\xd8\xff"  # a JPEG, served straight from storage
+    covers = client.get("/v1/lectures/covers", params={"lecture_id": lecture_id})
+    assert covers.status_code == 200, covers.text
+    cover = httpx2.get(covers.json()["urls"][lecture_id])
+    assert cover.status_code == 200
+    assert cover.content == image.content
 
     # Indexed for search before it was marked ready.
     search = client.get("/v1/search", params={"q": "big O notation", "lecture_id": lecture_id})

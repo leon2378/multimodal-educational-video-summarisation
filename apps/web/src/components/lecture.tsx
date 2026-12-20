@@ -108,9 +108,11 @@ export function LectureView({ id, start }: { id: string; start?: number }) {
   const preview = status === "processing" && progress?.progress?.status === "running"
     && progress.progress.done.some((item) => item.stage === "save") ? progress.run_id : null;
   const study = ready || Boolean(preview);
-  const transcript = useTranscript(id, study, preview);
-  const slides = useSlides(id, study, preview);
-  const notes = useNotes(id, study, preview);
+  // Keep the deck and its study materials together, with a separate key for in-progress runs.
+  const revision = preview ?? lecture.data?.updated_at;
+  const transcript = useTranscript(id, study, revision);
+  const slides = useSlides(id, study, revision);
+  const notes = useNotes(id, study, revision);
   useDocumentTitle(lecture.data?.title);
 
   const video = useRef<HTMLVideoElement>(null);
