@@ -142,6 +142,14 @@ class AnswerLLM:
         if outline is not None and outline.chapters:
             parts.append(render_outline(outline, refs))
         parts.append(f"<question>{_text(question)}</question>")
+        if refs:
+            # Keep this next to the question, even after a long outline. An example
+            # ID here could be copied as a citation to an unrelated speech line.
+            parts.append(
+                "Cite each point with the supplied identifiers, even in a short answer. "
+                "Prefer the speech that explains it. If the lecture does not cover the "
+                "question, say so without citations."
+            )
         agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
@@ -194,8 +202,15 @@ def _passage_blocks(passages: Sequence[Passage], refs: dict[str, str] | None) ->
         if passage.chapter:
             attrs.append(f"chapter={attr(passage.chapter)}")
         prefix = f"{passage.label} " if passage.label else ""
-        speech: list[str] = []
-        cite = ""
+        lines = [" ".join(["<passage", *attrs]) + ">"]
+        if passage.slide is not None:
+            key = (passage.lecture_id, passage.slide.slide_id)
+            if key in slides:
+                lines.append(f'<slide ref="{slides[key]}"/>')
+            elif slide := render_slide(passage.slide):
+                slides[key] = len(slides) + 1
+                lines.append(f'<slide id="{slides[key]}">\n{slide}\n</slide>')
+        lines.append("<speech>")
         for sentence in passage.sentences:
             time = format_timestamp(sentence.start_s)
             if refs is None:
@@ -204,20 +219,8 @@ def _passage_blocks(passages: Sequence[Passage], refs: dict[str, str] | None) ->
                 ref = f"S{len(refs) + 1}"
                 refs[ref] = time
                 marker = f"{time} [{ref}]"
-                # Share slide text across appearances, but link each to its own first line.
-                if not speech:
-                    cite = f' cite="[{ref}]"'
-            speech.append(f"{marker} {_text(sentence.text)}")
-
-        lines = [" ".join(["<passage", *attrs]) + ">"]
-        if passage.slide is not None:
-            key = (passage.lecture_id, passage.slide.slide_id)
-            if key in slides:
-                lines.append(f'<slide ref="{slides[key]}"{cite}/>')
-            elif slide := render_slide(passage.slide):
-                slides[key] = len(slides) + 1
-                lines.append(f'<slide id="{slides[key]}"{cite}>\n{slide}\n</slide>')
-        lines += ["<speech>", *speech, "</speech>", "</passage>"]
+            lines.append(f"{marker} {_text(sentence.text)}")
+        lines += ["</speech>", "</passage>"]
         yield "\n".join(lines)
 
 
