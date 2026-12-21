@@ -12,12 +12,14 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, TimeoutType
+from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from lecture_core.processing import (
         CANCEL_SIGNAL,
         PROGRESS_QUERY,
+        QUEUE_ASR_CACHE,
         QUEUE_CPU,
         QUEUE_GPU,
         QUEUE_LLM,
@@ -42,6 +44,7 @@ with workflow.unsafe.imports_passed_through():
         StageOutcome,
         StageRef,
         TimelineInput,
+        TranscriptLookup,
     )
 
 # Bad input (not a video, no audio, a link that can't be downloaded) fails the run at once
@@ -251,11 +254,38 @@ class ProcessLecture:
     ) -> StageRef:
         if label in self._revisions:
             arg = arg.model_copy(update={"revision": self._revisions[label]})
-        outcome = await self._step(
-            [label], activity, arg, StageOutcome, queue, minutes, heartbeat_minutes
-        )
+        outcome = None
+        if label == "asr" and workflow.patched("asr-cache-lookup-v1"):
+            outcome = await self._cached_transcript(arg)
+        if outcome is None:
+            # Another job may have filled the cache while this one waited for inference.
+            # The regular activity checks again, including when replaying old workflows.
+            outcome = await self._step(
+                [label], activity, arg, StageOutcome, queue, minutes, heartbeat_minutes
+            )
         self._progress.done.append(outcome.info)
         return outcome.ref
+
+    async def _cached_transcript(self, audio: StageInput) -> StageOutcome | None:
+        try:
+            lookup = await self._step(
+                ["asr"],
+                "lookup_transcript",
+                audio,
+                TranscriptLookup,
+                QUEUE_ASR_CACHE,
+                minutes=1,
+                schedule_to_start_timeout=timedelta(seconds=5),
+            )
+        except ActivityError as error:
+            # During a rolling upgrade the old speech worker only polls the GPU queue.
+            if (
+                isinstance(error.cause, TemporalTimeoutError)
+                and error.cause.type == TimeoutType.SCHEDULE_TO_START
+            ):
+                return None
+            raise
+        return lookup.hit
 
     async def _step[T](
         self,
@@ -266,6 +296,7 @@ class ProcessLecture:
         queue: str,
         minutes: int,
         heartbeat_minutes: int | None = None,
+        schedule_to_start_timeout: timedelta | None = None,
     ) -> T:
         # Replacement of the index is the commit point. Once started, always finish it.
         if self._run_id in self._stops and activity != "finish_run":
@@ -277,6 +308,7 @@ class ProcessLecture:
                 arg,
                 result_type=result_type,
                 task_queue=queue,
+                schedule_to_start_timeout=schedule_to_start_timeout,
                 start_to_close_timeout=timedelta(minutes=minutes),
                 heartbeat_timeout=(
                     timedelta(minutes=heartbeat_minutes) if heartbeat_minutes else None

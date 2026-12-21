@@ -26,6 +26,7 @@ deleted after, with uploads transcribed on GPUs in Modal.
                                          Postgres ◄───┼────────────────┤
                                                       │                └─► TEI (embeddings, GPU) ─► Qdrant
                                                       ├─ llm queue ─► CPU worker (Gemini calls)
+                                                      ├─ asr-cache ─► GPU worker (read transcript)
                                                       └─ gpu queue ─► GPU worker (speech, 1 at a time)
 
  client ── GET /v1/search ─► FastAPI ─► TEI (query embedding) + BM25 ─► Qdrant ─► TEI reranker (GPU)
@@ -154,10 +155,10 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
    `ProcessLecture` workflow, with workflow id `process-{lecture_id}`. While a run is in progress,
    asking again returns that run; a partial unique index keeps it to one running run per lecture.
 2. The workflow runs each stage as an activity on its queue: `cpu` (probe, audio, slides, OCR,
-   timeline, notes assembly, embedding and indexing for search, saving), `gpu` (speech
-   recognition, one activity at a time for a 6 GB card, with heartbeats) and `llm` (slide
-   reading, chapters, notes drafts). Speech recognition runs in parallel with the slides
-   (detection, OCR, then reading), and embedding in parallel with the notes.
+   timeline, notes assembly, embedding and indexing for search, saving), `asr-cache`
+   (transcript lookup), `gpu` (speech recognition, one activity at a time with heartbeats)
+   and `llm` (slide reading, chapters, notes drafts). Speech recognition runs in parallel
+   with the slides (detection, OCR, then reading), and embedding in parallel with the notes.
 3. Activities hand each other stage-cache refs, never payloads: a 51-minute transcript with word
    timings can pass Temporal's 2 MB limit. Results and files live in the stage cache in object
    storage, so a retried activity, or a re-run with one prompt changed, reuses everything else.
@@ -170,6 +171,18 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
 
 Results: `GET /v1/lectures/{id}/transcript`, `/slides` (with presigned image URLs), `/timeline`
 and `/notes`, plus `/runs` for each run's stage timings and LLM usage.
+
+The worker serving `gpu` also polls `asr-cache` automatically. Its dedicated lookup thread uses
+the configured transcriber's model ID and resolved parameters, the audio key and any ASR
+revision. All workers sharing those queues should use the same model and settings. A hit
+returns a validated transcript reference while the inference slot can stay busy. A miss
+schedules the original activity, which checks again in case another job finished in the
+meantime. Only the activity returning the reference records an ASR stage.
+
+For upgrades, start the new speech worker first and drain old workflow pollers before
+starting new workflows. The workflow patch preserves replay of earlier histories. If no
+worker picks up the lookup within five seconds, the workflow uses the original speech queue.
+Storage and validation errors still follow normal activity retries.
 
 ### Search (Phase 3a)
 

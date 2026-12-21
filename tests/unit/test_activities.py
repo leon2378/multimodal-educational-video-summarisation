@@ -1,15 +1,62 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from lecture_core.processing import StageInfo
-from lecture_core.storage import ObjectStorage
+from lecture_core.storage import LocalStorage, ObjectStorage
+from lecture_core.timeline import Transcript
 from lecture_llm.agents import LectureLLM, Prompts, Usage
+from lecture_perception.asr import FasterWhisperTranscriber, ModalTranscriber, WhisperConfig
+from lecture_pipeline.cache import StageCache, StageSpec, artifact_path
 from lecture_pipeline.temporal.activities import PipelineActivities, Resources, spent_usd
-from tests.unit.fakes import FakeLLM
+from lecture_pipeline.temporal.contracts import StageRef
+from tests.unit.fakes import TRANSCRIPT, FakeLLM
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts" / "pipeline"
+
+
+def test_transcript_lookup_reuses_existing_keys_without_reading_audio(tmp_path: Path) -> None:
+    config = WhisperConfig("unused", "model@v1", device="cuda")
+    model = FasterWhisperTranscriber(config)
+    store = LocalStorage(tmp_path)
+    storage = Mock(spec=ObjectStorage, wraps=store)
+    worker = PipelineActivities(Resources(storage=storage, media_dir=tmp_path, transcriber=model))
+    audio = StageRef(stage="audio", key="input")
+    spec = StageSpec("asr", "1", model=model.model_id, params=model.cache_params())
+    inputs = {"audio": audio.key}
+    original = StageCache(store).run(spec, inputs, Transcript, lambda _: TRANSCRIPT)
+
+    hit = worker.lookup_transcript(audio).hit
+    assert hit is not None
+    assert hit.info.cached
+    assert hit.info.stage == "asr"
+    assert hit.ref == StageRef(stage="asr", key=original.key)
+    storage.get_bytes.assert_called_once_with(artifact_path("asr", original.key))
+    assert worker.lookup_transcript(StageRef(stage="audio", key="other")).hit is None
+
+    refresh = audio.model_copy(update={"revision": "new"})
+    assert worker.lookup_transcript(refresh).hit is None
+    revised = StageCache(store, "new").run(spec, inputs, Transcript, lambda _: TRANSCRIPT)
+    retry = worker.lookup_transcript(refresh).hit
+    assert retry is not None
+    assert retry.ref.key == revised.key != original.key
+    worker.resources.transcriber = ModalTranscriber(config)
+    assert worker.lookup_transcript(audio).hit is not None
+    for changed in (
+        replace(config, model_id="model@v2"),
+        replace(config, device="cpu"),
+        replace(config, compute_type="float16"),
+        replace(config, language="en"),
+        replace(config, batch_size=16),
+        replace(config, beam_size=1),
+        replace(config, vad=False),
+    ):
+        worker.resources.transcriber = FasterWhisperTranscriber(changed)
+        assert worker.lookup_transcript(audio).hit is None
+    storage.put_bytes.assert_not_called()
 
 
 def test_each_activity_thread_has_its_own_llm_client(tmp_path: Path) -> None:

@@ -66,6 +66,7 @@ from lecture_pipeline.temporal.contracts import (
     StageOutcome,
     StageRef,
     TimelineInput,
+    TranscriptLookup,
 )
 from lecture_rag.encoders import ChunkEmbeddings, DenseEncoder, SparseEncoder
 from lecture_rag.index import SearchIndex
@@ -326,13 +327,32 @@ class PipelineActivities:
             if lecture is not None:
                 lecture.status = LectureStatus.FAILED
 
-    # GPU queue
+    # Speech worker. Only the transcribe activity may run inference.
 
-    @activity.defn(name="transcribe")
-    def transcribe(self, audio: StageRef) -> StageOutcome:
+    def _transcriber(self) -> Transcriber:
         transcriber = self.resources.transcriber
         if transcriber is None:
             raise ApplicationError("this worker has no speech model", non_retryable=True)
+        return transcriber
+
+    @activity.defn(name="lookup_transcript")
+    def lookup_transcript(self, audio: StageRef) -> TranscriptLookup:
+        """Use the speech worker's resolved settings without opening the audio or model."""
+        started = time.monotonic()
+        result = self._context(audio).cache.get(
+            stages.transcription_spec(self._transcriber()), {"audio": audio.key}, Transcript
+        )
+        if result is None:
+            # Only the eventual transcription counts as a stage on a miss.
+            return TranscriptLookup(hit=None)
+        info = StageInfo(stage="asr", seconds=time.monotonic() - started, cached=True)
+        return TranscriptLookup(
+            hit=StageOutcome(ref=StageRef(stage="asr", key=result.key), info=_measured(info))
+        )
+
+    @activity.defn(name="transcribe")
+    def transcribe(self, audio: StageRef) -> StageOutcome:
+        transcriber = self._transcriber()
         audio_result = self._load(audio, stages.AudioArtifact)
         # Heartbeats let Temporal tell a long transcription from a stuck one.
         return _outcome(

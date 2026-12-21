@@ -29,7 +29,7 @@ from temporalio.worker import ResourceBasedSlotConfig, Worker, WorkerTuner
 
 from lecture_core import telemetry
 from lecture_core.db import create_engine, create_sessionmaker
-from lecture_core.processing import QUEUE_CPU, QUEUE_GPU, QUEUE_LLM
+from lecture_core.processing import QUEUE_ASR_CACHE, QUEUE_CPU, QUEUE_GPU, QUEUE_LLM
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage
 from lecture_llm.agents import LectureLLM, Prompts
@@ -189,6 +189,17 @@ def build_workers(
             )
         )
     if QUEUE_GPU in queues:
+        # A cached lecture can finish while the sole inference slot is busy. Co-locate
+        # the lookup with the transcriber so both use the same resolved cache settings.
+        workers.append(
+            Worker(
+                client,
+                task_queue=QUEUE_ASR_CACHE,
+                activities=[activities.lookup_transcript],
+                activity_executor=ThreadPoolExecutor(1),
+                max_concurrent_activities=1,
+            )
+        )
         workers.append(
             Worker(
                 client,
@@ -234,7 +245,7 @@ async def run(queues: Sequence[str]) -> None:
     client = await connect(settings, traced_as=service if observed.enabled else None)
     resources = build_resources(queues, traced=observed.enabled)
     workers = build_workers(client, PipelineActivities(resources), queues)
-    logging.info("serving task queues: %s", ", ".join(queues))
+    logging.info("serving task queues: %s", ", ".join(worker.task_queue for worker in workers))
     try:
         await asyncio.gather(*(worker.run() for worker in workers))
     finally:

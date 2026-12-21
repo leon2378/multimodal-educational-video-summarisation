@@ -33,6 +33,10 @@ class StageOutcome(BaseModel):
     info: StageInfo
 
 
+class TranscriptLookup(BaseModel):
+    hit: StageOutcome | None
+
+
 class IngestOutcome(BaseModel):
     video_sha256: str
     probe: StageRef
