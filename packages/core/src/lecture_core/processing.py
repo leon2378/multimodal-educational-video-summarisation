@@ -20,6 +20,7 @@ RefreshStage = Literal[
 # and LLM calls get their own queue so rate limits never block media work.
 QUEUE_CPU = "cpu"
 QUEUE_GPU = "gpu"
+QUEUE_ASR_CACHE = "asr-cache"
 QUEUE_LLM = "llm"
 
 

@@ -124,6 +124,10 @@ def audio(ctx: Context, video: Path, video_sha256: str) -> StageResult[AudioArti
     return ctx.cache.run(spec, {"video": video_sha256}, AudioArtifact, compute)
 
 
+def transcription_spec(transcriber: Transcriber) -> StageSpec:
+    return StageSpec("asr", "1", model=transcriber.model_id, params=transcriber.cache_params())
+
+
 def transcribe(
     ctx: Context,
     audio: StageResult[AudioArtifact],
@@ -134,8 +138,7 @@ def transcribe(
         audio_bytes = _require(ctx.store, audio.output.key)
         return transcriber.transcribe(io.BytesIO(audio_bytes), on_progress)
 
-    spec = StageSpec("asr", "1", model=transcriber.model_id, params=transcriber.cache_params())
-    return ctx.cache.run(spec, {"audio": audio.key}, Transcript, compute)
+    return ctx.cache.run(transcription_spec(transcriber), {"audio": audio.key}, Transcript, compute)
 
 
 def slides(

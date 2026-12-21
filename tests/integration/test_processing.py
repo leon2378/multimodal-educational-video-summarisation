@@ -25,6 +25,8 @@ from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage, source_key
 from lecture_pipeline import stages as pipeline_stages
 from tests.integration.helpers import ask, upload_lecture, wait_for
+from tests.unit.fakes import FakeTranscriber
+from tests.unit.fakes import _segment as fake_segment
 
 pytestmark = pytest.mark.integration
 
@@ -266,6 +268,51 @@ def test_stage_refresh_is_scoped_and_reused(
     assert next(s for s in latest["stages"] if s["stage"] == "embed")["cached"]
     assert client.post(f"{url}/runs/{latest['id']}/cancel").status_code == 409
     assert client.post(f"{url}/process?refresh=invalid").status_code == 422
+
+
+def test_cached_transcript_skips_busy_speech_worker(
+    processing_client: TestClient,
+    processed_lecture: str,
+    synthetic_video: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = processing_client
+    other = upload_lecture(client, synthetic_video.read_bytes(), "Forced transcription")
+    cached = f"/v1/lectures/{processed_lecture}"
+    forced = f"/v1/lectures/{other}"
+    transcript = client.get(f"{cached}/transcript").json()
+    entered, release = threading.Event(), threading.Event()
+    original = FakeTranscriber.transcribe
+
+    def pause(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(60)
+        result = original(*args, **kwargs).model_copy(deep=True)
+        result.segments[0] = fake_segment(0.2, "refreshed introduction")
+        return result
+
+    monkeypatch.setattr(FakeTranscriber, "transcribe", pause)
+    try:
+        assert client.post(f"{forced}/process?refresh=asr").status_code == 202
+        assert entered.wait(30)
+        assert client.post(f"{cached}/process?refresh=embed").status_code == 202
+        assert wait_for(client, processed_lecture, timeout_s=30)["status"] == "ready"
+        stages = client.get(f"{cached}/runs").json()[0]["stages"]
+        assert [s["cached"] for s in stages if s["stage"] == "asr"] == [True]
+        assert [s["cached"] for s in stages if s["stage"] == "embed"] == [False]
+        assert client.get(f"{cached}/transcript").json() == transcript
+    finally:
+        release.set()
+    assert wait_for(client, other)["status"] == "ready"
+    assert client.get(f"{forced}/transcript").json()[0]["text"] == "refreshed introduction"
+    assert client.post(f"{forced}/process").status_code == 202
+    assert wait_for(client, other)["status"] == "ready"
+    latest, refresh = client.get(f"{forced}/runs").json()
+    first = next(s for s in refresh["stages"] if s["stage"] == "asr")
+    again = next(s for s in latest["stages"] if s["stage"] == "asr")
+    assert not first["cached"]
+    assert again["cached"]
+    assert client.get(f"{forced}/transcript").json()[0]["text"] == "refreshed introduction"
 
 
 def test_stop_only_the_requested_run(

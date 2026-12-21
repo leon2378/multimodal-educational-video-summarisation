@@ -141,6 +141,46 @@ local bytes against their SHA-256. A link import can seed this lookup when the u
 marker matches. A different worker or a worker restart can require another download.
 The limit applies to the lookup table. Disk cleanup remains a separate operation.
 
+### Cached speech during transcription
+
+The [speech worker](architecture.md#processing-phase-2b) checks the transcript cache
+on a separate queue. It can return a hit while another lecture is transcribing.
+Inference still runs one job at a time. A miss costs an extra Temporal activity and
+storage lookup. The regular activity checks again before loading audio bytes.
+
+These local medians compare `aa13c59` with the separate queue. Each case ran three
+times with the API, Temporal, Postgres, SeaweedFS, Qdrant and test models. A forced
+transcription held the inference slot for four seconds in the busy case.
+
+| Cached lecture | Shared queue | Separate queue |
+|---|---:|---:|
+| Idle worker, request to ready | 1.62 s | 1.58 s |
+| Refresh embeddings only, request to ready | 1.62 s | 1.58 s |
+| Busy worker, request to ready | 5.22 s | 1.59 s |
+| Busy worker, ASR schedule to start | 3,818 ms | 1.9 ms |
+
+The API probe polled every 500 ms. Queue times come from Temporal history. A lookup
+on a forced miss took a median 48 ms including scheduling. Run
+`uv run pytest tests/integration/test_processing.py -k cached_transcript` with Docker
+to verify a second lecture can finish before the blocked transcription is released.
+
+In a separate local test, a fresh GPU transcription of MIT 6.0001 Lecture 10 occupied
+the slot. Five simultaneous cache hits for Lectures 1, 3, 6, 10 and 12 returned in
+a median 164 ms with the new queue, down from 49.69 s. Idle hits took 25 ms in both
+runs. This test used Temporal, local files and the speech stage alone. The blocking
+job took 49.64 s and 31.50 s respectively. Its duration varied between runs, so only
+the ability to finish **before** that job is evidence of the queue improvement.
+All five cached transcripts, word times and 254 passages matched. Offline BM25 with
+saved OCR returned identical top-five results for 165 questions, with 157 hits.
+
+Cold recognition remains expensive. Five fresh processes per device on a Core Ultra 9
+290HX Plus and RTX 5070 Laptop GPU gave median recognition times of 638 s on CPU
+and 55 s on GPU. The two series overlapped on the same machine. They used the
+pinned large-v3-turbo model, default precision per device, batch 8 and beam 5.
+Lecture 1 exceeded 5% word error on both devices (5.45% CPU, 5.49% GPU). The other
+four stayed below 3.4%, and technical term recall exceeded 98% throughout. The
+queue change keeps the speech model, settings and cache keys unchanged.
+
 ## Settings
 
 These are set in [the environment](../.env.example). Recreate the affected services after
