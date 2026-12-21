@@ -59,7 +59,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v6"),
+            answer=Prompt.load(prompts_dir, "answer.v7"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -194,15 +194,8 @@ def _passage_blocks(passages: Sequence[Passage], refs: dict[str, str] | None) ->
         if passage.chapter:
             attrs.append(f"chapter={attr(passage.chapter)}")
         prefix = f"{passage.label} " if passage.label else ""
-        lines = [" ".join(["<passage", *attrs]) + ">"]
-        if passage.slide is not None:
-            key = (passage.lecture_id, passage.slide.slide_id)
-            if key in slides:
-                lines.append(f'<slide ref="{slides[key]}"/>')
-            elif slide := render_slide(passage.slide):
-                slides[key] = len(slides) + 1
-                lines.append(f'<slide id="{slides[key]}">\n{slide}\n</slide>')
-        lines.append("<speech>")
+        speech: list[str] = []
+        cite = ""
         for sentence in passage.sentences:
             time = format_timestamp(sentence.start_s)
             if refs is None:
@@ -211,8 +204,20 @@ def _passage_blocks(passages: Sequence[Passage], refs: dict[str, str] | None) ->
                 ref = f"S{len(refs) + 1}"
                 refs[ref] = time
                 marker = f"{time} [{ref}]"
-            lines.append(f"{marker} {_text(sentence.text)}")
-        lines += ["</speech>", "</passage>"]
+                # Share slide text across appearances, but link each to its own first line.
+                if not speech:
+                    cite = f' cite="[{ref}]"'
+            speech.append(f"{marker} {_text(sentence.text)}")
+
+        lines = [" ".join(["<passage", *attrs]) + ">"]
+        if passage.slide is not None:
+            key = (passage.lecture_id, passage.slide.slide_id)
+            if key in slides:
+                lines.append(f'<slide ref="{slides[key]}"{cite}/>')
+            elif slide := render_slide(passage.slide):
+                slides[key] = len(slides) + 1
+                lines.append(f'<slide id="{slides[key]}"{cite}>\n{slide}\n</slide>')
+        lines += ["<speech>", *speech, "</speech>", "</passage>"]
         yield "\n".join(lines)
 
 

@@ -258,11 +258,18 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    - to answer the whole lecture chapter by chapter from their summaries, in as many points as
      the question asks for;
    - to take a follow-up such as "summarise it" as being about what was just discussed;
-   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v6.md`).
+   - to check enumerations against the count given by the lecturer and flag gaps
+     or ambiguous transcription instead of guessing missing items;
+   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v7.md`).
 
    The model cites speech or chapter identifiers for a single lecture. The stream resolves
    these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
    before the app displays or stores it. Unknown identifiers remain plain text.
+   For a fact visible only on a slide, the slide's `cite` attribute points to the first
+   speech line in that passage. When the slide reappears, its text is shared and the
+   link follows the new appearance. A passage without a speech line gets no such link.
+   The model should cite the specific spoken explanation when one exists. The app
+   never adds a citation to an uncited answer on the model's behalf.
 5. Every `[mm:ss]` in the answer is checked: valid if it falls inside a retrieved segment or on a
    chapter's start. The web app makes valid ones play the video and strikes the others through.
 6. The answer is saved with its sources, citations, model, tokens, time to first token and total
