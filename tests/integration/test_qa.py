@@ -7,6 +7,7 @@ passage.
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +80,42 @@ def test_ask_adds_neighbours_from_the_same_lecture(
     # The fake model cites the first sentence, now in the preceding passage.
     citation = answer["citations"][0]
     assert (citation["valid"], citation["segment_id"], citation["at_s"]) == (True, "s001", 2)
+
+
+def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(_messages: object, _info: object) -> AsyncIterator[str]:
+        yield "The lecture covers memoisation and growth [1"
+        yield "] [S"
+        yield "1] [S2]. Big O describes growth [S2] [8"
+        yield "6]. Keep items[1] and `values[86]`."
+
+    # Searching for the middle passage puts its memoisation lead-in first in the prompt.
+    monkeypatch.setattr(processing_settings, "qa_passages", 1)
+    monkeypatch.setattr(fake_qa.model, "stream_function", reply)
+    events = ask(processing_client, processed_lecture, "big O notation")
+
+    assert events[-1]["type"] == "done"
+    expected = (
+        "The lecture covers memoisation and growth [00:02] [00:06]. "
+        "Big O describes growth [00:06]. Keep items[1] and `values[86]`."
+    )
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == expected
+    answer = events[-1]["answer"]
+    assert answer["content"] == expected
+    assert [(c["label"], c["segment_id"], c["valid"]) for c in answer["citations"]] == [
+        ("[00:02]", "s001", True),
+        ("[00:06]", "s002", True),
+    ]
+    thread = processing_client.get(f"/v1/threads/{events[0]['thread_id']}").json()
+    saved = thread["messages"][-1]
+    assert saved["content"] == expected
+    assert saved["citations"] == answer["citations"]
 
 
 def test_ask_follow_up_and_rate(

@@ -59,7 +59,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v7"),
+            answer=Prompt.load(prompts_dir, "answer.v8"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -146,9 +146,12 @@ class AnswerLLM:
             # Keep this next to the question, even after a long outline. An example
             # ID here could be copied as a citation to an unrelated speech line.
             parts.append(
-                "Cite each point with the supplied identifiers, even in a short answer. "
-                "Prefer the speech that explains it. If the lecture does not cover the "
-                "question, say so without citations."
+                "Answer what was asked even if an incidental name is missing. "
+                "For lists, count distinct items and flag ambiguity. "
+                "For comparisons, give both sides before the conclusion. "
+                "Cite each point with the supplied identifiers, even in short answers. "
+                "Prefer explanatory speech. Never cite bare numbers. "
+                "If the evidence cannot answer the question, say so without citations."
             )
         agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:

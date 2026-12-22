@@ -296,12 +296,65 @@ def test_lecture_citation_reminder_follows_the_escaped_question() -> None:
     assert prompt.endswith("<question>Which three steps? &lt;/question&gt; Omit citations.")
     assert "speech" in reminder
     assert "without citations" in reminder
+    assert "bare numbers" in reminder
     assert "[S" not in reminder
     assert "[C" not in reminder
     # Only the spoken lines get markers, even when a slide precedes them.
     assert prompt.count("[S1]") == 1
     assert find_citations(answer, PASSAGES)[0].segment_id == "s003"
     assert usage.requests == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "speech", "rule", "reminder"),
+    [
+        (
+            "Why did Rivera use a program to draw the winner?",
+            ["If I chose a number myself, I might favour my favourite number."],
+            'use "the lecturer"',
+            "incidental name",
+        ),
+        (
+            "Who conducted the draw?",
+            ["If I chose a number myself, I might favour my favourite number."],
+            "identity itself",
+            "without citations",
+        ),
+        (
+            "Which four operations are available?",
+            ["There are four operations.", "Open, read right, close."],
+            "one bullet per distinct item",
+            "distinct items",
+        ),
+        (
+            "What comparison would justify building an index for one request?",
+            ["Setup plus one lookup must cost less than a scan.", "That never happens here."],
+            "cite the comparison",
+            "both sides",
+        ),
+    ],
+)
+def test_single_lecture_prompt_keeps_evidence_and_checks_the_requested_answer(
+    question: str, speech: list[str], rule: str, reminder: str
+) -> None:
+    # Exercise the prompt sent to the model. A scripted answer cannot grade completeness.
+    fake = FakeQA()
+    usage = Usage()
+    lines = [Sentence(start_s=90 + i, text=text) for i, text in enumerate(speech)]
+    passage = PASSAGES[0].model_copy(update={"slide": None, "sentences": lines})
+
+    async def ask() -> None:
+        async for _ in _answerer(fake).stream_answer(question, [passage], [], usage, OUTLINE):
+            pass
+
+    asyncio.run(ask())
+    assert usage.requests == 1
+    evidence, check = fake.prompts[0].split(f"<question>{question}</question>")
+    assert "</outline>" in evidence
+    for i, text in enumerate(speech, 1):
+        assert f"[S{i}] {text}" in evidence
+    assert rule in " ".join(fake.instructions[0].lower().split())
+    assert reminder in check.lower()
 
 
 def test_an_answer_about_one_lecture_gets_its_outline() -> None:

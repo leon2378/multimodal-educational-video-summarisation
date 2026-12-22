@@ -251,24 +251,32 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    find "the last topic": for that question it returned the introduction, which previews the
    whole lecture, and the answer cited its first seconds. Nor can six passages cover a whole
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
-   for the chapters between. The model is told:
-   - to use only the passages and outline;
-   - to cite the specific sentence that explains a point or transition, using the chapter
-     start as a fallback for order questions. Comparisons cite each side.
-   - to answer the whole lecture chapter by chapter from their summaries, in as many points as
-     the question asks for;
-   - to take a follow-up such as "summarise it" as being about what was just discussed;
-   - to check lists against the lecturer's count and flag uncertain transcriptions
-     when speech recognition may have combined items;
-   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v7.md`).
+   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v8.md)
+   gives the model these instructions.
 
-   A short reminder after the question asks for citations even in brief replies.
-   It supplies no example identifiers that could be mistaken for evidence.
-   Refusals stay uncited. The app does not add links on the model's behalf.
+   - Use only the passages and outline. Say when the evidence cannot answer the question.
+   - Cite the sentence that explains each point or transition. For questions about
+     lecture order, use the chapter start as a fallback.
+   - For an overview, cover every chapter in order using the requested number of points.
+     A follow-up such as "summarise it" refers to the topic just discussed.
+   - Explain a supported action or reason even if the excerpts omit an incidental
+     speaker name. Questions about identity still require evidence.
+   - List distinct items as bullets, reconcile counts and flag possible transcription errors.
+   - State both sides of a comparison and cite the comparison and conclusion separately.
+
+   A short reminder after the escaped question reinforces these checks and asks for
+   citations even in brief replies. It supplies no example identifiers that could be
+   mistaken for evidence. Refusals stay uncited. The app does not add links on the
+   model's behalf.
 
    The model cites speech or chapter identifiers for a single lecture. The stream resolves
    these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
    before the app displays or stores it. Unknown identifiers remain plain text.
+   The resolver buffers up to eight space-separated labels to catch a stray number
+   beside issued references at a punctuation or line boundary. It removes a leading
+   number only after prose or inline math and before at least two issued references.
+   This is a heuristic because a singleton list can look like a footnote. The prompt
+   asks for backticks around literal lists and code. Bare numbers never become links.
 5. Every `[mm:ss]` in the answer is checked: valid if it falls inside a retrieved segment or on a
    chapter's start. The web app makes valid ones play the video and strikes the others through.
 6. The answer is saved with its sources, citations, model, tokens, time to first token and total
