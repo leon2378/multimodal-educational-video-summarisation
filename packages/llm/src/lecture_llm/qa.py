@@ -11,6 +11,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from pydantic_ai import Agent
@@ -32,6 +33,48 @@ _CONTEXT = re.compile(
     r"first|next|last|other|previous|second|above|earlier|more|again|here|there|example)\b",
     re.I,
 )
+
+# Only diagnose short, explicitly counted lists. A mismatch in punctuation is
+# grounds to recheck the transcript, never to rewrite it or supply a missing word.
+_COUNTS = ("four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+_LIST_REQUEST = re.compile(
+    r"\b(?:(?:which|what) (?:(?:are|were) )?|(?:list|name|give|identify|enumerate) )"
+    r"(?:all )?(?:the )?"
+    rf"({'|'.join(_COUNTS)}|[4-9]|1[0-2])\b",
+    re.I | re.ASCII,
+)
+
+
+def _list_check(question: str, passages: Sequence[Passage]) -> str:
+    """Suggest a recount only when nearby speech corroborates the requested number."""
+    default = "For lists, count distinct items and flag ambiguity."
+    match = _LIST_REQUEST.search(question)
+    if not match:
+        return default
+    word = match[1].lower()
+    count = int(word) if word.isdigit() else _COUNTS.index(word) + 4
+    stated = re.compile(rf"\b(?:{count}|{_COUNTS[count - 4]})\b", re.I)
+    terms = set(re.findall(r"\w+", question[match.end() :].lower()))
+    for passage in passages:
+        for intro, line in pairwise(passage.sentences):
+            if "," not in line.text or not (number := stated.search(intro.text)):
+                continue
+            # The same number can occur incidentally. Look for a list introduction
+            # or the thing being counted before interpreting a short line as a list.
+            tail = intro.text[number.end() :].lower()
+            if not tail.rstrip().endswith((" are", " include", ":")) and terms.isdisjoint(
+                re.findall(r"\w+", tail)
+            ):
+                continue
+            groups = re.split(r",\s+(?:and\s+)?|\s+and\s+", line.text, flags=re.I)
+            if len(groups) == count - 1 and all(1 <= len(g.split()) <= 5 for g in groups):
+                return (
+                    f"For the {count} items requested, one possible list has only "
+                    f"{len(groups)} groups. Check for two actions joined by transcription. "
+                    "List distinct items first. Mark a plausible split as uncertain and "
+                    "quote the ambiguous phrase. If unclear, report only the supported count."
+                )
+    return default
 
 
 def _named_topic(question: str, turn: ChatTurn) -> bool:
@@ -59,7 +102,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v6"),
+            answer=Prompt.load(prompts_dir, "answer.v9"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -142,6 +185,19 @@ class AnswerLLM:
         if outline is not None and outline.chapters:
             parts.append(render_outline(outline, refs))
         parts.append(f"<question>{_text(question)}</question>")
+        if refs:
+            # Keep this next to the question, even after a long outline. An example
+            # ID here could be copied as a citation to an unrelated speech line.
+            parts.append(
+                "Answer what was asked even if an incidental name is missing. "
+                f"{_list_check(question, evidence)} "
+                "For comparisons, give both sides before the conclusion. "
+                "Check initial values against the worked input. "
+                "For lecture order, distinguish the immediate example from the next topic. "
+                "Cite each point with the supplied identifiers outside backticks. "
+                "Prefer explanatory speech. Never cite bare numbers. "
+                "If the evidence cannot answer the question, say so without citations."
+            )
         agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
