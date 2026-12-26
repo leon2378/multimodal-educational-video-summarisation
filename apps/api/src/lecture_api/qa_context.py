@@ -18,14 +18,23 @@ _TOPIC = r"(?:topic|subject|section|chapter|example|algorithm|method|discussion|
 _END = re.compile(rf"\b(?:(?:last|final|closing) {_TOPIC}|at the end\b|wraps? up\b)", re.I)
 _START = re.compile(rf"\b(?:(?:first|opening) {_TOPIC}|at the beginning\b)", re.I)
 _AFTER = re.compile(r"\b(?:after|follows|comes next|moves? on to)\b", re.I)
+_LECTURE_ORDER = re.compile(
+    r"\b(?:lecture|chapter|section|topic|moves? on to|discuss(?:es)?)\b", re.I
+)
 _COMPARISON = re.compile(
     r"\b(?:compar(?:e|es|ed|ing|isons?)|contrast|versus|vs|differ(?:s|ences?)?|both)\b", re.I
+)
+_SETUP = re.compile(
+    r"\b(?:initial|original|starting) (?:search )?"
+    r"(?:bounds?|boundaries|boundary|interval|range|values?|conditions?|limits?)\b",
+    re.I,
 )
 
 
 def ranked_limit(query: str, limit: int) -> int:
     """Reserve two context slots for deeper matches when evidence can be far apart."""
-    return limit + 2 if limit > 0 and _COMPARISON.search(query) else limit
+    # An explanation of a failed example can be several slides after its initialization.
+    return limit + 2 if limit > 0 and (_COMPARISON.search(query) or _SETUP.search(query)) else limit
 
 
 def context_ids(
@@ -54,7 +63,10 @@ def context_ids(
         following = next((c for c in chapters if c.start_s > starts[first]), None)
         if following:
             boundary = bisect_left(starts, following.start_s)
-            candidates.extend([boundary, boundary + 1])
+            # A worked example may continue the current topic. For lecture navigation
+            # give the next chapter a slot before a second example consumes the budget.
+            candidates.insert(1 if _LECTURE_ORDER.search(query) else 2, boundary)
+            candidates.append(boundary + 1)
         candidates.extend(i + 1 for i in anchors[1:3])
     else:
         # A definition may precede the best example. Conclusions often follow it.

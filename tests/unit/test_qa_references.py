@@ -30,6 +30,15 @@ async def _collect(*parts: str) -> str:
         ("**Bold [S1]** [S2](url)", "**Bold [01:30]** [S2](url)"),
         ("`[S1]` and [S1]", "`[S1]` and [01:30]"),
         ("```py\na[S2] = '`'\n```\n[C1]", "```py\na[S2] = '`'\n```\n[00:00]"),
+        # A model wrapped only the evidence for the first of two claims in inline code.
+        (
+            "Put `5` inside the parentheses `[S1] [S2] [S12]`. Use `float(3)` [S2].",
+            "Put `5` inside the parentheses [01:30] [01:45] [1:02:03]. Use `float(3)` [01:45].",
+        ),
+        ("It doubles `[S1] [S2]`", "It doubles [01:30] [01:45]"),
+        ("It doubles `[S1]\t[S2]`\nNext [S12]", "It doubles [01:30] [01:45]\nNext [1:02:03]"),
+        ("Return `[S1] [S2]` [S1].", "Return `[S1] [S2]` [01:30]."),
+        ("Use ``[S1] [S2]``. See [S1].", "Use ``[S1] [S2]``. See [01:30]."),
         # A model can put a stray number on either side of the evidence it actually cites.
         ("Data grows [S1] [S2] [1].", "Data grows [01:30] [01:45]."),
         ("Search is slow [1] [S1] [S2].", "Search is slow [01:30] [01:45]."),
@@ -78,6 +87,32 @@ def test_resolve_references_at_every_split(answer: str, expected: str) -> None:
         "Unknown [1] [S99] [86] and mixed [S1, S99] [1].",
         "Links [1] [S1](url) and [S2](url) [86].",
         "```py\na[1] = [S1] [86]\n```",
+        "The code `[S1] [S2]`.",
+        "Write the placeholders `[S1] [S2]`.",
+        "These are the labels `[S1] [S2]`.",
+        "Type `[S1] [S2]`.",
+        "The exact string `[S1] [S2]`.",
+        "Copy the literal text `[S1] [S2]`.",
+        "Read the tokens `[S1] [S2]`.",
+        "The claim holds `[S1] [S2]` in this case.",
+        "The result is `[S1] [S2]`.",
+        "Return `[S1] [S2]`.",
+        "The example `[S1] [S2]` works.",
+        "It doubles `[S1]`.",
+        "It doubles `[S1] [S1]`.",
+        "It doubles `[S1] [S99] [S2]`.",
+        "It doubles `[S1] [S2] [S…]`.",
+        "It doubles `[S1] [S2]",
+        "It doubles `[S1] [S2]`(url).",
+        "It doubles `[S1] [C1]`.",
+        "It doubles `[S1][S2]`.",
+        "It doubles `xs[S1] [S2]`.",
+        "It doubles `[S1, S2]`.",
+        "It doubles `[S1] [S2] [1]`.",
+        "It doubles ``[S1] [S2]``.",
+        "It doubles ```\nSome text `[S1] [S2]`.\n```",
+        "`[S1] [S2]`.",
+        "x = `[S1] [S2]`.",
         r"\[S1] and ``a[`S1`] [C1]``",
         "[s1] [S01] [S1,] [S] [S1 S2] [S1-2] [S12",
         "Ends with [",
@@ -94,6 +129,17 @@ def test_partial_label_does_not_delay_prose_or_buffer_unbounded_input() -> None:
         assert await anext(stream) == "Here "
         assert await anext(stream) == "[" + long_id
         assert "".join([text async for text in stream]) == "] [01:30]"
+
+    asyncio.run(check())
+
+
+def test_inline_code_streams_without_waiting_for_a_closing_tick() -> None:
+    async def check() -> None:
+        long_span = "`[S1]" + " " * 1000
+        stream = resolve_references(_stream("Here ", long_span, "[S2]`. See [S1]."), REFS)
+        assert await anext(stream) == "Here "
+        assert await anext(stream) == long_span
+        assert "".join([text async for text in stream]) == "[S2]`. See [01:30]."
 
     asyncio.run(check())
 

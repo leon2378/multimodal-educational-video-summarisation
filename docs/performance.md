@@ -198,7 +198,7 @@ changing them. Compare each change against the same lecture and question set.
 | `WHISPER_KEEP_LOADED` | true | The local speech worker keeps one model between jobs. False releases it after each transcription at the cost of another load. |
 | `PIPELINE_PARALLEL_ASR` | true | Overlap speech recognition with slide detection and OCR for local CUDA CLI runs. CPU runs are sequential. Temporal already overlaps these stages. |
 | `PIPELINE_CHAPTER_CONCURRENCY` | 2 | Draft up to this many chapters at once in the local CLI (1–8). Set to 1 for serial calls or a tight provider quota. |
-| `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 16000 | Retrieve up to six ranked matches. For one lecture, allow four more context passages, including up to two deeper matches for comparisons. Keep whole passages within the soft budget and at least three when available. Zero disables the character limit. |
+| `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 16000 | Retrieve up to six ranked matches. For one lecture, allow four more context passages, including up to two deeper matches for comparisons or initial conditions. Keep whole passages within the soft budget and at least three when available. Zero disables the character limit. |
 | `QA_HISTORY_TURNS` | 3 | Number of complete exchanges to include. |
 | `WORKER_CHAPTER_CONCURRENCY` | 2 | Shared chapter drafting threads per worker, from 1 to 8. Set to 1 for serial drafts. |
 

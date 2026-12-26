@@ -118,6 +118,39 @@ def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
     assert saved["citations"] == answer["citations"]
 
 
+def test_quoted_evidence_for_one_claim_is_playable_in_the_stream_and_saved_thread(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(_messages: object, _info: object) -> AsyncIterator[str]:
+        yield "The first two topics are related `"
+        yield "[S1] [S"
+        yield "2]`"
+        yield ". Keep `a[S1]` literal. Growth comes second [S2]."
+
+    monkeypatch.setattr(processing_settings, "qa_passages", 1)
+    monkeypatch.setattr(fake_qa.model, "stream_function", reply)
+    events = ask(processing_client, processed_lecture, "big O notation")
+    expected = (
+        "The first two topics are related [00:02] [00:06]. "
+        "Keep `a[S1]` literal. Growth comes second [00:06]."
+    )
+    assert events[-1]["type"] == "done"
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == expected
+    answer = events[-1]["answer"]
+    assert answer["content"] == expected
+    assert [(c["label"], c["segment_id"], c["valid"]) for c in answer["citations"]] == [
+        ("[00:02]", "s001", True),
+        ("[00:06]", "s002", True),
+    ]
+    saved = processing_client.get(f"/v1/threads/{events[0]['thread_id']}").json()["messages"][-1]
+    assert saved["content"] == expected
+    assert saved["citations"] == answer["citations"]
+
+
 def test_ask_follow_up_and_rate(
     processing_client: TestClient, processed_lecture: str, fake_qa: FakeQA
 ) -> None:

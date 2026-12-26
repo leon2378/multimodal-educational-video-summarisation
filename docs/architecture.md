@@ -234,9 +234,12 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
 3. Search (`SEARCH_MODE`) returns up to six segments by default. For one lecture, the API
    adds up to four distinct segments from that lecture's timeline. These include the lead-in
    to the top match and continuations of highly ranked segments. English cues about lecture
-   order can instead select opening, closing or transition passages. A comparison can use
-   two of the four slots for deeper search results. Timeline neighbours have a zero search
-   score. The budget fits whole passages in ranked order first, keeping
+   order can instead select opening, closing or transition passages. When a question
+   asks what the lecture covers next, the first continuation and the next chapter
+   start take priority over a second continuation. A comparison or a question about
+   initial bounds or values can use two of the four slots for deeper search results.
+   This lets the model see the setup for a later counterexample. Timeline neighbours
+   have a zero search score. The budget fits whole passages in ranked order first, keeping
    at least three when available. Sources and citation checks use that same selection.
    The single-lecture prompt presents it in time order. The model sees each slide
    once per lecture, followed by references if it recurs. Sentences come from the lecture's
@@ -251,28 +254,37 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    find "the last topic": for that question it returned the introduction, which previews the
    whole lecture, and the answer cited its first seconds. Nor can six passages cover a whole
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
-   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v8.md)
+   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v9.md)
    gives the model these instructions.
 
    - Use only the passages and outline. Say when the evidence cannot answer the question.
-   - Cite the sentence that explains each point or transition. For questions about
-     lecture order, use the chapter start as a fallback.
+   - Cite the sentence that explains each point or transition. Distinguish an
+     immediate example from the next topic. Cite both when supported and use the
+     chapter start if only the outline describes the transition.
    - For an overview, cover every chapter in order using the requested number of points.
      A follow-up such as "summarise it" refers to the topic just discussed.
    - Explain a supported action or reason even if the excerpts omit an incidental
      speaker name. Questions about identity still require evidence.
-   - List distinct items as bullets, reconcile counts and flag possible transcription errors.
+   - List distinct items before stating a total. Flag any inferred split as uncertain.
+   - Check initial assignments with the given input, then cite both the setup and result.
    - State both sides of a comparison and cite the comparison and conclusion separately.
 
    A short reminder after the escaped question reinforces these checks and asks for
-   citations even in brief replies. It supplies no example identifiers that could be
-   mistaken for evidence. Refusals stay uncited. The app does not add links on the
-   model's behalf.
+   citations even in brief replies. For English requests for four to twelve items,
+   the reminder can flag a possible joined item. This requires a matching spoken
+   count followed by a short comma-separated list with one fewer group in the same
+   passage. Only the counts enter the reminder. The transcript stays intact and
+   the model must justify any split. Refusals stay uncited.
 
    The model cites speech or chapter identifiers for a single lecture. The stream resolves
    these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
    before the app displays or stores it. Unknown identifiers remain plain text.
-   The resolver buffers up to eight space-separated labels to catch a stray number
+   A model can accidentally enclose a whole group of speech citations in backticks.
+   The resolver recovers a short single-backtick group at the end of a claim only
+   after prose, with at least two distinct issued speech IDs and no other content.
+   Literal introductions, single identifiers, expressions and fenced code are
+   preserved. The distinction between citations and literal text is heuristic.
+   The resolver also buffers up to eight space-separated labels to catch a stray number
    beside issued references at a punctuation or line boundary. It removes a leading
    number only after prose or inline math and before at least two issued references.
    This is a heuristic because a singleton list can look like a footnote. The prompt
