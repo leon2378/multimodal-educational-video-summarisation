@@ -234,15 +234,21 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
 3. Search (`SEARCH_MODE`) returns up to six segments by default. For one lecture, the API
    adds up to four distinct segments from that lecture's timeline. These include the lead-in
    to the top match and continuations of highly ranked segments. English cues about lecture
-   order can instead select opening, closing or transition passages. When a question
-   asks what the lecture covers next and uniquely names a topic in a chapter title,
-   the API prioritises the next chapter's first three segments and a continuation
-   of the named topic. This avoids following a preview earlier in the lecture.
+   order can select opening, closing or transition passages. When a question
+   uniquely names a chapter topic and asks what follows, the API looks for the
+   next chapter's opening and a continuation of the named topic. It keeps the
+   best search result first and prioritises evidence on both sides of the transition
+   before fitting. For an introduction it looks for the new topic's motivation.
+   If exactly one chapter separates two named topics it samples that chapter.
+   Closing questions can require the final example or the introduction of the
+   last topic, which may be several passages earlier.
    Otherwise the first continuation and the next chapter start take priority
    over a second continuation. A comparison or a question about
    initial bounds or values can use two of the four slots for deeper search results.
-   This lets the model see the setup for a later counterexample. Timeline neighbours
-   have a zero search score. The budget fits whole passages in ranked order first, keeping
+   For setup questions, the API checks the lead-in to both top results for the
+   original example. For a question about an interrupted run, it includes up to
+   three following passages to find the explanation. Timeline neighbours
+   have a zero search score. The budget fits whole passages in priority order, keeping
    at least three when available. Sources and citation checks use that same selection.
    The single-lecture prompt presents it in time order. The model sees each slide
    once per lecture, followed by references if it recurs. Sentences come from the lecture's
@@ -257,7 +263,7 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    find "the last topic": for that question it returned the introduction, which previews the
    whole lecture, and the answer cited its first seconds. Nor can six passages cover a whole
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
-   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v10.md)
+   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v11.md)
    gives the model these instructions.
 
    - Use only the passages and outline. Say when the evidence cannot answer the question.
@@ -280,22 +286,54 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    fewer group than requested can signal a transcription error. The transcript
    stays intact and the model must flag an inferred split as uncertain. Quoted
    code in slide text keeps its literal quotation marks. Refusals stay uncited.
-   These checks guide the existing answer call and cannot verify its output.
+   [Procedural cues](../packages/llm/src/lecture_llm/qa_steps.py) point to an
+   initial assignment, both branches of a lookup, the return path of a transfer
+   or earlier names for the same procedure. They can look back up to four speech
+   lines over 16 seconds across a slide change. Further checks identify named rules,
+   prerequisites, early exits and repeated calls. [Navigation cues](../packages/llm/src/lecture_llm/qa_navigation.py)
+   distinguish an immediate example from a later topic and connect the motivating
+   problem to its solution. These cues guide the existing answer call. They cannot
+   guarantee that the model will include a particular step or cite its source.
 
    The model cites speech or chapter identifiers for a single lecture. The stream resolves
    these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
-   before the app displays or stores it. Unknown identifiers remain plain text.
+   before the app displays or stores it. Unknown identifiers never create links.
    A model can accidentally enclose a whole group of speech citations in backticks.
    The resolver recovers a short single-backtick group at the end of a claim only
    after prose, with at least two distinct issued speech IDs and no other content.
-   Literal introductions, single identifiers, expressions and fenced code are
+   Literal introductions, single identifiers, expressions and code fenced with backticks or tildes are
    preserved. The distinction between citations and literal text is heuristic.
    The resolver also buffers up to eight labels to catch a stray number or slide
    label beside issued references at a punctuation or line boundary. After prose
    or inline math, a leading number needs two issued references, or a comma and
    a reference. A slide label needs one. Literal introductions are preserved.
-   This is a heuristic because a singleton list can look like a footnote. The prompt
-   asks for backticks around literal lists and code. Bare numbers never become links.
+   After an issued citation, the resolver can also drop a stray identifier or
+   slide marker at a prose boundary. An isolated number needs a closing
+   prepositional phrase without a list cue. Ambiguous labels stay visible.
+   A singleton list can look like a footnote, so the prompt asks for backticks
+   around literal lists and code. Bare numbers never become links.
+
+   [Answer validation](../packages/llm/src/lecture_llm/qa_validation.py) checks a
+   few recognizable examples against the selected lecture evidence. It can
+   flag a miscounted transcription without guessing a missing word, align a
+   numeric Python command and its result with their own speech lines, check
+   a spelled string against a slide and a prefix plus slice, or correct an
+   exclusive stop in a simple positive-step slice. A misgrouped list requires
+   separate confirmation on the same slide before a different split is accepted.
+   [Claim checks](../packages/llm/src/lecture_llm/qa_claims.py) can remove a stray
+   link next to a supported procedure, drop an unsupported comparison after a
+   complete list, and prefer explicit positions over a pointing demonstration.
+   They also check a formula against its named rule, successive numerical changes,
+   midpoint calculations and pass counts. No supplied code is executed.
+   These heuristics cannot establish support for arbitrary claims.
+
+   Only a matching ambiguous list needs the complete answer. Other applicable
+   checks process a sentence or line at a time. This can delay the first visible
+   text to the end of a sentence, including the entire reply for a short answer.
+   A pending unit over 4,096 characters or a code fence switches the rest of the
+   stream to reference resolution alone. Questions without a matching check
+   stream as references resolve. Course answers bypass both steps. These checks
+   make no extra model call.
 5. Every `[mm:ss]` in the answer is checked: valid if it falls inside a retrieved segment or on a
    chapter's start. The web app makes valid ones play the video and strikes the others through.
 6. The answer is saved with its sources, citations, model, tokens, time to first token and total

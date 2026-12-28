@@ -30,6 +30,23 @@ async def _collect(*parts: str) -> str:
         ("**Bold [S1]** [S2](url)", "**Bold [01:30]** [S2](url)"),
         ("`[S1]` and [S1]", "`[S1]` and [01:30]"),
         ("```py\na[S2] = '`'\n```\n[C1]", "```py\na[S2] = '`'\n```\n[00:00]"),
+        ("~~~py\na[S2] = '`'\n~~~\n[C1]", "~~~py\na[S2] = '`'\n~~~\n[00:00]"),
+        (
+            "Before [S1].\r\n   ~~~~ lang [S2]\r\n[C1]\r\n ~~~~~ \t\r\nAfter [S2].",
+            "Before [01:30].\r\n   ~~~~ lang [S2]\r\n[C1]\r\n ~~~~~ \t\r\nAfter [01:45].",
+        ),
+        (
+            "~~~~\n~~~\n[S1]\n~~~~ text\n[C1]\n    ~~~~\n[S2]\n~~~~\n[S12]",
+            "~~~~\n~~~\n[S1]\n~~~~ text\n[C1]\n    ~~~~\n[S2]\n~~~~\n[1:02:03]",
+        ),
+        (
+            "~~~\n\\~~~\n[S1]\n```\n[S2]\n~~~\n[S1]",
+            "~~~\n\\~~~\n[S1]\n```\n[S2]\n~~~\n[01:30]",
+        ),
+        ("```\n~~~\n[S2]\n```\n[S1]", "```\n~~~\n[S2]\n```\n[01:30]"),
+        ("\\~~~~\n[S1]\n    ~~~\n[S2]", "\\~~~~\n[01:30]\n    ~~~\n[01:45]"),
+        ("a ~~~ [S1] ~~~\n~~[S2]~~", "a ~~~ [01:30] ~~~\n~~[01:45]~~"),
+        ("Intro [S1].\n~~~\nCode [S337]. [S2]", "Intro [01:30].\n~~~\nCode [S337]. [S2]"),
         # A model wrapped only the evidence for the first of two claims in inline code.
         (
             "Put `5` inside the parentheses `[S1] [S2] [S12]`. Use `float(3)` [S2].",
@@ -49,6 +66,39 @@ async def _collect(*parts: str) -> str:
         ("Already calculated [7], [S1].", "Already calculated [01:30]."),
         ("Already calculated [7], [S1] [S2].", "Already calculated [01:30] [01:45]."),
         ("Found the name [Slide 3] [S2].", "Found the name [01:45]."),
+        # Unissued labels after a cited explanation must not become playback links.
+        (
+            "Use a for loop [S1]. Remove the original counter [S337], indexing and the loop [S2].",
+            "Use a for loop [01:30]. Remove the original counter, indexing and the loop [01:45].",
+        ),
+        (
+            "Use negative indexing [S1]. `s[-2]` selects the second-to-last character [Slide 2].",
+            "Use negative indexing [01:30]. `s[-2]` selects the second-to-last character.",
+        ),
+        (
+            "The loop runs n times [S1]. It needs n passes in the worst case [slide 4]. "
+            "The loops are nested [S1] [S2] [slide 4].",
+            "The loop runs n times [01:30]. It needs n passes in the worst case. "
+            "The loops are nested [01:30] [01:45].",
+        ),
+        (
+            "Data sets grow [S1] [S2]. Simple solutions may not scale in an acceptable manner [1].",
+            "Data sets grow [01:30] [01:45]. "
+            "Simple solutions may not scale in an acceptable manner.",
+        ),
+        (
+            "They agree [S1]. The second claim also holds [C9]",
+            "They agree [01:30]. The second claim also holds",
+        ),
+        ("This is slow [slide 3] [S1].", "This is slow [01:30]."),
+        (
+            "Already cited [S1]. It doubles `[S1] [S2]`.",
+            "Already cited [01:30]. It doubles [01:30] [01:45].",
+        ),
+        (
+            "It doubles `[S1] [S2]`. Both terms then grow [S99].",
+            "It doubles [01:30] [01:45]. Both terms then grow.",
+        ),
         ("The result is [7], [S1].", "The result is [7], [01:30]."),
         ("The list [7], [S1].", "The list [7], [01:30]."),
         ("Print [7], [S1].", "Print [7], [01:30]."),
@@ -99,11 +149,47 @@ def test_resolve_references_at_every_split(answer: str, expected: str) -> None:
 @pytest.mark.parametrize(
     "literal",
     [
+        "The first item is [1].",
+        "This function returns the list [1].",
+        "Use the indices s[0] and s[1].",
+        "The first list contains [1].",
+        "The list has only one element [1].",
+        "Use a singleton array [1].",
+        "The first item should equal [1].",
+        "As an example we initialize to [1].",
+        "The teacher suggests using [1].",
+        "The answer should become [1].",
+        "The exact label [S337].",
+        "The token is called [S337].",
+        "Write [slide 4].",
+        "The code is `[S337]`, then `[slide 4]`.",
+        "The order is $x [1]$.",
+        "A citation in prose [S337](https://example.org).",
+        "A citation in prose [slide 4](url).",
+        "A citation in prose [1](url).",
+        "The clause ends here [S1, S337].",
+        "The claim might have a note [1] in the middle.",
+        "The chapter concerns lists [S337",
+        r"The rest is escaped \[S337].",
+        "The code follows\n```py\nassert x == [1]\n```",
+        "The trailing spaces stay   ",
+    ],
+)
+def test_literal_brackets_after_evidence_survive(literal: str) -> None:
+    actual = asyncio.run(_collect("Cited [S1]. ", *literal))
+    assert actual == "Cited [01:30]. " + literal
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
         "",
         "Plain text and [an explanation](https://example.org)\n",
         "[01:30] [1:02:03] [L2 00:00] [1, 2] [Set] [C1 is a chapter]",
         "Literal [1] [01:30] [86] [L2 00:00] [1].",
         "Unknown [1] [S99] [86] and mixed [S1, S99] [1].",
+        "This could be a literal [S99].",
+        "It doubles `[S1] [S99]`. Keep the marker [S99].",
         "Links [1] [S1](url) and [S2](url) [86].",
         "```py\na[1] = [S1] [86]\n```",
         "The code `[S1] [S2]`.",
@@ -159,6 +245,18 @@ def test_inline_code_streams_without_waiting_for_a_closing_tick() -> None:
         assert await anext(stream) == "Here "
         assert await anext(stream) == long_span
         assert "".join([text async for text in stream]) == "[S2]`. See [01:30]."
+
+    asyncio.run(check())
+
+
+def test_tilde_fence_streams_without_waiting_for_a_closing_line() -> None:
+    async def check() -> None:
+        opening = "  ~~~py\n"
+        code = "xs[S1]" * 1000
+        stream = resolve_references(_stream(opening, code, "\n~~~\n[S2]"), REFS)
+        assert await anext(stream) == opening
+        assert await anext(stream) == code
+        assert "".join([text async for text in stream]) == "\n~~~\n[01:45]"
 
     asyncio.run(check())
 

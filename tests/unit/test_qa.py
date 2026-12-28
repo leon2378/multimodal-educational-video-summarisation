@@ -621,6 +621,70 @@ def test_spelled_literal_matching_the_slide_disambiguates_a_later_homophone() ->
     assert "spelled" not in _lecture_prompt(question, [substring]).split("</question>")[1]
 
 
+@pytest.mark.parametrize(
+    ("question", "passages", "anchors", "cue"),
+    [
+        (
+            "What does the processor do with memory when adding two numbers?",
+            [_excerpt(40, "Get two numbers from memory.", "It can store data back into memory.")],
+            ["S1", "S2"],
+            "both directions",
+        ),
+        (
+            "How does sum_iter accumulate values?",
+            [_excerpt(50, "Total starts at 1.", slide="def sum_iter(n):\ntotal = 1\nwhile n:")],
+            ["S1"],
+            "initial assignment",
+        ),
+        (
+            "How does memoization help Fibonacci?",
+            [
+                _excerpt(12, "Initialize to the base cases.", "If I've already computed it,"),
+                _excerpt(
+                    20,
+                    "Just return the value.",
+                    "If I haven't, compute, store and return it.",
+                    slide="Fibonacci with a dictionary\nif n in d:\n    return d[n]\nelse:",
+                ),
+            ],
+            ["S1", "S4"],
+            "both branches",
+        ),
+        (
+            "What alternative names are given for the algorithm?",
+            [
+                _excerpt(40, "Linear search.", "Brute force."),
+                _excerpt(
+                    45, "Walk down the list.", "Sometimes also called exhaustive enumeration."
+                ),
+            ],
+            ["S1", "S4"],
+            "earlier names",
+        ),
+    ],
+)
+def test_missing_parts_of_a_walkthrough_have_local_speech_anchors(
+    question: str, passages: list[Passage], anchors: list[str], cue: str
+) -> None:
+    check = _lecture_prompt(question, passages).split("</question>")[1]
+    assert cue in check
+    for anchor in anchors:
+        assert anchor in check
+    assert "total = 1" not in check
+    assert "Brute force" not in check
+    assert "Fibonacci" not in check
+
+
+def test_partial_procedures_do_not_connect_distant_or_unrelated_examples() -> None:
+    p = _excerpt(10, "Total starts at 0.", slide="def total_iter(n):\ntotal = 1\nwhile n:")
+    for name in ("sum_iter", "total_iter"):
+        prompt = _lecture_prompt(f"How does {name} sum values?", [p])
+        assert "initial assignment" not in prompt.split("</question>")[1]
+    gap = _excerpt(200, "Sometimes also called a scan.")
+    prompt = _lecture_prompt("What alternative names are there?", [p, gap])
+    assert "earlier names" not in prompt.split("</question>")[1]
+
+
 def test_original_bounds_require_a_separate_citation_to_assignments() -> None:
     question = "Why does this input fail with the original bounds?"
     example = _excerpt(300, "My low is this one and my high is this one.", "It's outside.")

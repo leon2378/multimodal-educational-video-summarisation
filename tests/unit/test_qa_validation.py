@@ -1,0 +1,388 @@
+"""Stream deliberately flawed model answers through the same path used for playback."""
+
+import asyncio
+from collections.abc import AsyncIterator
+
+import pytest
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models.function import AgentInfo
+
+from lecture_core.qa import Passage
+from lecture_llm.agents import Usage
+from tests.unit.fakes import FakeQA
+from tests.unit.test_qa import _answerer, _excerpt
+
+
+def _answer(question: str, reply: str, *evidence: Passage) -> str:
+    class Replay(FakeQA):
+        async def _answer(
+            self, messages: list[ModelMessage], info: AgentInfo
+        ) -> AsyncIterator[str]:
+            for char in reply:
+                yield char
+
+    async def collect() -> str:
+        usage = Usage()
+        stream = _answerer(Replay()).stream_answer(question, evidence, [], usage)
+        answer = "".join([part async for part in stream])
+        assert usage.requests == 1
+        return answer
+
+    return asyncio.run(collect())
+
+
+_ACTIONS = "Which six primitive operations does the lecturer name?"
+_TAPE = _excerpt(
+    45,
+    "And the six primitives are",
+    "Move left, move right, read right, scan, and do nothing.",
+)
+
+
+def test_count_does_not_justify_splitting_a_clear_phrase() -> None:
+    reply = (
+        "Here are six operations.\n- `move left` [S2]\n- `move right` [S2]\n"
+        "- `read right` [S2]\n- `scan` [S2]\n- `do` (uncertain split of 'do nothing') [S2]\n"
+        "- `nothing` (uncertain split of 'do nothing') [S2]\n\n"
+        "Both groups end with the same sound [S2]."
+    )
+    result = _answer(_ACTIONS, reply, _TAPE).lower()
+    assert "do nothing" in result
+    assert "scan" in result
+    assert "move left" in result
+    assert "`nothing`" not in result
+    assert "same sound" not in result
+    assert "read right" in result
+    assert "unclear" in result
+    assert "write" not in result
+    assert "[00:45]" in result
+    assert "[00:46]" in result
+
+
+def test_list_repair_is_local_and_requires_corroboration_for_a_split() -> None:
+    line = "Go in, go out, tap out, and sit still."
+    p = _excerpt(60, "The five actions are", line, "These actions control a robot.")
+    q = "List the five actions."
+    bad = "- Go in [S2]\n- Go out [S2]\n- Tap out [S2]\n- Sit [S2]\n- Still [S2]"
+    reply = f"These actions control a robot [S3].\n\n{bad}\n\nThe robot moves [S3]."
+    fixed = _answer(q, reply, p)
+    assert "control a robot [01:02]" in fixed
+    assert "robot moves [01:02]" in fixed
+    assert "unclear" in fixed
+    assert line in fixed
+    slide = "Go in, go out, tap, shout, and sit still."
+    clear = _excerpt(60, "The five actions are", line, slide=slide)
+    assert slide in _answer(q, bad, clear)
+    conflict = _excerpt(
+        60, "The five actions are", line, slide=slide + "\n" + slide.replace("shout", "pout")
+    )
+    assert "unclear" in _answer(q, bad, conflict)
+    other = _excerpt(70, "Something else.", slide=slide)
+    assert "shout" not in _answer(q, bad, p, other)
+
+
+def test_list_does_not_destroy_quoted_or_mixed_explanations() -> None:
+    p = _excerpt(60, "The five actions are", "Go in, go out, tap out, and sit still.")
+    reply = "- Go in [S2]\n- Go out [S2]\n- Tap out [S2]\n- Sit [S2]\n- Still [S2]"
+    quoted = f"An incorrect proposal was\n{reply}"
+    annotated = reply.replace("Go in [S2]", "Go in [S2] because the gate is open")
+    for answer in [quoted, annotated]:
+        assert _answer("List the five actions.", answer, p) == answer.replace("[S2]", "[01:01]")
+
+
+def test_short_enumeration_with_a_different_count_and_vocabulary() -> None:
+    reply = (
+        "The five actions are\n1. go in [S2]\n2. go out [S2]\n3. tap out [S2]\n"
+        "4. sit [S2]\n5. still [S2]"
+    )
+    p = _excerpt(60, "The five actions are", "Go in, go out, tap out, and sit still.")
+    answer = _answer("List the five actions.", reply, p)
+    assert "sit still" in answer.lower()
+    assert "unclear" in answer.lower()
+    assert "[01:01]" in answer
+    # Do not supply even a conjunction inside a quotation of the transcript.
+    line = "Go in, go out, tap out, sit still."
+    no_and = _excerpt(60, "The five actions are", line)
+    assert line in _answer("List the five actions.", reply, no_and)
+
+
+def test_preserve_an_explicitly_tentative_reading_and_a_clear_enumeration() -> None:
+    reply = "'Read right' may mean read and write. The split is uncertain [S2]."
+    assert _answer(_ACTIONS, reply, _TAPE) == reply.replace("[S2]", "[00:46]")
+    clear = _excerpt(45, "The six primitives are", "Left, right, read, write, scan, and wait.")
+    bullets = "\n".join(
+        f"- {word} [S2]" for word in ["left", "right", "read", "write", "scan", "wait"]
+    )
+    assert _answer(_ACTIONS, bullets, clear) == bullets.replace("[S2]", "[00:46]")
+
+
+def test_recover_distinct_spoken_groups_merged_to_fit_an_incorrect_total() -> None:
+    reply = (
+        "- Move left [S2]\n- Move right [S2]\n- Read right [S2]\n"
+        "- Scan and do nothing [S2] (uncertain)\n\nThis list contains four distinct items."
+    )
+    result = _answer(_ACTIONS, reply, _TAPE).lower()
+    assert "four distinct" not in result
+    assert "scan, and do nothing" in result
+    assert "unclear" in result
+    compound = "Which six primitives are there and what do they operate on?"
+    extra = "\n\nThe head works on a tape [S1]."
+    assert "works on a tape [00:45]" in _answer(compound, reply + extra, _TAPE)
+
+
+_SHELL = "How do I check the type of 5 in the shell and convert integer 3 to a float?"
+_CONSOLE = _excerpt(
+    90,
+    "Put the object in parentheses.",
+    "So you can write into the shell type of five.",
+    "And the shell will tell you that's an integer.",
+    slide=">>>\ntype(5)\nint\n>>> type(3.0)\nfloat",
+)
+_CAST = _excerpt(
+    125,
+    "So float 3 will convert the integer 3 to the float 3 .0.",
+    slide="float (3) converts integer 3 to float 3.0\nint (3.9) truncates float 3.9 to integer 3",
+)
+_OTHER = _excerpt(5, "Begin with a recipe.", "Click to open the editor.")
+
+
+def test_citations_for_shell_claims_follow_the_input_and_its_own_output() -> None:
+    reply = (
+        "Start with the editor [S2]. Write `type(5)` [S3] [S4], and the shell outputs `int` [S1]."
+        "\n\nUse `float(3)` [S2], which results in `3.0` [S2]."
+    )
+    answer = _answer(_SHELL, reply, _CAST, _OTHER, _CONSOLE)
+    assert answer == (
+        "Start with the editor [00:06]. Write `type(5)` [01:30] [01:31], "
+        "and the shell outputs `int` [01:32]."
+        "\n\nUse `float(3)` [02:05], which results in `3.0` [02:05]."
+    )
+
+
+def test_distinguish_executable_input_from_a_spoken_command() -> None:
+    reply = (
+        "To check the type of 5 you write `type of five` in the parentheses of the "
+        "type command [S1] [S2]. To convert, use `float(3)` [S4]."
+    )
+    result = _answer(_SHELL, reply, _CONSOLE, _CAST)
+    assert "`type of five`" not in result
+    assert "`type(5)`" in result
+    assert "`int` [01:32]" in result
+    assert "`float(3)`" in result
+
+
+def test_shell_value_requires_a_unique_demonstration_and_matching_operand() -> None:
+    p = _excerpt(
+        40, "In the shell type of seven.", "The shell says integer.", slide=">>> type(7)\nint"
+    )
+    question = "What does type(7) output in the shell?"
+    reply = "`type(7)` [S1] outputs `float` [S2]."
+    assert _answer(question, reply, _OTHER, p) == "`type(7)` [00:40] outputs `int` [00:41]."
+    # Missing, conflicting or unrelated evidence cannot justify a guessed correction.
+    expected = "`type(7)` [00:05] outputs `float` [00:06]."
+    conflict = _excerpt(
+        80, "In the shell type of seven.", "The shell says float.", slide=">>> type(7)\nfloat"
+    )
+    assert _answer(question, reply, _OTHER, p, conflict) == expected
+    assert _answer(question, reply, _OTHER, _CONSOLE) == expected
+    assert _answer(_SHELL, reply, _OTHER, p) == expected
+
+
+def test_negated_or_inconsistent_evidence_cannot_override_a_correct_answer() -> None:
+    p = _excerpt(
+        90, "Type of five.", "The result is an integer, not a float.", slide=">>> type(5)\nfloat"
+    )
+    reply = "`type(5)` [S1] returns `int` [S2]."
+    assert _answer(_SHELL, reply, p) == "`type(5)` [01:30] returns `int` [01:31]."
+
+
+def test_a_local_shell_link_does_not_validate_an_unrelated_one_beside_it() -> None:
+    reply = "`type(5)` [S1] [S4] outputs `int` [S5]."
+    assert _answer(_SHELL, reply, _OTHER, _CONSOLE) == "`type(5)` [01:31] outputs `int` [01:32]."
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The excerpts don't answer this question.",
+        "The `int` type [S1] differs from `float` [S2].",
+        "```python\nx = '`type(5)` [S1] outputs `float` [S2].'\n```",
+        "`type(5)` [S1](link) outputs `float` [S2](url).",
+        "~~~\n`type(5)` [S1] outputs `float` [S2].\n~~~",
+        "It is false that `type(5)` [S1] outputs `float` [S2].",
+        "`type(5)` does not return `float` [S2].",
+        "`type(5)` [S4] outputs `int` [S5].",
+        "`type(5)` [S1] outputs `float` [S2]." + "x" * 5000,
+    ],
+)
+def test_ambiguous_or_unsupported_shell_edits_are_skipped(reply: str) -> None:
+    expected = (
+        reply
+        if "```" in reply or "~~~" in reply or "(link)" in reply
+        else (
+            reply.replace("[S1]", "[00:05]")
+            .replace("[S2]", "[00:06]")
+            .replace("[S4]", "[01:31]")
+            .replace("[S5]", "[01:32]")
+        )
+    )
+    assert _answer(_SHELL, reply, _OTHER, _CONSOLE) == expected
+
+
+_BINDING = "What happens to s for s = 'y' + s[1:] starting with 'hello'?"
+_STRINGS = 's = "hello"\ns = \'y\'+s[1:len(s)]\ns bound to new object\n"yello"'
+
+
+def test_spelling_beats_a_later_homophone_for_the_result_only() -> None:
+    p = _excerpt(50, "So this makes y, e, l, l, o.", slide=_STRINGS)
+    q = _excerpt(55, "Break the bond.", "Bind s to the new object, yellow.", slide=_STRINGS)
+    reply = "In the yellow box, `s` binds to the new object `yellow` [S2] [S3]."
+    result = _answer(_BINDING, reply, p, q)
+    assert "yellow box" in result
+    assert "`yello`" in result
+    assert "`yellow`" not in result
+    assert "[00:50]" in result
+    assert "[00:55]" in result
+    assert "[00:56]" in result
+
+
+@pytest.mark.parametrize("slide", ["", 's = "hello"\ns = "yellow"', '"hello" "y" "yello" "yellow"'])
+def test_spelling_alone_cannot_change_a_result(slide: str) -> None:
+    p = _excerpt(50, "This gives y, e, l, l, o.", "Bind it to yellow.", slide=slide)
+    reply = "The result is `yellow` [S2]."
+    assert _answer(_BINDING, reply, p) == "The result is `yellow` [00:51]."
+
+
+def test_exclusive_stop_does_not_subtract_one_twice() -> None:
+    p = _excerpt(
+        70,
+        "The next one here, 3, 6, 2, goes every other one.",
+        "Start at 3.",
+        slide='s = "abcdefgh"\ns[3:6:2]\ndf',
+    )
+    q = "Why does 'abcdefgh'[3:6:2] give 'df'?"
+    reply = "Up to stop index 6 (stopping before index 6 minus 1) [S2], giving `df` [S1]."
+    answer = _answer(q, reply, p)
+    assert "minus 1" not in answer
+    assert "3 and 5" in answer
+    assert "6" in answer
+    assert "[01:10]" in answer
+    assert "`df`" in answer
+    good = "Take indices 3 and 5, stopping before index 6 [S1]."
+    assert _answer(q, good, p) == good.replace("[S1]", "[01:10]")
+    assert _answer("How do slice bounds work?", reply, p) == reply.replace(
+        "[S2]", "[01:11]"
+    ).replace("[S1]", "[01:10]")
+    cluster = "Step by 2 (stopping before index 6 minus 1) [S1] [S2]."
+    corrected = _answer(q, cluster, p)
+    assert corrected.count("[01:10]") == 1
+    assert "minus 1" not in corrected
+
+
+def test_slice_correction_needs_a_cited_claim_outside_code() -> None:
+    p = _excerpt(90, "Start 0, 4, 2, skip every other one.", slide='s = "sample"\ns[0:4:2]')
+    q = "What is 'sample'[0:4:2]?"
+    reply = "Do not write `(stopping before index 4 minus 1)` [S1]."
+    assert _answer(q, reply, p) == reply.replace("[S1]", "[01:30]")
+    answer = _answer(q, "Step by 2 (stopping before index 4 minus 1) [S1].", p)
+    assert "0 and 2" in answer
+    assert "minus 1" not in answer
+    other = "For `s[1:5:2]` (stopping before index 4 minus 1) [S1]."
+    assert _answer(q, other, p) == other.replace("[S1]", "[01:30]")
+
+
+def test_rebinding_includes_independently_supported_suffix_and_original() -> None:
+    p = _excerpt(
+        90,
+        "From position 1, that is e, l, l, o.",
+        "This makes y, e, l, l, o.",
+        "Now bind the variable to yellow.",
+        "Strings are immutable.",
+        slide=_STRINGS,
+    )
+    reply = "The result is `yellow` [S3]."
+    fixed = _answer(_BINDING, reply, p)
+    assert "`ello` [01:30]" in fixed
+    assert "`yello` [01:31]" in fixed
+    assert "original `hello` stays unchanged [01:33]" in fixed
+    other = _excerpt(10, "Strings are immutable.")
+    unrelated = _excerpt(20, "This makes y, e, l, l, o.", "Bind it to yellow.", slide=_STRINGS)
+    assert "unchanged" not in _answer(_BINDING, "The result is `yellow` [S3].", other, unrelated)
+
+
+@pytest.mark.parametrize(
+    "opening", ["Someone said “", "Perhaps ", "One might assume that ", "Suppose "]
+)
+def test_protect_tentative_and_quoted_commands(opening: str) -> None:
+    reply = opening + "`type(5)` [S1] returns `float` [S2]."
+    assert "`float` [00:06]" in _answer(_SHELL, reply, _OTHER, _CONSOLE)
+
+
+def test_check_each_claim_before_the_rest_of_the_reply_arrives() -> None:
+    from lecture_llm.qa_focus import reading_checks
+    from lecture_llm.qa_validation import validate_answer
+
+    async def exercise() -> None:
+        advanced = False
+
+        async def source() -> AsyncIterator[str]:
+            nonlocal advanced
+            yield "`type(5)` [00:05] returns `float` [00:06]."
+            yield " "
+            advanced = True
+            yield "It is false that `type(5)` [00:05] returns `float` [00:06]."
+
+        refs = {"S1": "01:30", "S2": "01:31", "S3": "01:32"}
+        checks = reading_checks(_SHELL, [_CONSOLE], None, refs)
+        stream = validate_answer(source(), _SHELL, [_CONSOLE], refs, checks)
+        assert await anext(stream) == "`type(5)` [01:31] returns `int` [01:32]. "
+        assert not advanced
+        assert "`float` [00:06]" in "".join([chunk async for chunk in stream])
+
+    asyncio.run(exercise())
+
+
+def test_oversize_and_chunk_boundaries_agree() -> None:
+    from lecture_llm.qa_focus import reading_checks
+    from lecture_llm.qa_validation import validate_answer
+
+    claim = "`type(5)` [00:05] returns `float` [00:06]."
+    response = claim + " " + "x" * 4200 + claim
+
+    async def collect(chunk: int) -> str:
+        async def source() -> AsyncIterator[str]:
+            for i in range(0, len(response), chunk):
+                yield response[i : i + chunk]
+
+        refs = {"S1": "01:30", "S2": "01:31", "S3": "01:32"}
+        checks = reading_checks(_SHELL, [_CONSOLE], None, refs)
+        stream = validate_answer(source(), _SHELL, [_CONSOLE], refs, checks)
+        return "".join([part async for part in stream])
+
+    result = asyncio.run(collect(1))
+    assert result == asyncio.run(collect(len(response)))
+    assert result.startswith("`type(5)` [01:31] returns `int` [01:32]. ")
+    assert result.endswith(claim)
+
+
+def test_list_with_interleaved_evidence_is_not_replaced() -> None:
+    p = _excerpt(
+        60,
+        "The five actions are",
+        "Go in, go out, tap out, and sit still.",
+        "A separate example.",
+    )
+    reply = (
+        "- Go in [S2]\n- Go out [S2]\nA separate example [S3].\n"
+        "- Tap out [S2]\n- Sit [S2]\n- Still [S2]"
+    )
+    fixed = _answer("List the five actions.", reply, p)
+    assert "A separate example [01:02]." in fixed
+
+
+def test_ambiguous_spoken_result_cannot_set_the_answer_or_its_links() -> None:
+    p = _excerpt(
+        90, "Type of five.", "The result could be an integer or a float.", slide=">>> type(5)\nint"
+    )
+    reply = "`type(5)` [S1] returns `float` [S2]."
+    assert _answer(_SHELL, reply, _OTHER, p) == "`type(5)` [00:05] returns `float` [00:06]."

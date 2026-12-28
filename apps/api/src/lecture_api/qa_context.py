@@ -9,7 +9,14 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lecture_core.models import SlideRow, TimelineSegmentRow
-from lecture_core.qa import Outline, asks_for_setup, asks_for_transition
+from lecture_core.qa import (
+    Outline,
+    asks_for_closing_topic,
+    asks_for_final_introduction,
+    asks_for_interval,
+    asks_for_setup,
+    asks_for_transition,
+)
 from lecture_rag.chunks import chapter_at
 from lecture_rag.index import Hit
 
@@ -31,6 +38,37 @@ def ranked_limit(query: str, limit: int) -> int:
     )
 
 
+def _navigation_positions(
+    query: str, starts: list[float], anchors: list[int], outline: Outline, target: int
+) -> list[int]:
+    chapter = outline.chapters[target]
+    first = bisect_left(starts, chapter.start_s)
+    end = bisect_left(starts, chapter.end_s)
+    if first >= end:
+        return []
+    size = end - first
+    if asks_for_final_introduction(query):
+        # The exercise can occupy several passages before the worked application.
+        return [
+            i
+            for i in (first, first + 1, first + size // 3, first + 2 * size // 3, end - 1)
+            if i < end
+        ]
+    if asks_for_interval(query):
+        return [i for i in (first, first + size // 2, end - 2, end - 1) if i >= first]
+    if asks_for_closing_topic(query):
+        if re.search(r"\brevisits?\b", query, re.I):
+            return [*range(max(first, end - 3), end), first]
+        return [i for i in (end - 2, end - 1, first, first + 1) if first <= i < end]
+    candidates = list(range(first, min(first + 4, end)))
+    if (topic := outline.transition_from(query)) is not None:
+        current = outline.chapters[topic]
+        anchor = next((i for i in anchors if current.start_s <= starts[i] < current.end_s), None)
+        if anchor is not None and anchor + 1 < first:
+            candidates.append(anchor + 1)
+    return candidates
+
+
 def context_ids(
     query: str,
     matches: Sequence[str],
@@ -46,18 +84,10 @@ def context_ids(
     n = len(timeline)
     chapters = outline.chapters if outline else []
     starts = [start for _, start in timeline]
-    topic = outline.transition_from(query) if outline else None
-    if topic is not None:
-        # An early preview can outrank the explanation. Collect the new section's
-        # introduction and first steps before another example of the old topic.
-        current, successor = chapters[topic : topic + 2]
-        boundary = bisect_left(starts, successor.start_s)
-        end = bisect_left(starts, successor.end_s)
-        candidates = list(range(boundary, min(boundary + 3, end)))
-        anchor = next((i for i in anchors if current.start_s <= starts[i] < current.end_s), None)
-        if anchor is not None and anchor + 1 < boundary:
-            candidates.append(anchor + 1)
-    elif _END.search(query):
+    if outline and (target := outline.navigation_chapter(query)) is not None:
+        candidates = _navigation_positions(query, starts, anchors, outline, target)
+        return list(dict.fromkeys(timeline[i][0] for i in candidates if i not in anchors))[:4]
+    if _END.search(query):
         # The final subject can be introduced well before the closing remarks.
         intro = bisect_left(starts, chapters[-1].start_s) if chapters else n - 4
         candidates = [n - 2, n - 1, intro, intro + 1, n - 3, n - 4]
@@ -73,6 +103,12 @@ def context_ids(
             candidates.insert(1 if asks_for_transition(query) else 2, boundary)
             candidates.append(boundary + 1)
         candidates.extend(i + 1 for i in anchors[1:3])
+    elif asks_for_setup(query):
+        # A counterexample can outrank the setup. Look before both top matches.
+        candidates = [i - 1 for i in anchors[:2]] + [i + 1 for i in anchors[:3]]
+    elif re.search(r"\b(?:interrupt\w*|ctrl\s*[+-]\s*c|stop(?:ped)? the run)\b", query, re.I):
+        # An interrupted demo often switches slides before explaining the cause.
+        candidates = [first - 1, first + 1, first + 2, first + 3]
     else:
         # A definition may precede the best example. Conclusions often follow it.
         candidates = [first - 1, first + 1, *(i + 1 for i in anchors[1:3])]
@@ -81,6 +117,26 @@ def context_ids(
         if 0 <= i < n and i not in anchors and timeline[i][0] not in extras:
             extras.append(timeline[i][0])
     return extras[:4]
+
+
+def _prioritise_navigation(query: str, hits: list[Hit], outline: Outline | None) -> list[Hit]:
+    """Keep the best search result and protect both sides of a named transition
+    from being lost when fitting cuts off the tail of the ranked list.
+    """
+    if not outline or (target := outline.navigation_chapter(query)) is None:
+        return hits
+    priority = [hits[0]]
+    if (topic := outline.transition_from(query)) is not None:
+        current = outline.chapters[topic]
+        for hit in hits:
+            if current.start_s <= hit.start_s < current.end_s:
+                priority.append(hit)
+                break
+    chapter = outline.chapters[target]
+    selected = [hit for hit in hits if chapter.start_s <= hit.start_s < chapter.end_s]
+    closing = asks_for_closing_topic(query) and not asks_for_final_introduction(query)
+    priority.extend(sorted(selected, key=lambda hit: hit.start_s, reverse=closing)[:4])
+    return list({hit.segment_id: hit for hit in priority + hits}.values())
 
 
 async def with_context(
@@ -102,7 +158,7 @@ async def with_context(
     timeline = [(key, start) for key, start in rows]
     extra = context_ids(query, [hit.segment_id for hit in hits], timeline, outline)
     if not extra:
-        return hits
+        return _prioritise_navigation(query, hits, outline)
     found = await session.execute(
         select(segment, SlideRow.title)
         .outerjoin(
@@ -126,4 +182,5 @@ async def with_context(
         )
         for row, title in found
     }
-    return hits + [neighbours[key] for key in extra if key in neighbours]
+    combined = hits + [neighbours[key] for key in extra if key in neighbours]
+    return _prioritise_navigation(query, combined, outline)

@@ -20,6 +20,7 @@ from lecture_core.notes import format_timestamp
 from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
 from lecture_llm.qa_focus import reading_checks
+from lecture_llm.qa_validation import validate_answer
 from lecture_llm.references import resolve_references
 
 # Earlier answers are shortened in prompts: they're context for the question, not evidence.
@@ -60,7 +61,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v10"),
+            answer=Prompt.load(prompts_dir, "answer.v11"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -143,11 +144,12 @@ class AnswerLLM:
         if outline is not None and outline.chapters:
             parts.append(render_outline(outline, refs))
         parts.append(f"<question>{_text(question)}</question>")
-        if refs:
+        checks = reading_checks(question, evidence, outline, refs) if refs else None
+        if checks:
             # Point back only to identifiers actually issued in this prompt.
             parts.append(
                 "Answer what was asked even if an incidental name is missing. "
-                f"{reading_checks(question, evidence, outline, refs)} "
+                f"{checks.prompt} "
                 "For comparisons, give both sides before the conclusion. "
                 "Cite each point with the supplied identifiers outside backticks. "
                 "Prefer explanatory speech. Never cite bare numbers. "
@@ -156,7 +158,11 @@ class AnswerLLM:
         agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
-            async for delta in resolve_references(stream, refs) if refs else stream:
+            if refs and checks:
+                stream = validate_answer(
+                    resolve_references(stream, refs), question, evidence, refs, checks
+                )
+            async for delta in stream:
                 yield delta
             usage.add(result.usage)
 

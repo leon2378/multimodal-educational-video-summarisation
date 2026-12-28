@@ -57,9 +57,40 @@ def asks_for_transition(question: str) -> bool:
     return bool(
         re.search(r"\b(?:after|follows|comes next|moves? on to)\b", question, re.I)
         and re.search(
-            r"\b(?:lecture|chapter|section|topic|moves? on to|discuss(?:es)?)\b", question, re.I
+            r"\b(?:lecture|chapter|section|topic|moves? on to|discuss(?:es)?|"
+            r"(?:method|algorithm) (?:comes after|follows))\b",
+            question,
+            re.I,
         )
     )
+
+
+def asks_for_final_introduction(question: str) -> bool:
+    return bool(
+        re.search(r"\b(?:last|final) (?:topic|method|algorithm|chapter|section)\b", question, re.I)
+        and re.search(r"\b(?:introduc\w+|illustrat\w+|presented)\b", question, re.I)
+    )
+
+
+def asks_for_closing_topic(question: str) -> bool:
+    return bool(
+        re.search(r"\b(?:last|final|closing) (?:topic|subject|section|chapter)\b", question, re.I)
+        or re.search(r"\b(?:lecture|lecturer)\b.*\brevisits? at the end\b", question, re.I)
+    )
+
+
+_BETWEEN = re.compile(
+    r"\b(?:cover|discuss|present|teach)(?:s|es|ed)? between (.+?) and (.+?)[?.]*$", re.I
+)
+_INTRODUCE = re.compile(r"\b(?:lecture|lecturer) (?:first )?introduces? (.+?)[?.]*$", re.I)
+
+
+def asks_for_interval(question: str) -> bool:
+    return bool(_BETWEEN.search(question))
+
+
+def asks_for_introduction(question: str) -> bool:
+    return asks_for_transition(question) and bool(_INTRODUCE.search(question))
 
 
 def asks_for_setup(question: str) -> bool:
@@ -83,17 +114,39 @@ class Outline(BaseModel):
 
     def transition_from(self, question: str) -> int | None:
         """Index of a uniquely named topic with a successor, for lecture navigation."""
-        if not asks_for_transition(question):
+        if not asks_for_transition(question) or asks_for_introduction(question):
             return None
         parts = re.split(r"\b(?:after|follows)\s+", question, flags=re.I)
         if len(parts) != 2:
             return None
-        words = re.findall(r"\w+", parts[1].casefold())
+        topic = re.split(r",\s*(?:and )?(?:how|why|what)\b", parts[1], flags=re.I)[0]
+        return self._title_match(topic, minimum_words=2, needs_successor=True)
+
+    def navigation_chapter(self, question: str) -> int | None:
+        """Locate a requested chapter, rather than a preview matching the same terms."""
+        if self.chapters and (
+            asks_for_final_introduction(question) or asks_for_closing_topic(question)
+        ):
+            return len(self.chapters) - 1
+        if asks_for_introduction(question) and (intro := _INTRODUCE.search(question)):
+            return self._title_match(intro[1])
+        if interval := _BETWEEN.search(question):
+            left, right = (self._title_match(name) for name in interval.groups())
+            if left is not None and right == left + 2:
+                return left + 1
+            return None
+        topic = self.transition_from(question)
+        return topic + 1 if topic is not None else None
+
+    def _title_match(
+        self, topic: str, minimum_words: int = 1, needs_successor: bool = False
+    ) -> int | None:
+        words = re.findall(r"\w+", topic.casefold())
         if words and words[0] in {"explaining", "introducing", "discussing", "covering"}:
             words = words[1:]
         if words and words[0] == "the":
             words = words[1:]
-        if len(words) < 2:
+        if len(words) < minimum_words:
             return None
         phrase = " " + " ".join(words) + " "
         matches = [
@@ -101,7 +154,9 @@ class Outline(BaseModel):
             for i, chapter in enumerate(self.chapters)
             if phrase in " " + " ".join(re.findall(r"\w+", chapter.title.casefold())) + " "
         ]
-        return matches[0] if len(matches) == 1 and matches[0] + 1 < len(self.chapters) else None
+        if len(matches) != 1 or (needs_successor and matches[0] + 1 == len(self.chapters)):
+            return None
+        return matches[0]
 
 
 class Citation(BaseModel):
