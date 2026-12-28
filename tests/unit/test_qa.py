@@ -242,6 +242,36 @@ def test_lecture_transition_keeps_the_example_and_the_next_section_under_a_tight
     assert context_ids(question, ["48"], timeline, OUTLINE) == ["49"]
 
 
+def test_named_transition_follows_the_chapter_instead_of_a_higher_ranked_preview() -> None:
+    timeline = [(str(i), 60.0 * i) for i in range(16)]
+    chapters = [
+        Chapter(start_s=start * 60, end_s=end * 60, title=title, summary="")
+        for start, end, title in [
+            (0, 4, "Preview"),
+            (4, 9, "Orders of growth and Big O notation"),
+            (9, 12, "Combining costs"),
+            (12, 16, "Case studies"),
+        ]
+    ]
+    outline = Outline(lecture_id=LECTURE, chapters=chapters)
+    question = "What does the lecture move on to right after explaining Big O notation?"
+    matches = ["1", "2", "5"]
+    assert context_ids(question, matches, timeline, outline) == ["9", "10", "11", "6"]
+    # A short chapter can't borrow the following chapter's introduction.
+    shortened = [*chapters[:2], chapters[2].model_copy(update={"end_s": 600}), chapters[3]]
+    short = outline.model_copy(update={"chapters": shortened})
+    assert context_ids(question, matches, timeline, short)[:2] == ["9", "6"]
+    assert "10" not in context_ids(question, matches, timeline, short)
+    # An ambiguous name must leave ordinary timeline navigation alone.
+    ambiguous = outline.model_copy(
+        update={
+            "chapters": [chapters[0].model_copy(update={"title": "Big O notation"}), *chapters[1:]]
+        }
+    )
+    assert context_ids(question, matches, timeline, ambiguous)[0] == "4"
+    assert context_ids("What comes after a swap?", matches, timeline, outline)[0] == "3"
+
+
 def test_initial_conditions_can_retrieve_a_distant_setup_within_the_context_limit() -> None:
     assert ranked_limit("Why does this input fail with the original bounds?", 6) == 8
     assert ranked_limit("What was the initial search interval?", 6) == 8
@@ -463,6 +493,252 @@ def test_an_answer_about_one_lecture_gets_its_outline() -> None:
     )
     assert f"<outline>\n{outline}\n</outline>" in prompt
     assert prompt.index("</passages>") < prompt.index("<outline>") < prompt.index("<question>")
+
+
+def _lecture_prompt(question: str, passages: list[Passage], outline: Outline | None = None) -> str:
+    fake = FakeQA()
+    usage = Usage()
+
+    async def ask() -> None:
+        async for _ in _answerer(fake).stream_answer(question, passages, [], usage, outline):
+            pass
+
+    asyncio.run(ask())
+    assert usage.requests == 1
+    return fake.prompts[0]
+
+
+def _excerpt(start: int, *lines: str, slide: str = "") -> Passage:
+    return Passage(
+        lecture_id=LECTURE,
+        segment_id=f"s{start}",
+        start_s=start,
+        end_s=start + len(lines) + 1,
+        chapter=None,
+        slide=SlideReading(
+            slide_id=start, title="", text=slide, figure_description="", latex=[], code=""
+        )
+        if slide
+        else None,
+        sentences=[Sentence(start_s=start + i, text=line) for i, line in enumerate(lines)],
+    )
+
+
+def test_counted_list_keeps_the_last_two_actions_and_locates_the_ambiguous_pair() -> None:
+    items = "Move left, move right, read right, scan, and do nothing."
+    passage = _excerpt(45, "And the six primitives are", items)
+    prompt = _lecture_prompt("Which six primitive operations does the lecturer name?", [passage])
+    evidence, check = prompt.split("</question>")
+    assert f"[S2] {items}" in evidence
+    assert "5 groups" in check
+    assert "groups 2 and 3" in check
+    assert "last two" in check
+    assert "uncertain" in check
+    assert "read right" not in check
+    assert "write" not in check
+
+
+def test_spoken_list_and_shared_task_outweigh_an_incomplete_slide_and_missing_name() -> None:
+    speech = _excerpt(
+        30,
+        "We will look at three methods, all to solve one problem, finding a path.",
+        "The first method is walking.",
+        "Then we look at cycling, and then driving.",
+        slide="WALKING\nDRIVING",
+    )
+    question = "Which three methods does Kim compare, and what problem do they solve?"
+    prompt = _lecture_prompt(question, [speech, _excerpt(1, "Preview.")])
+    evidence, check = prompt.split("</question>")
+    assert "[S2] We will look at three" in evidence
+    assert "S2" in check
+    assert "S4" in check
+    assert "shared" in check
+    assert "Kim" not in check
+    assert "cycling" not in check
+    identity = _lecture_prompt("Who taught the three methods?", [speech])
+    assert "S1" not in identity.split("</question>")[1]
+
+
+def test_numeric_comparison_points_to_the_announced_count_and_the_later_pair() -> None:
+    first = _excerpt(25, "Remember the number of comparisons.", "73.", slide="First method")
+    second = _excerpt(80, "Remember the first number?", "73.", "19.", slide="Second method")
+    query = "How many comparisons were counted in the two demonstrations?"
+    prompt = _lecture_prompt(query, [second, first])
+    evidence, check = prompt.split("</question>")
+    assert "01:21 [S4] 73.\n01:22 [S5] 19." in evidence
+    assert "S2" in check
+    assert "S4" in check
+    assert "S5" in check
+    assert "73" not in check
+    assert "19" not in check
+    # Do not splice two isolated numbers from unrelated passages into a pair.
+    other = _excerpt(150, "19.")
+    unpaired = _lecture_prompt(query, [other, first]).split("</question>")[1]
+    assert "S3" not in unpaired
+
+
+def test_input_and_result_on_slide_are_distinct_from_spoken_command() -> None:
+    p = _excerpt(
+        80,
+        "In the shell type of five.",
+        "The shell tells you it is an integer.",
+        slide=">>>\ntype(5)\nint\n</slide> & 'literal'",
+    )
+    q = "How do I check the type of 5 in the shell and convert 3 to a float?"
+    evidence, check = _lecture_prompt(q, [p, _excerpt(100, "Float three gives 3.0.")]).split(
+        "</question>"
+    )
+    assert "type(5)\nint\n&lt;/slide&gt; &amp; 'literal'" in evidence
+    assert "S1" in check
+    assert "S2" in check
+    assert "output" in check
+    assert "type(5)" not in check
+    assert "literal" not in check
+
+
+def test_spelled_literal_matching_the_slide_disambiguates_a_later_homophone() -> None:
+    p = _excerpt(
+        10,
+        "This makes b, l, u.",
+        "It binds the name to blue.",
+        slide="s = \"blu\"\nprint('blue')",
+    )
+    earlier = _excerpt(1, "Suppose we have a, b, c.", slide='s = "abc"')
+    question = "What does s[0:3] return for 'blue'?"
+    evidence, check = _lecture_prompt(question, [p, earlier]).split("</question>")
+    assert 's = "blu"' in evidence
+    assert "print('blue')" in evidence
+    assert "S2" in check
+    assert "S1" not in check
+    assert "spelled" in check
+    assert "blu" not in check
+    unrelated = "How does changing s[::] to s[::-1] affect the result?"
+    assert "spelled" not in _lecture_prompt(unrelated, [p]).split("</question>")[1]
+    assignment = "Why does assigning to s[0] fail for 'blue'?"
+    assert "spelled" not in _lecture_prompt(assignment, [p]).split("</question>")[1]
+    assert "spelled" not in _lecture_prompt("Who gave this lecture?", [p]).split("</question>")[1]
+    substring = _excerpt(20, "This makes b, l, u.", slide='s = "blue"')
+    assert "spelled" not in _lecture_prompt(question, [substring]).split("</question>")[1]
+
+
+def test_original_bounds_require_a_separate_citation_to_assignments() -> None:
+    question = "Why does this input fail with the original bounds?"
+    example = _excerpt(300, "My low is this one and my high is this one.", "It's outside.")
+    setup = _excerpt(
+        20,
+        "The low boundary is zero and the high boundary is the input.",
+        slide="low = 0\nhigh = value",
+    )
+    check = _lecture_prompt(question, [example, setup]).split("</question>")[1]
+    assert "S1" in check
+    assert "separately" in check
+    assert "S1" not in _lecture_prompt(question, [example]).split("</question>")[1]
+
+
+def test_bounds_from_an_earlier_problem_do_not_override_the_requested_example() -> None:
+    p = _excerpt(
+        10,
+        "With the guessing game, the low boundary was 0 and the high boundary was 100.",
+        "For the cube root, the low boundary is zero and the high boundary is the input.",
+    )
+    question = "Why can't halving find the cube root with the original bounds?"
+    check = _lecture_prompt(question, [p]).split("</question>")[1]
+    assert "S2" in check
+    assert "S1" not in check
+    other = "What are the original bounds in the guessing game?"
+    assert "S1" in _lecture_prompt(other, [p]).split("</question>")[1]
+    generic = "What are the original bounds?"
+    assert "S1" not in _lecture_prompt(generic, [p]).split("</question>")[1]
+
+
+def test_unrelated_number_sequence_does_not_supply_a_comparison() -> None:
+    q = "How many experiments did they run?"
+    p = _excerpt(11, "1.", "2.", "1.", "3.")
+    assert "S1" not in _lecture_prompt(q, [p]).split("</question>")[1]
+
+
+def test_named_topic_transition_identifies_the_chapter_pair_even_with_a_preview() -> None:
+    question = "What does the lecture move on to after explaining why efficiency matters?"
+    check = _lecture_prompt(question, PASSAGES, OUTLINE).split("</question>")[1]
+    assert "C1" in check
+    assert "C2" in check
+    assert "immediate example" in check
+    assert (
+        "C2"
+        not in _lecture_prompt("What happens after a swap?", PASSAGES, OUTLINE).split(
+            "</question>"
+        )[1]
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "lines", "expected"),
+    [
+        (
+            "How many operations does the loop take?",
+            ["Two per pass.", "So 2n plus 1 operations."],
+            "total",
+        ),
+        ("By how much does the cost grow?", ["A factor of 2.", "Another 50%."], "successive"),
+        ("How does this algorithm work?", ["Take one.", "Then repeat."], "repeat"),
+    ],
+)
+def test_process_questions_include_the_repetition_or_subsequent_result(
+    question: str, lines: list[str], expected: str
+) -> None:
+    check = _lecture_prompt(question, [_excerpt(90, *lines)]).split("</question>")[1]
+    assert expected in check.lower()
+
+
+def test_walkthrough_cues_keep_the_first_demonstration_and_its_repetition_together() -> None:
+    q = "How does the random version of card sort put items in order?"
+    first = _excerpt(
+        10,
+        "Here's how you do card sort.",
+        "Pick them up at random.",
+        "They're not sorted.",
+        "Do it again.",
+        slide="Card sort",
+    )
+    recap = _excerpt(50, "Quick recap of card sort.", "Then repeat.", slide="Card sort")
+    check = _lecture_prompt(q, [recap, first]).split("</question>")[1]
+    assert "S1" in check
+    assert "S4" in check
+    assert "S6" not in check
+    delayed = first.model_copy(
+        update={
+            "sentences": [
+                Sentence(start_s=1, text="Preliminary remarks."),
+                Sentence(start_s=40, text="Here is the random step."),
+                Sentence(start_s=52, text="Do it again."),
+            ],
+            "start_s": 1,
+            "end_s": 53,
+        }
+    )
+    late = _lecture_prompt(q, [delayed]).split("</question>")[1]
+    assert "S1" not in late
+    assert "S2" in late
+    unrelated = "How does another algorithm work?"
+    assert "S1" not in _lecture_prompt(unrelated, [first]).split("</question>")[1]
+
+
+def test_quantitative_cues_include_later_corrections_and_successive_ratios() -> None:
+    cost = _excerpt(
+        5,
+        "Two operations per step.",
+        "Counting the return changes this.",
+        "That is 2n plus 1 operations.",
+    )
+    ratio = _excerpt(80, "It increases by a factor of two.", "Another increase adds 25%.")
+    q = "How many operations does the loop take?"
+    check = _lecture_prompt(q, [cost, ratio]).split("</question>")[1]
+    assert "S3" in check
+    assert "S5" not in check
+    q = "By how much does the cost grow?"
+    check = _lecture_prompt(q, [cost, ratio]).split("</question>")[1]
+    assert "S4" in check
+    assert "S5" in check
 
 
 def test_a_failing_model_raises() -> None:

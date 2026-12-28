@@ -9,7 +9,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lecture_core.models import SlideRow, TimelineSegmentRow
-from lecture_core.qa import Outline
+from lecture_core.qa import Outline, asks_for_setup, asks_for_transition
 from lecture_rag.chunks import chapter_at
 from lecture_rag.index import Hit
 
@@ -18,23 +18,17 @@ _TOPIC = r"(?:topic|subject|section|chapter|example|algorithm|method|discussion|
 _END = re.compile(rf"\b(?:(?:last|final|closing) {_TOPIC}|at the end\b|wraps? up\b)", re.I)
 _START = re.compile(rf"\b(?:(?:first|opening) {_TOPIC}|at the beginning\b)", re.I)
 _AFTER = re.compile(r"\b(?:after|follows|comes next|moves? on to)\b", re.I)
-_LECTURE_ORDER = re.compile(
-    r"\b(?:lecture|chapter|section|topic|moves? on to|discuss(?:es)?)\b", re.I
-)
 _COMPARISON = re.compile(
     r"\b(?:compar(?:e|es|ed|ing|isons?)|contrast|versus|vs|differ(?:s|ences?)?|both)\b", re.I
-)
-_SETUP = re.compile(
-    r"\b(?:initial|original|starting) (?:search )?"
-    r"(?:bounds?|boundaries|boundary|interval|range|values?|conditions?|limits?)\b",
-    re.I,
 )
 
 
 def ranked_limit(query: str, limit: int) -> int:
     """Reserve two context slots for deeper matches when evidence can be far apart."""
     # An explanation of a failed example can be several slides after its initialization.
-    return limit + 2 if limit > 0 and (_COMPARISON.search(query) or _SETUP.search(query)) else limit
+    return (
+        limit + 2 if limit > 0 and (_COMPARISON.search(query) or asks_for_setup(query)) else limit
+    )
 
 
 def context_ids(
@@ -52,7 +46,18 @@ def context_ids(
     n = len(timeline)
     chapters = outline.chapters if outline else []
     starts = [start for _, start in timeline]
-    if _END.search(query):
+    topic = outline.transition_from(query) if outline else None
+    if topic is not None:
+        # An early preview can outrank the explanation. Collect the new section's
+        # introduction and first steps before another example of the old topic.
+        current, successor = chapters[topic : topic + 2]
+        boundary = bisect_left(starts, successor.start_s)
+        end = bisect_left(starts, successor.end_s)
+        candidates = list(range(boundary, min(boundary + 3, end)))
+        anchor = next((i for i in anchors if current.start_s <= starts[i] < current.end_s), None)
+        if anchor is not None and anchor + 1 < boundary:
+            candidates.append(anchor + 1)
+    elif _END.search(query):
         # The final subject can be introduced well before the closing remarks.
         intro = bisect_left(starts, chapters[-1].start_s) if chapters else n - 4
         candidates = [n - 2, n - 1, intro, intro + 1, n - 3, n - 4]
@@ -65,7 +70,7 @@ def context_ids(
             boundary = bisect_left(starts, following.start_s)
             # A worked example may continue the current topic. For lecture navigation
             # give the next chapter a slot before a second example consumes the budget.
-            candidates.insert(1 if _LECTURE_ORDER.search(query) else 2, boundary)
+            candidates.insert(1 if asks_for_transition(query) else 2, boundary)
             candidates.append(boundary + 1)
         candidates.extend(i + 1 for i in anchors[1:3])
     else:

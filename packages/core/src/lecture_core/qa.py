@@ -53,6 +53,26 @@ class Passage(BaseModel):
     label: str | None = None
 
 
+def asks_for_transition(question: str) -> bool:
+    return bool(
+        re.search(r"\b(?:after|follows|comes next|moves? on to)\b", question, re.I)
+        and re.search(
+            r"\b(?:lecture|chapter|section|topic|moves? on to|discuss(?:es)?)\b", question, re.I
+        )
+    )
+
+
+def asks_for_setup(question: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:initial|original|starting) (?:search )?"
+            r"(?:bounds?|boundaries|boundary|interval|range|values?|conditions?|limits?)\b",
+            question,
+            re.I,
+        )
+    )
+
+
 class Outline(BaseModel):
     """A lecture's summary and its chapters in order, each with its own summary, from its study
     notes: what a question about the whole lecture, or its order, is answered from."""
@@ -60,6 +80,28 @@ class Outline(BaseModel):
     lecture_id: uuid.UUID
     summary: str = ""
     chapters: list[Chapter]
+
+    def transition_from(self, question: str) -> int | None:
+        """Index of a uniquely named topic with a successor, for lecture navigation."""
+        if not asks_for_transition(question):
+            return None
+        parts = re.split(r"\b(?:after|follows)\s+", question, flags=re.I)
+        if len(parts) != 2:
+            return None
+        words = re.findall(r"\w+", parts[1].casefold())
+        if words and words[0] in {"explaining", "introducing", "discussing", "covering"}:
+            words = words[1:]
+        if words and words[0] == "the":
+            words = words[1:]
+        if len(words) < 2:
+            return None
+        phrase = " " + " ".join(words) + " "
+        matches = [
+            i
+            for i, chapter in enumerate(self.chapters)
+            if phrase in " " + " ".join(re.findall(r"\w+", chapter.title.casefold())) + " "
+        ]
+        return matches[0] if len(matches) == 1 and matches[0] + 1 < len(self.chapters) else None
 
 
 class Citation(BaseModel):

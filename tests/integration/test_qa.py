@@ -93,7 +93,8 @@ def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
         yield "The lecture covers memoisation and growth [1"
         yield "] [S"
         yield "1] [S2]. Big O describes growth [S2] [8"
-        yield "6]. Keep items[1] and `values[86]`."
+        yield "6]. Already calculated [7],"
+        yield " [S2]. Keep items[1] and `values[86]`."
 
     # Searching for the middle passage puts its memoisation lead-in first in the prompt.
     monkeypatch.setattr(processing_settings, "qa_passages", 1)
@@ -103,7 +104,8 @@ def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
     assert events[-1]["type"] == "done"
     expected = (
         "The lecture covers memoisation and growth [00:02] [00:06]. "
-        "Big O describes growth [00:06]. Keep items[1] and `values[86]`."
+        "Big O describes growth [00:06]. Already calculated [00:06]. "
+        "Keep items[1] and `values[86]`."
     )
     assert "".join(e["text"] for e in events if e["type"] == "delta") == expected
     answer = events[-1]["answer"]

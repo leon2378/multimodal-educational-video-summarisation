@@ -205,8 +205,9 @@ changing them. Compare each change against the same lecture and question set.
 The API stores query vectors in memory under hashed keys. Each request still checks access
 and searches the current index. The character budget covers rendered passages, including
 timestamps and slide text. A larger budget can increase input token costs. An explicit
-`QA_PASSAGE_CHARS` in an existing environment still takes precedence. The outline and
-conversation are separate. Course answers retain all ranked matches without timeline
+`QA_PASSAGE_CHARS` in an existing environment still takes precedence. The outline,
+conversation and short reading cues are separate. The cues use the fitted passages
+and issue no additional model requests. Course answers retain all ranked matches without timeline
 expansion. To inspect GPU utilisation, sampled memory peaks, cost and latency
 percentiles, enable [observability](reference.md#observability).
 

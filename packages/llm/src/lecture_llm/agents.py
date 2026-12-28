@@ -216,8 +216,8 @@ def render(timeline: Timeline, segments: Sequence[TimelineSegment]) -> str:
     return "\n".join(lines)
 
 
-def render_slide(slide: SlideReading) -> str:
-    """A slide's reading as labelled lines, HTML-escaped."""
+def render_slide(slide: SlideReading, *, quote: bool = True) -> str:
+    """Escape markup. In a text block, literal quotes can preserve code exactly."""
     fields = [
         ("Title", slide.title),
         ("Text", slide.text),
@@ -225,7 +225,9 @@ def render_slide(slide: SlideReading) -> str:
         ("LaTeX", "; ".join(slide.latex)),
         ("Code", slide.code),
     ]
-    return "\n".join(f"{name}: {html.escape(value)}" for name, value in fields if value)
+    return "\n".join(
+        f"{name}: {html.escape(value, quote=quote)}" for name, value in fields if value
+    )
 
 
 def attr(value: str) -> str:

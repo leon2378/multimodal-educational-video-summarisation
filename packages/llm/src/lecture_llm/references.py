@@ -6,9 +6,9 @@ from collections.abc import AsyncIterator, Mapping
 _MAX_LABEL = 128
 _MAX_RUN = 8
 _CONTEXT_CHARS = 32
-_LABEL_CHARS = frozenset("SC0123456789,;- \t")
+_LABEL_CHARS = frozenset("SlideC0123456789,;- \t")
 _ID = re.compile(r"[SC][0-9]+")
-_NUMBER = re.compile(r"\[[0-9]+\]")
+_FOOTNOTE = re.compile(r"\[(?:Slide )?[0-9]+\]")
 _PROSE_END = re.compile(r"[\w$][ \t]+\Z")
 _LITERAL_INTRO = re.compile(r"\b(?:is|are|list|array|returns?|yields?|outputs?)[ \t]+\Z", re.I)
 _CODE_INTRO = re.compile(
@@ -16,6 +16,7 @@ _CODE_INTRO = re.compile(
     r"syntax|text|tokens?|type|use|write)[ \t]+\Z",
     re.I,
 )
+_VALUE_INTRO = re.compile(r"\b(?:append|inputs?|values?|with|be|was|were)[ \t]+\Z", re.I)
 _QUOTED_SPEECH = re.compile(r"`\[S[0-9]+\](?:[ \t]+\[S[0-9]+\])+`")
 
 
@@ -50,17 +51,25 @@ class _CitationRun:
     def after_prose(self) -> bool:
         return bool(_PROSE_END.search(self.before) and not _LITERAL_INTRO.search(self.before))
 
-    def may_quote_speech(self) -> bool:
+    def after_claim(self) -> bool:
         return not self.labels and self.after_prose() and not _CODE_INTRO.search(self.before)
 
     def flush(self, *, at_boundary: bool = False) -> str:
-        # Only issued references and possible footnotes enter the run. A single number
-        # before one citation could be a literal list. Require two references there.
+        # A bare number before one citation could be a literal list. Require
+        # two references unless a comma or explicit slide label marks the run.
         labels = self.labels
         if at_boundary and len(labels) >= 2:
-            numbers = [i for i, (_, label) in enumerate(labels) if _NUMBER.fullmatch(label)]
-            if len(numbers) == 1 and (numbers[0] > 0 or len(labels) >= 3):
-                del labels[numbers[0]]
+            notes = [i for i, (_, label) in enumerate(labels) if _FOOTNOTE.fullmatch(label)]
+            if len(notes) == 1:
+                if notes[0] > 0:
+                    del labels[notes[0]]
+                elif (
+                    len(labels) >= 3
+                    or labels[1][0].startswith(", ")
+                    or labels[0][1].startswith("[Slide ")
+                ):
+                    del labels[0]
+                    labels[0] = ("", labels[0][1])
         text = "".join(space + label for space, label in labels).lstrip(" \t") + self.gap
         self.labels.clear()
         self.gap = ""
@@ -76,7 +85,8 @@ class _CitationRun:
         rendered = _resolve(raw, refs)
         # Keep subscripts, line-start lists and likely singleton literals.
         if rendered == raw and (
-            not _NUMBER.fullmatch(raw) or not (self.labels or self.after_prose())
+            not _FOOTNOTE.fullmatch(raw)
+            or (not self.labels and (not self.after_claim() or _VALUE_INTRO.search(self.before)))
         ):
             return prefix + self.flush() + raw
         self.labels.append((self.gap, rendered))
@@ -84,6 +94,14 @@ class _CitationRun:
         return prefix
 
     def text(self, char: str) -> str:
+        if (
+            char == ","
+            and len(self.labels) == 1
+            and not self.gap
+            and _FOOTNOTE.fullmatch(self.labels[0][1])
+        ):
+            self.gap = char
+            return ""
         if self.labels and char in " \t" and len(self.gap) < _MAX_LABEL:
             self.gap += char
             return ""
@@ -123,7 +141,7 @@ async def resolve_references(
                 ticks += 1
                 # The model sometimes puts the citations alone in inline code. Only
                 # hold a short, single-tick candidate after prose, never a code fence.
-                if ticks == 1 and not code and run.may_quote_speech():
+                if ticks == 1 and not code and run.after_claim():
                     quoted = run.text(char)
                 elif ticks == 1 and quoted:
                     quoted += char
