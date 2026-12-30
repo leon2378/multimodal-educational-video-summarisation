@@ -47,6 +47,54 @@ _COST = _excerpt(
     "I want to know when that cost plus something that's order log n, which is what's "
     "going to cost me to do the search, when is that less than something that's order n?",
 )
+_STOP = "What made the lecturer stop the run on 10,000 with Ctrl+C?"
+_RUN = (
+    "And with 8, 1, 2, 0, 6, 0, 1, I had already gotten an answer.",
+    "But with 10 ,000, I'm not getting an answer yet.",
+    "So I'm thinking that there might be something wrong.",
+    "So I'm going to stop my code.",
+    "So I just hit Control -C because I feel like I've entered an infinite loop.",
+    "And in fact, I have.",
+)
+
+
+@pytest.mark.parametrize("value", ["10,000", "10000", "10 ,000"])
+def test_recover_reason_for_stopping_a_specific_run(value: str) -> None:
+    answer = _recover(_STOP.replace("10,000", value), _excerpt(30, *_RUN))
+    assert answer == (
+        "A larger input had already produced an answer [S1]. "
+        "The run on 10,000 still had no answer [S2]. "
+        "The lecturer pressed Ctrl+C because they suspected an infinite loop [S5]."
+    )
+
+
+def test_interruption_without_an_earlier_comparison() -> None:
+    answer = _recover(_STOP, _excerpt(30, *_RUN[1:]))
+    assert answer == (
+        "The run on 10,000 still had no answer [S1]. "
+        "The lecturer pressed Ctrl+C because they suspected an infinite loop [S4]."
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "speech"),
+    [
+        (_STOP.replace("10,000", "20,000"), _RUN),
+        (_STOP.replace("10,000", "10,000 or 50,000"), _RUN),
+        ("What does Ctrl+C do to a run on 10,000?", _RUN),
+        (_STOP, _RUN[2:]),
+        (_STOP, (*_RUN[:4], "I hit Control-C to demonstrate the keyboard shortcut.")),
+        (_STOP, (*_RUN[:4], "I hit Control-C because I thought it was not an infinite loop.")),
+        (_STOP, (*_RUN[:3], "Now let's run it on 20,000.", *_RUN[4:])),
+        (_STOP, (*_RUN[:3], "I hit Control-C to stop a different run.", *_RUN[4:])),
+    ],
+)
+def test_do_not_transfer_a_cause_between_runs(question: str, speech: tuple[str, ...]) -> None:
+    assert _recover(question, _excerpt(10, *speech)) is None
+
+
+def test_interruption_recovery_requires_the_same_demonstration() -> None:
+    assert _recover(_STOP, _excerpt(10, *_RUN[:3]), _excerpt(100, *_RUN[3:])) is None
 
 
 @pytest.mark.parametrize(

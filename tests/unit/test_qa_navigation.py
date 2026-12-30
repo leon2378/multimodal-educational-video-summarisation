@@ -229,7 +229,8 @@ def test_named_transition_preserves_both_sections_under_a_tight_budget() -> None
 
 
 @pytest.mark.parametrize("ranked", [False, True])
-def test_comparison_keeps_an_unfinished_explanation_across_slides(ranked: bool) -> None:
+@pytest.mark.parametrize("end", ["This inequality basically says,", "This expression basically"])
+def test_comparison_keeps_an_unfinished_explanation_across_slides(ranked: bool, end: str) -> None:
     hits = [
         Hit(
             lecture_id=LECTURE,
@@ -239,7 +240,7 @@ def test_comparison_keeps_an_unfinished_explanation_across_slides(ranked: bool) 
             slide_id=None,
             slide_title=None,
             chapter=None,
-            transcript="This inequality basically says," if i == 9 else "A complete example.",
+            transcript=end if i == 9 else "A complete example.",
             text="",
             score=1,
         )
@@ -264,6 +265,10 @@ def test_comparison_keeps_an_unfinished_explanation_across_slides(ranked: bool) 
     session.execute.side_effect = [_TIMELINE, rows]
     unchanged = asyncio.run(with_context(session, LECTURE, "Summarise this", hits, None))
     assert unchanged[: len(hits)] == hits
+    hits[3] = hits[3].model_copy(update={"transcript": "This expression basically works."})
+    session.execute.side_effect = [_TIMELINE, rows]
+    complete = asyncio.run(with_context(session, LECTURE, q, hits, None))
+    assert complete[: len(hits)] == hits
 
 
 def test_last_algorithm_needs_the_introduction_and_the_worked_application() -> None:

@@ -245,8 +245,11 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    Otherwise the first continuation and the next chapter start take priority
    over a second continuation. A comparison or a question about
    initial bounds or values can use two of the four slots for deeper search results.
-   For setup questions, the API checks the lead-in to both top results for the
-   original example. For a question about an interrupted run, it includes up to
+   A slide change can cut off a comparison before the speaker finishes the
+   introductory phrase. The API keeps that segment and its continuation together.
+   For setup questions, the API checks the lead-in to both top results and
+   prioritises a unique initial bounds statement before fitting. For a question
+   about an interrupted run, it includes up to
    three following passages to find the explanation. Timeline neighbours
    have a zero search score. The budget fits whole passages in priority order, keeping
    at least three when available. Sources and citation checks use that same selection.
@@ -290,7 +293,8 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    complete explanation in the fitted passages. It can point to the matching
    speech before generation and recover a standalone refusal from those same
    lines. It handles equivalent computations, two print conditions with
-   matching code and speech, and a single lookup cost comparison. Other
+   matching code and speech, a single lookup cost comparison, and a stated
+   reason for interrupting a run with a matching input. Other
    refusals stay uncited. Only a possible refusal with a supported alternative
    needs buffering until the end of the reply.
    [Procedural cues](../packages/llm/src/lecture_llm/qa_steps.py) point to an
@@ -308,8 +312,12 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    A model can accidentally enclose a whole group of speech citations in backticks.
    The resolver recovers a short single-backtick group at the end of a claim only
    after prose, with at least two distinct issued speech IDs and no other content.
-   Literal introductions, single identifiers, expressions and code fenced with backticks or tildes are
-   preserved. The distinction between citations and literal text is heuristic.
+   A single quoted speech ID after prose needs matching terms in its own line.
+   If the marker is one line late, the preceding sentence in that passage must
+   match the claim's closing words. For a mixed speech and slide label, only
+   the issued speech ID can supply a time. Literal introductions, expressions
+   and code fenced with backticks or tildes are preserved. The distinction
+   between citations and literal text is heuristic.
    The resolver also buffers up to eight labels to catch a stray number or slide
    label beside issued references at a punctuation or line boundary. After prose
    or inline math, a leading number needs two issued references, or a comma and
@@ -327,6 +335,9 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    a spelled string against a slide and a prefix plus slice, or correct an
    exclusive stop in a simple positive-step slice. A misgrouped list requires
    separate confirmation on the same slide before a different split is accepted.
+   A possible split supported by a sound-alike in the same passage remains
+   explicitly uncertain. [String checks](../packages/llm/src/lecture_llm/qa_strings.py)
+   verify a reversed string and the outputs of a two-branch membership test.
    [Claim checks](../packages/llm/src/lecture_llm/qa_claims.py) can remove a stray
    link next to a supported procedure, drop an unsupported comparison after a
    complete list, and prefer explicit positions over a pointing demonstration.
@@ -337,6 +348,8 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    [Walkthrough checks](../packages/llm/src/lecture_llm/qa_completeness.py) can
    restore an accumulator's initial value and return, distinguish a disk count
    from a disk size, and link a nested-loop calculation to the worked example.
+   They also check parallel list positions, initial cache contents, the effect
+   of a swap, the stop condition of a shuffle and early exit in an ordered search.
    Navigation checks can replace a chapter boundary with a spoken recap and
    expand a bare chapter title when the immediate example and later rules are
    present. No supplied code is executed.

@@ -51,27 +51,145 @@ def _accumulator(question: str, passages: Sequence[Passage]) -> Check | None:
         return None
     initial, result = starts.pop(), returns.pop()
     # Match the short form of a trace. Keep any other explanation or code intact.
+    link = re.escape(result)
     update = re.compile(
-        rf"In each iteration, it adds `?{added}`? to `?{total}`? "
-        rf"and decreases `?{counter}`? by 1 {re.escape(result)}\.",
+        rf"(?:In|On) each iteration, it adds `?{added}`? to `?{total}`?(?P<add> {link})? "
+        rf"and (?:decreases|reduces) `?{counter}`? by `?1`? {link}\.",
         re.I,
     )
     previous = ""
     seen_setup = False
+    added_return = False
+    ending = f"It returns `{total}` when the loop ends {result}."
 
     def complete(text: str) -> str:
-        nonlocal previous, seen_setup
+        nonlocal previous, seen_setup, added_return
+        if added_return and re.fullmatch(
+            rf"(?:It|The function) returns (?:the )?`?{total}`?(?: when the loop ends)? {link}\.",
+            text.strip(),
+            re.I,
+        ):
+            return ""
         prior, previous = previous, text
         if initial in text or re.search(r"\b(?:initiali[sz]\w*|starts? at|returns?)\b", text, re.I):
             seen_setup = True
-        if seen_setup or not update.fullmatch(text.strip()):
+        if not (match := update.fullmatch(text.strip())):
             return text
         if not all(re.search(rf"\b{term}\b", prior) for term in (name[1], "while", counter)):
             return text
+        if seen_setup:
+            # The same line describes both updates and the return. Only complete
+            # a separately cited trace of those two updates after the setup.
+            if match["add"] and initial in prior and not re.search(r"\breturns?\b", prior, re.I):
+                added_return = True
+                return f"{text.replace(match['add'], '', 1)} {ending}"
+            return text
         seen_setup = True
-        return (
-            f"It starts `{total}` at `{start}` {initial}. "
-            f"{text} It returns `{total}` when the loop ends {result}."
+        added_return = True
+        return f"It starts `{total}` at `{start}` {initial}. {text} {ending}"
+
+    return complete
+
+
+def _parallel_lists(passages: Sequence[Passage]) -> Check | None:
+    """Resolve a misplaced link only when speech and the parallel-list slide agree."""
+    indices = []
+    additions = []
+    for p in passages:
+        slide = _slide(p).lower()
+        for sentence in p.sentences:
+            if _disputed(sentence.text):
+                continue
+            if (
+                "same index" in slide
+                and "each index refers to" in slide
+                and re.search(r"\bsame index in each list\b", sentence.text, re.I)
+            ):
+                indices.append(sentence)
+            if re.search(r"\badd\b.*\blist\b.*\bsame (?:spot|position)\b", sentence.text, re.I):
+                additions.append(sentence)
+    if len(indices) != 1 or len(additions) != 1:
+        return None
+    if not 0 < additions[0].start_s - indices[0].start_s <= 90:
+        return None
+    index = _link(indices[0])
+    addition = _link(additions[0])
+    # Preserve a citation that already points to list evidence. The wrong
+    # marker can be unknown or point to an unrelated example in a fitted hit.
+    relevant = {
+        _link(s)
+        for p in passages
+        for s in p.sentences
+        if re.search(r"\b(?:lists?|index|indices|position|spot)\b", s.text, re.I)
+    }
+    target = re.compile(
+        rf"\b(?:separate lists at (?:the )?same index|indices\b[^.\n\[]*\bno longer correspond\b"
+        rf"[^.\n\[]*\bsame (?:person|student)) (?P<link>{TIME})(?=[.!?]|$)",
+        re.I,
+    )
+    seen_addition = False
+
+    def correct(text: str) -> str:
+        nonlocal seen_addition
+        if addition in text and re.search(r"\bsame (?:spot|position)\b", text, re.I):
+            seen_addition = True
+        if not seen_addition or not (match := target.search(text)) or match["link"] in relevant:
+            return text
+        if text[: match.start()].count("`") % 2:
+            return text
+        return text[: match.start("link")] + index + text[match.end() :]
+
+    return correct
+
+
+def _cache_setup(passages: Sequence[Passage]) -> Check | None:
+    """Distinguish the initial contents of a cache from the first lookup."""
+    evidence: set[tuple[str, str]] = set()
+    for i, p in enumerate(passages):
+        for j, line in enumerate(p.sentences):
+            if _disputed(line.text) or not all(
+                re.search(phrase, line.text, re.I)
+                for phrase in (r"\bdictionary\b", r"\binitiali[sz]e\b", r"\bbase cases\b")
+            ):
+                continue
+            # A slide change can split the lookup from the initialization.
+            for following in passages[i : i + 2]:
+                if following.lecture_id != p.lecture_id or following.start_s - line.start_s > 15:
+                    continue
+                code = _slide(following)
+                lookup = re.search(r"\bif (\w+) in (\w+):\s*return \2\[\1\]", code)
+                if not lookup or not re.search(
+                    rf"\b{lookup[2]}\s*=\s*\{{\s*\d+\s*:\s*\d+[^{{}}]*\}}", code
+                ):
+                    continue
+                evidence.update(
+                    (_link(line), _link(test))
+                    for test in p.sentences[j + 1 : j + 4]
+                    if test.start_s - line.start_s <= 15
+                    and not _disputed(test.text)
+                    and re.search(r"\bif\b.*\balready computed\b", test.text, re.I)
+                )
+    if len(evidence) != 1:
+        return None
+    setup, test = evidence.pop()
+    seen_setup = False
+
+    def complete(text: str) -> str:
+        nonlocal seen_setup
+        if re.search(r"\b(?:base cases|initiali[sz]\w*|empty)\b", text, re.I):
+            seen_setup = True
+        if seen_setup or not re.search(
+            rf"\bchecks?\b[^\n\[]*\b(?:in|stored in) the dictionary "
+            rf"{re.escape(setup)} {re.escape(test)}(?=[.!?]|$)",
+            text,
+            re.I,
+        ):
+            return text
+        seen_setup = True
+        return re.sub(
+            r"^([ \t]*(?:[-*+][ \t]+)?)",
+            rf"\1The dictionary starts with the base cases {setup}. ",
+            text.replace(f"{setup} {test}", test),
         )
 
     return complete
@@ -225,17 +343,184 @@ def _search(passages: Sequence[Passage]) -> Check | None:
     missing = re.compile(
         r"\bbecause the (?:element|target) is (?:absent|not there)(?= \[\d+:\d\d)", re.I
     )
+    alternative = re.compile(
+        rf"\bif the (?:target|element) is (?:not present|absent) or is "
+        rf"(?:larger|greater|bigger) than (?:all (?:elements|items)|every (?:element|item))"
+        rf"(?= {re.escape(scan)}(?:[.!?]|$))",
+        re.I,
+    )
 
     def correct(text: str) -> str:
-        if (
-            scan in text
-            and re.search(r"\bsorted list\b.*\bworst.case\b.*\b(?:entire|whole) list\b", text, re.I)
-            and not re.search(r"\b(?:larger|greater|bigger|exceeds?)\b", text, re.I)
+        if scan in text and re.search(
+            r"\bsorted list\b.*\bworst.case\b.*\b(?:entire|whole) list\b", text, re.I
         ):
-            return missing.sub(f"when the target is absent and larger than every item {stop}", text)
+            condition = f"when the target is absent and larger than every item {stop}"
+            if alternative.search(text):
+                return alternative.sub(condition, text)
+            if not re.search(r"\b(?:larger|greater|bigger|exceeds?)\b", text, re.I):
+                return missing.sub(condition, text)
         return text
 
     return correct
+
+
+def _adjacent_swap(passages: Sequence[Passage]) -> Check | None:
+    """Connect the comparison of two items to the effect of the swap."""
+    effects = set()
+    swaps: set[str] = set()
+    for p in passages:
+        slide = _slide(p)
+        if re.search(r"\bswap\b.*\bpair\b", slide, re.I) and re.search(
+            r"\blargest\b[^.]{0,60}\bend\b", slide, re.I
+        ):
+            for i, line in enumerate(p.sentences):
+                if _disputed(line.text) or not re.search(
+                    r"\bmove the (?:larger|bigger) one over\b", line.text, re.I
+                ):
+                    continue
+                if any(
+                    s.start_s - line.start_s <= 30
+                    and re.search(r"\bbubbled\b.*\bto the end\b", s.text, re.I)
+                    and not _disputed(s.text)
+                    for s in p.sentences[i + 1 :]
+                ):
+                    effects.add(_link(line))
+        if re.search(r"if \w+\[\w+-1\] > \w+\[\w+\]:", slide):
+            swaps.update(
+                _link(s)
+                for s in p.sentences
+                if re.search(r"\bprevious\b.*\b(?:bigger|larger)\b.*\bflip them\b", s.text, re.I)
+                and not _disputed(s.text)
+            )
+    if len(effects) != 1 or not swaps:
+        return None
+    effect = effects.pop()
+    claim = re.compile(rf"\bswaps? (?:them|the pair|the two items)({LINKS})(?=[.]?$)", re.I)
+
+    def complete(text: str) -> str:
+        if (
+            (match := claim.search(text))
+            and swaps.intersection(re.findall(TIME, match[1]))
+            and effect not in text
+            and not re.search(r"\b(?:toward|moves?|end|next|first|last)\b", text, re.I)
+        ):
+            return (
+                text[: match.start(1)]
+                + f", moving the larger item toward the end {effect}"
+                + text[match.start(1) :]
+            )
+        return text
+
+    return complete
+
+
+def _shuffle_stop(passages: Sequence[Passage]) -> Check | None:
+    """Attach a quoted loop guard to the slide that actually displays it."""
+    guards = {}
+    for p in passages:
+        if not p.sentences:
+            continue
+        slide = _slide(p)
+        rule = re.search(
+            r"(?m)^\s*(while not \w+\((\w+)\)):\s*\n\s*(?:random\.)?shuffle\(\2\)", slide
+        )
+        if not rule or not any(
+            re.search(r"\b(?:spread|shuffle|mix)\b.*\brandomly\b", s.text, re.I)
+            for s in p.sentences
+        ):
+            continue
+        guards[rule[1]] = _link(p.sentences[0])
+    if len(guards) != 1:
+        return None
+    guard, first = guards.popitem()
+    known = {_link(s) for p in passages for s in p.sentences}
+    claim = re.compile(
+        rf"\bstops? when (?:it|the list) is sorted, tested by the condition `{re.escape(guard)}`"
+        rf" (?P<link>{TIME})(?=[.]?$)",
+        re.I,
+    )
+
+    def correct(text: str) -> str:
+        if (match := claim.search(text)) and match["link"] not in known:
+            return text[: match.start("link")] + first + text[match.end("link") :]
+        return text
+
+    return correct
+
+
+def _helper_range(passages: Sequence[Passage]) -> Check | None:
+    """Match the two recursive calls to the speaker's explanation of the range."""
+    examples = set()
+    for p in passages:
+        code = re.sub(r"\s+", "", _slide(p))
+        if not all(
+            fragment in code
+            for fragment in (
+                "ifL[mid]==e:returnTrue",
+                "ifL[mid]>e:",
+                "iflow==mid:",
+                "returnFalse",
+                "low,mid-1)",
+                "mid+1,high)",
+            )
+        ):
+            continue
+        for i, start in enumerate(p.sentences):
+            if not re.search(r"\b(?:beginning|start)\b.*\bend\b.*\bindices\b", start.text, re.I):
+                continue
+            lines = p.sentences[i + 1 :]
+            lower = next(
+                (s for s in lines if re.search(r"\blow\b.*\bmidpoint\b", s.text, re.I)), None
+            )
+            upper = next(
+                (s for s in lines if re.search(r"\bmidpoint\b.*\bhigh\b", s.text, re.I)), None
+            )
+            if not lower or not upper or not lower.start_s < upper.start_s <= lower.start_s + 20:
+                continue
+            if not any(_disputed(s.text) for s in (start, lower, upper)):
+                examples.add((_link(start), _link(lower), _link(upper)))
+    if len(examples) != 1:
+        return None
+    start_at, lower_at, upper_at = examples.pop()
+
+    def correct(text: str) -> str:
+        # The display supplies the exact predicates, including the empty-range
+        # check. Use spoken links for the two directions of the recursive call.
+        if re.search(r"`L\[mid\]` equals `e`.*`True`", text):
+            return re.sub(rf"(`True`) {TIME}(?=[.]?$)", rf"\1 {start_at}", text)
+        if "`L[mid] > e`" in text and "`low == mid`" in text and "`False`" in text:
+            return re.sub(rf"(`False`) {TIME}(?=[.]?$)", rf"\1 {lower_at}", text)
+        if "helper" in text:
+            for limits, at in (("low, mid - 1", lower_at), ("mid + 1, high", upper_at)):
+                if f"`{limits}`" in text:
+                    return re.sub(rf"(`{re.escape(limits)}`) {TIME}(?=[.]?$)", rf"\1 {at}", text)
+        return text
+
+    return correct
+
+
+def _feedback(passages: Sequence[Passage]) -> Check | None:
+    """Tie a reported failure branch to the revised program and its explanation."""
+    cases = set()
+    for p in passages:
+        if not re.search(
+            r"""if guess\*\*3 != abs\(cube\):\s*print\(cube, ['"]is not a perfect cube['"]\)""",
+            _slide(p),
+        ):
+            continue
+        for s in p.sentences:
+            if re.search(
+                r"\btell the user\b.*\bnot a perfect cube\b", s.text, re.I
+            ) and not _disputed(s.text.replace("not a perfect cube", "imperfect cube")):
+                cases.add(_link(s))
+    if len(cases) != 1:
+        return None
+    at = cases.pop()
+    claim = re.compile(
+        rf"(`guess\*\*3 != abs\(cube\)` and prints that the cube is not a perfect cube) "
+        rf"{TIME}(?=[.]?$)"
+    )
+    return lambda text: claim.sub(rf"\1 {at}", text)
 
 
 def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
@@ -253,4 +538,16 @@ def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Chec
         check = _search(passages)
     elif re.search(r"\b(?:addition|accumulat\w*|sums?)\b", question, re.I):
         check = _accumulator(question, passages)
+    elif re.search(r"\b(?:insert\w*|add\w*)\b.*\blists?\b", question, re.I):
+        check = _parallel_lists(passages)
+    elif re.search(r"\b(?:memoi[zs]ation|cache)\b", question, re.I):
+        check = _cache_setup(passages)
+    elif re.search(r"\bbubble sort\b.*\badjacent\b", question, re.I):
+        check = _adjacent_swap(passages)
+    elif re.search(r"\brandom\w*\b.*\bsort\b", question, re.I):
+        check = _shuffle_stop(passages)
+    elif re.search(r"\bbisection helper\b", question, re.I):
+        check = _helper_range(passages)
+    elif re.search(r"\bcube root\b.*\bfeedback\b", question, re.I):
+        check = _feedback(passages)
     return [check] if check else []

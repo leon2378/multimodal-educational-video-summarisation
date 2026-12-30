@@ -32,8 +32,11 @@ _COMPARISON = re.compile(
 )
 _OPEN_EXPLANATION = re.compile(
     r"\b(?:expression|equation|inequality|formula|comparison|condition|rule)"
-    r"\s+(?:(?:basically|simply|really)\s+)?(?:says?|means?|tells us|is|shows?)"
-    r"(?:\s+that)?[,.:…-]*\s*$",
+    # The slide can change between the adverb and the verb, even when
+    # the transcript sentence shown to the model includes both.
+    r"\s+(?:(?:basically|simply|really)(?=\s*$)|"
+    r"(?:(?:basically|simply|really)\s+)?(?:says?|means?|tells us|is|shows?)"
+    r"(?:\s+that)?[,.:…-]*)\s*$",
     re.I,
 )
 
@@ -181,6 +184,31 @@ def _comparison_pair(
     return None
 
 
+_INITIAL_BOUNDS = re.compile(
+    r"\b(?:low|lower)\b[^.!?]{0,60}\b(?:zero|\d+)\b[^.!?]{0,36}"
+    r"\b(?:high|upper)\b[^.!?]{0,64}",
+    re.I,
+)
+
+
+def _prioritise_setup(query: str, hits: list[Hit]) -> list[Hit]:
+    """Keep the rule behind a worked example within the three guaranteed passages."""
+    if not asks_for_setup(query):
+        return hits
+    candidates = [
+        hit
+        for hit in hits
+        if any(
+            not re.search(r"\bthis one\b", match[0], re.I)
+            for match in _INITIAL_BOUNDS.finditer(hit.transcript)
+        )
+    ]
+    if len(candidates) != 1 or candidates[0] in hits[:3]:
+        return hits
+    setup = candidates[0]
+    return [*hits[:2], setup, *(h for h in hits[2:] if h.segment_id != setup.segment_id)]
+
+
 def _prioritise_pair(hits: list[Hit], pair: tuple[str, str] | None) -> list[Hit]:
     by_id = {h.segment_id: h for h in hits}
     if not pair or not all(key in by_id for key in pair):
@@ -219,7 +247,7 @@ async def with_context(
         extra = list(dict.fromkeys([pair[1], *extra]))[:4]
     if not extra:
         return _prioritise_navigation(
-            query, _prioritise_pair(hits, pair), outline, target, timeline
+            query, _prioritise_pair(_prioritise_setup(query, hits), pair), outline, target, timeline
         )
     found = await session.execute(
         select(segment, SlideRow.title)
@@ -246,5 +274,5 @@ async def with_context(
     }
     combined = hits + [neighbours[key] for key in extra if key in neighbours]
     return _prioritise_navigation(
-        query, _prioritise_pair(combined, pair), outline, target, timeline
+        query, _prioritise_pair(_prioritise_setup(query, combined), pair), outline, target, timeline
     )

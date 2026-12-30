@@ -1,0 +1,84 @@
+"""Validate cited results against simple string operations without running slide code."""
+
+from tests.unit.test_qa import _excerpt
+from tests.unit.test_qa_validation import _answer
+
+_SLICE = "How does changing word[::] to word[::-1] affect the result?"
+_REVERSE = _excerpt(
+    20,
+    "It evaluates to the string itself.",
+    "It reverses the string automatically.",
+    "This is the equivalent form.",
+    slide='word = "samples"\nword[::]\nword [::-1] → evaluates to "selmpas"',
+)
+
+
+def test_reversal_corrects_a_transposition_and_preserves_the_other_slice() -> None:
+    reply = (
+        "`word[::]` gives `samples` [S1]. "
+        "In contrast, `word[::-1]` reverses the string to evaluate to `selmpas` "
+        "and is equivalent to `word[-1:-(len(word)+1):-1]` [S2] [S3]."
+    )
+    expected = (
+        "`word[::]` gives `samples` [00:20]. "
+        "In contrast, `word[::-1]` reverses the string to evaluate to `selpmas` "
+        "and is equivalent to `word[-1:-(len(word)+1):-1]` [00:21] [00:22]."
+    )
+    assert _answer(_SLICE, reply, _REVERSE) == expected
+    assert _answer(_SLICE, reply.replace("selmpas", "selpmas"), _REVERSE) == expected
+
+
+def test_reversal_needs_the_unique_input_and_cited_operation() -> None:
+    reply = "`word[::-1]` gives `selmpas` [S2]."
+    other = _excerpt(50, "It reverses a string.", slide='word = "second"\nword[::-1]')
+    assert "`selmpas`" in _answer(_SLICE, reply, _REVERSE, other)
+    assert "`selmpas`" in _answer(_SLICE, reply.replace("S2", "S1"), _REVERSE)
+    assert "`selmpas`" in _answer(_SLICE, reply.replace("word", "text"), _REVERSE)
+    assert "`selmpas`" in _answer(_SLICE, "The slide says " + reply, _REVERSE)
+    assert "`selmpas`" in _answer(_SLICE, reply, _REVERSE.model_copy(update={"slide": None}))
+    assert "`selmpas`" in _answer("Explain word[::].", reply, _REVERSE)
+
+
+def test_rebinding_removes_an_alternative_spoken_spelling() -> None:
+    question = "What happens when text = 's' + text[1:] starting with 'bail'?"
+    slide = 'text = "bail"\ntext = \'s\' + text[1:len(text)]\n"sail"'
+    p = _excerpt(
+        40,
+        "This makes s, a, i, l.",
+        "The result is a new object, sails.",
+        slide=slide,
+    )
+    reply = "It binds to the new object (`sail` / sails) [S2]."
+    assert _answer(question, reply, p) == "It binds to the new object `sail` [00:40] [00:41]."
+    assert "/ sails" in _answer(question, reply.replace("S2", "S1"), p)
+    assert "/ sails" in _answer(question, reply, p.model_copy(update={"slide": None}))
+    unspelled = _excerpt(40, "No spelling.", "Sails.", slide=slide)
+    assert "/ sails" in _answer(question, reply, unspelled)
+
+
+_QUESTION = "How does the program choose 'a' or 'an' before each letter?"
+_ARTICLE = _excerpt(
+    12,
+    "Use an before the letter.",
+    "And otherwise, use just an a.",
+    slide=(
+        'if ch in letters:\nGive me an R!\nprint("Give me an " + ch)\n'
+        'Give me a B!\nelse:\nGive me an S!\nprint("Give me a " + ch)'
+    ),
+)
+_REPLY = 'If ch is in `letters`, it prints "an" [S1], and otherwise it uses "an a" [S2].'
+
+
+def test_recover_an_article_from_code_even_with_console_output_between_lines() -> None:
+    assert _answer(_QUESTION, _REPLY, _ARTICLE) == (
+        'If ch is in `letters`, it prints "an" [00:12], and otherwise it uses `a` [00:13].'
+    )
+
+
+def test_keep_quotations_and_other_code_examples_intact() -> None:
+    other = _excerpt(12, "First.", "Otherwise use just an a.", slide='print("Give me an " + ch)')
+    assert '"an a"' in _answer(_QUESTION, _REPLY, other)
+    assert '"an a"' in _answer(_QUESTION, _REPLY.replace("S2", "S1"), _ARTICLE)
+    assert '"an a"' in _answer("What did she say?", _REPLY, _ARTICLE)
+    assert '"an a"' in _answer(_QUESTION, "The transcript says " + _REPLY, _ARTICLE)
+    assert '"an a"' in _answer(_QUESTION, '"Another example" ' + _REPLY, _ARTICLE)

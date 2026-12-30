@@ -99,6 +99,76 @@ def _print_letters(question: str, passage: Passage, lines: _Lines) -> str | None
     return f"Both versions print when they encounter `{x}` or `{y}` [{matches[0]}] [{matches[1]}]."
 
 
+_INTERRUPT = r"\b(?:ctrl|control)\s*[+-]\s*c\b"
+_INPUT = r"(?<![\w.])(?:[0-9]{1,3}(?:\s*,\s*[0-9]{3})+|[0-9]+)(?!\w|\.\d)"
+
+
+def _run_number(text: str) -> int | None:
+    inputs = re.findall(_INPUT, text)
+    if len(inputs) != 1:
+        return None
+    digits = re.sub(r"\D", "", inputs[0])
+    return int(digits) if len(digits) <= 18 else None
+
+
+def _interrupted_run(question: str, lines: _Lines) -> str | None:
+    """Tie a first-person interruption to the input that was still running."""
+    if not (
+        re.search(r"^(?:why (?:did|was)|what (?:made|prompted|caused))\b", question, re.I)
+        and re.search(
+            r"\b(?:stop(?:ped)?|interrupt(?:ed)?|abort(?:ed)?|halt(?:ed)?)\b", question, re.I
+        )
+        and re.search(_INTERRUPT, question, re.I)
+    ):
+        return None
+    number = _run_number(question)
+    if number is None:
+        return None
+    for i, (ref, line) in enumerate(lines):
+        if not re.search(
+            rf"\bI (?:just )?(?:hit|pressed|used|typed) {_INTERRUPT} because "
+            r"I (?:(?:feel like|thought|think) (?:I(?:['\u2019]ve| had) (?:entered|hit) "
+            r"|(?:it|the program) was in )|suspected )an infinite loop\b",
+            line,
+            re.I,
+        ) or _DISPUTED.search(line):
+            continue
+        # Look back only within the same demonstration. A new input, a
+        # completed run or a different interruption ends the search.
+        for j in range(i - 1, max(-1, i - 5), -1):
+            previous, symptom = lines[j]
+            if re.search(_INTERRUPT, symptom, re.I):
+                break
+            if not re.search(_INPUT, symptom):
+                continue
+            if _run_number(symptom) != number or not re.search(
+                r"\b(?:not getting|haven['\u2019]t (?:got|gotten|received)|still (?:have|had) no)"
+                r" (?:an? )?(?:answer|result)\b",
+                symptom,
+                re.I,
+            ):
+                break
+            contrast = ""
+            if j:
+                earlier, prior = lines[j - 1]
+                # Speech recognition may separate every digit with a comma.
+                prior = re.sub(r"(?<=\d),\s*(?=\d)", "", prior)
+                if (
+                    re.search(
+                        r"\bwith \d+,? I had already (?:gotten|received) an answer\b", prior, re.I
+                    )
+                    and not _DISPUTED.search(prior)
+                    and (other := _run_number(prior)) is not None
+                    and other > number
+                ):
+                    contrast = f"A larger input had already produced an answer [{earlier}]. "
+            return contrast + (
+                f"The run on {number:,} still had no answer [{previous}]. "
+                f"The lecturer pressed Ctrl+C because they suspected an infinite loop [{ref}]."
+            )
+    return None
+
+
 def _lookup_cost(question: str, lines: _Lines) -> str | None:
     if not all(
         re.search(term, question, re.I)
@@ -162,6 +232,7 @@ def recover_refusal(
         answer = (
             _equivalence(question, lines)
             or _print_letters(question, passage, lines)
+            or _interrupted_run(question, lines)
             or _lookup_cost(question, lines)
         )
         if answer:

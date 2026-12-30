@@ -25,6 +25,13 @@ async def _collect(*parts: str) -> str:
         ("One [S1] then [C1].", "One [01:30] then [00:00]."),
         ("[S12][S1]", "[1:02:03][01:30]"),
         ("[S1, S2] and [C1; S12]", "[01:30] [01:45] and [00:00] [1:02:03]"),
+        (
+            "Arguments are passed [S1, slide 5], then stored.",
+            "Arguments are passed [01:30], then stored.",
+        ),
+        ("Arguments [S99, slide 1].", "Arguments [S99, slide 1]."),
+        ("Use [S1, slide 5].", "Use [S1, slide 5]."),
+        ("[S1, slide 5](url)", "[S1, slide 5](url)"),
         ("[S1-S2] [S1 - S12]", "[01:30] [01:45] [01:30] [1:02:03]"),
         ("[S3] [S1, S9] [C1-S99] [S2]", "[S3] [S1, S9] [C1-S99] [01:45]"),
         ("**Bold [S1]** [S2](url)", "**Bold [01:30]** [S2](url)"),
@@ -245,6 +252,56 @@ def test_distinct_sources_can_share_the_same_playback_second() -> None:
         refs = {"S1": "00:45", "S2": "00:45", "C1": "00:45"}
         stream = resolve_references(_stream(*"Claim [S1, S2] [C1]. Next [S2]."), refs)
         assert "".join([part async for part in stream]) == "Claim [00:45]. Next [00:45]."
+
+    asyncio.run(check())
+
+
+def test_quoted_speech_ids_require_matching_prose_and_issued_evidence() -> None:
+    speech = {
+        "S1": ("It performs a lot of calculations.", ""),
+        "S2": ("A billion calculations per second.", "S1"),
+        "S12": ("That is really fast.", "S2"),
+    }
+    raw = "It performs calculations `[S1]` at a rate of a billion per second `[S2]`."
+    expected = "It performs calculations [01:30] at a rate of a billion per second [01:45]."
+
+    async def check() -> None:
+        for pos in range(len(raw) + 1):
+            stream = resolve_references(_stream(raw[:pos], raw[pos:]), REFS, speech=speech)
+            assert "".join([part async for part in stream]) == expected
+        late = "It can do a billion calculations per second `[S12]`."
+        stream = resolve_references(_stream(*late), REFS, speech=speech)
+        assert (
+            "".join([part async for part in stream])
+            == "It can do a billion calculations per second [01:45]."
+        )
+        for keep in (
+            "It performs calculations `[S12]`.",
+            "It performs calculations `[S9]`.",
+            "The code for calculations uses the label `[S1]`.",
+            "It performs calculations `[S1]`(url).",
+            "~~~\nIt performs calculations `[S1]`.\n~~~",
+            "It performs calculations ``[S1]``.",
+        ):
+            stream = resolve_references(_stream(*keep), REFS, speech=speech)
+            assert "".join([part async for part in stream]) == keep
+
+    asyncio.run(check())
+
+
+def test_mixed_slide_label_does_not_link_to_unrelated_speech() -> None:
+    async def check() -> None:
+        raw = "Lists are stored [S1]. Pass them as arguments [S2, slide 2], then use the index."
+        speech = {"S1": ("Lists are stored.", ""), "S2": ("The value is zero.", "")}
+        stream = resolve_references(_stream(*raw), REFS, speech=speech)
+        assert "".join([part async for part in stream]) == (
+            "Lists are stored [01:30]. Pass them as arguments, then use the index."
+        )
+        speech["S2"] = ("We pass the lists as arguments.", "")
+        stream = resolve_references(_stream(*raw), REFS, speech=speech)
+        assert "".join([part async for part in stream]) == (
+            "Lists are stored [01:30]. Pass them as arguments [01:45], then use the index."
+        )
 
     asyncio.run(check())
 

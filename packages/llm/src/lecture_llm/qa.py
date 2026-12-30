@@ -215,8 +215,19 @@ class AnswerLLM:
             if refs and checks:
                 if recovery:
                     stream = _recover_refusals(stream, recovery)
+                speech: dict[str, tuple[str, str]] = {}
+                for passage in evidence:
+                    previous = ""
+                    for line in passage.sentences:
+                        marker = f"S{len(speech) + 1}"
+                        speech[marker] = (line.text, previous)
+                        previous = marker
                 stream = validate_answer(
-                    resolve_references(stream, refs), question, evidence, refs, checks
+                    resolve_references(stream, refs, speech=speech),
+                    question,
+                    evidence,
+                    refs,
+                    checks,
                 )
             async for delta in stream:
                 yield delta

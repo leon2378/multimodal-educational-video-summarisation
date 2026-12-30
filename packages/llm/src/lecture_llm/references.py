@@ -30,6 +30,8 @@ _VALUE_INTRO = re.compile(
     r"\b(?:append|contains?|equals?|inputs?|stores?|values?|with|be|was|were)[ \t]+\Z", re.I
 )
 _QUOTED_SPEECH = re.compile(r"`\[S[0-9]+\](?:[ \t]+\[S[0-9]+\])+`")
+_QUOTED_ID = re.compile(r"`\[(S[0-9]+)\]`")
+_SPEECH_WITH_SLIDE = re.compile(r"\[(S[0-9]+),\s*[Ss]lide [0-9]+\]")
 
 
 def _resolve(label: str, refs: Mapping[str, str]) -> str:
@@ -42,8 +44,26 @@ def _resolve(label: str, refs: Mapping[str, str]) -> str:
     return " ".join(f"[{refs[key]}]" for key in keys)
 
 
-def _resolve_quoted(span: str, refs: Mapping[str, str]) -> str:
-    # A lone label or an unknown member is too ambiguous to reinterpret as evidence.
+def _claim_terms(text: str) -> set[str]:
+    return {word.removesuffix("s") for word in re.findall(r"[a-z]{4,}", text.lower())}
+
+
+def _resolve_quoted(
+    span: str, refs: Mapping[str, str], before: str, speech: Mapping[str, tuple[str, str]]
+) -> str:
+    # For a lone label, require actual words from its own line in the claim.
+    # A bare identifier, placeholder or a literal in code is still ambiguous.
+    if (single := _QUOTED_ID.fullmatch(span)) and single[1] in refs and single[1] in speech:
+        words = _claim_terms(before)
+        line, previous = speech[single[1]]
+        if len(words & _claim_terms(line)) >= 2:
+            return f"[{refs[single[1]]}]"
+        # A marker can land one line late. Only use the preceding speech in
+        # this passage when the claim ends with the same two distinctive words.
+        if previous and previous in refs and previous in speech:
+            tail = re.search(r"\b([a-z]{4,})\s+(?:of |per )?([a-z]{4,})\s*$", before.lower())
+            if tail and len(_claim_terms(tail[0]) & _claim_terms(speech[previous][0])) == 2:
+                return f"[{refs[previous]}]"
     if not _QUOTED_SPEECH.fullmatch(span):
         return span
     keys = _ID.findall(span)
@@ -86,7 +106,8 @@ class _TildeFence:
 class _CitationRun:
     """Hold a short sequence of space-separated references until its punctuation is known."""
 
-    def __init__(self) -> None:
+    def __init__(self, speech: Mapping[str, tuple[str, str]]) -> None:
+        self.speech = speech
         self.labels: list[tuple[str, str]] = []
         self.gap = ""
         self.before = ""
@@ -145,6 +166,17 @@ class _CitationRun:
         if following == "(":
             return self.flush() + raw
         rendered = _resolve(raw, refs)
+        if self.after_claim() and (mixed := _SPEECH_WITH_SLIDE.fullmatch(raw)) and mixed[1] in refs:
+            # A slide number is never a timestamp. Discard a stray mixed label
+            # if the speech it names is unrelated to the surrounding claim.
+            if (
+                self.space
+                and mixed[1] in self.speech
+                and not (_claim_terms(self.before) & _claim_terms(self.speech[mixed[1]][0]))
+            ):
+                self.space = ""
+                return self.flush()
+            rendered = f"[{refs[mixed[1]]}]"
         if self.labels and not self.gap and rendered != raw and self.labels[-1][1] == rendered:
             return ""  # Adjacent issued IDs can also share a timestamp without a space.
         prefix = ""
@@ -195,13 +227,18 @@ class _CitationRun:
 
 
 async def resolve_references(
-    deltas: AsyncIterator[str], refs: Mapping[str, str]
+    deltas: AsyncIterator[str],
+    refs: Mapping[str, str],
+    *,
+    speech: Mapping[str, tuple[str, str]] | None = None,
 ) -> AsyncIterator[str]:
     """Resolve issued identifiers, keeping code, Markdown links and literal brackets intact."""
-    run = _CitationRun()
+    speech = speech or {}
+    run = _CitationRun(speech)
     fence = _TildeFence()
     label = ""
     quoted = ""
+    before_quote = ""
     ticks = code = 0
     escaped = False
     async for delta in deltas:
@@ -231,6 +268,7 @@ async def resolve_references(
                 # hold a short, single-tick candidate after prose, never a code fence.
                 if ticks == 1 and not code and run.after_claim():
                     out.append(run.take_space())
+                    before_quote = run.before
                     quoted = run.text(char)
                 elif ticks == 1 and quoted:
                     quoted += char
@@ -250,8 +288,10 @@ async def resolve_references(
                     quoted += char
                     continue
                 # Require a sentence boundary right after the closing tick.
-                if not code and char in ".!?\r\n":
-                    resolved = _resolve_quoted(quoted, refs)
+                if not code and (
+                    char in ".!?\r\n" or (char in " \t," and _QUOTED_ID.fullmatch(quoted))
+                ):
+                    resolved = _resolve_quoted(quoted, refs, before_quote, speech)
                     run.cited |= resolved != quoted
                     quoted = resolved
                 out.append(quoted)
@@ -265,7 +305,7 @@ async def resolve_references(
         if text := "".join(out):
             yield text
     if quoted:
-        yield _resolve_quoted(quoted, refs)
+        yield _resolve_quoted(quoted, refs, before_quote, speech)
     if label and (prefix := run.label(label, refs)):
         yield prefix
     if tail := run.flush(at_boundary=True):

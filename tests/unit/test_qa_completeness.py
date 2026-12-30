@@ -41,6 +41,70 @@ def test_complete_or_conflicting_trace_keeps_original_steps() -> None:
     assert "returns" not in _answer(_QUESTION, _REPLY, _STEPS, other)
 
 
+def test_initialized_loop_with_two_update_links_also_returns_the_total() -> None:
+    reply = (
+        "`accumulate` starts `total` at 0 [S1] and loops while b is positive [S2]. "
+        "On each iteration, it adds `a` to `total` [S3] and reduces `b` by 1 [S3]."
+    )
+    fixed = _answer(_QUESTION, reply, _STEPS)
+    assert fixed.count("starts") == 1
+    assert fixed.endswith("It returns `total` when the loop ends [00:12].")
+    assert "adds `a` to `total` and reduces `b` by 1 [00:12]" in fixed
+    with_return = reply + " It returns `total` [S3]."
+    assert _answer(_QUESTION, with_return, _STEPS).count("returns") == 1
+    assert "returns" not in _answer(_QUESTION, reply.replace("total` [S3]", "total` [S2]"), _STEPS)
+    assert "returns" not in _answer(_QUESTION, reply, _STEPS.model_copy(update={"slide": None}))
+
+
+def test_parallel_list_alignment_needs_the_insertion_and_index_evidence() -> None:
+    p = _excerpt(
+        30,
+        "Each field has its own list.",
+        "Store the information at the same index in each list.",
+        "If I add to a list, I must use the same spot in the others.",
+        slide="Store values at the same index. Each index refers to one person.",
+    )
+    other = _excerpt(10, "This factorial is the product of the positive integers.")
+    question = "Why would inserting a record in just one list cause trouble?"
+    reply = (
+        "Use the same spot in all lists [S4]. Data is stored across separate lists at the "
+        "same index [S1]. The indices no longer correspond to the same person [S1]."
+    )
+    answer = _answer(question, reply, other, p)
+    assert "same spot in all lists [00:32]" in answer
+    assert "same index [00:31]" in answer
+    assert "same person [00:31]" in answer
+    assert "[00:10]" not in answer
+    assert "[00:10]" in _answer(question, reply, other, p.model_copy(update={"slide": None}))
+    assert "[00:10]" in _answer(question, reply.replace("spot", "time"), other, p)
+    assert "[00:30]" in _answer(question, reply.replace("[S1]", "[S2]"), other, p)
+
+
+def test_cache_initialization_is_separate_from_the_first_lookup() -> None:
+    start = _excerpt(
+        10,
+        "I initialize the dictionary to the base cases.",
+        "If I've already computed this,",
+    )
+    code = "if k in memo:\nreturn memo[k]\nmemo = {0: 1, 1: 1}"
+    lookup = _excerpt(13, "Return it from the dictionary.", slide=code)
+    question = "How does a cache avoid repeated calls?"
+    reply = "- It checks if the value is in the dictionary [S1] [S2]."
+    fixed = _answer(question, reply, start, lookup)
+    assert fixed == (
+        "- The dictionary starts with the base cases [00:10]. "
+        "It checks if the value is in the dictionary [00:11]."
+    )
+    assert "base cases" not in _answer(question, reply, start)
+    assert "base cases" not in _answer(question, reply, start, _excerpt(13, "Return it.", slide=""))
+    assert "base cases" not in _answer(question, reply.replace("[S1] ", ""), start, lookup)
+    assert "base cases" not in _answer(
+        question, reply, start, _excerpt(50, "Return it.", slide=code)
+    )
+    full = "The cache starts with the base cases [S1].\n" + reply
+    assert _answer(question, full, start, lookup).count("base cases") == 1
+
+
 def test_stack_size_counts_items_and_does_not_measure_the_disk() -> None:
     question = "How does moving a tower of disks work?"
     reply = "Move the bottom single disk of size 1 to the other peg [S1]."
@@ -146,3 +210,106 @@ def test_early_exit_means_absence_alone_cannot_explain_a_complete_scan() -> None
     assert "larger than" not in _answer(_SORTED, "It is wrong to say " + _MISSING, _SEARCH)
     qualified = _MISSING.replace("not there", "not there and exceeds all items")
     assert "exceeds all items" in _answer(_SORTED, qualified, _SEARCH)
+
+
+def test_absence_or_larger_than_all_is_too_broad_for_ordered_search() -> None:
+    reply = (
+        "On a sorted list the worst-case search checks the whole list if the target is not "
+        "present or is greater than all elements [S2]."
+    )
+    fixed = _answer(_SORTED, reply, _SEARCH)
+    assert "absent and larger than every item [01:30] [01:31]" in fixed
+    assert "not present" in _answer(_SORTED, reply.replace("[S2]", "[S1]"), _SEARCH)
+    assert "not present" in _answer(_SORTED, "It is incorrect that " + reply, _SEARCH)
+    assert "not present" in _answer(_SORTED, reply, _SEARCH.model_copy(update={"slide": None}))
+    different = reply.replace("greater than all elements", "the last element")
+    assert _answer(_SORTED, different, _SEARCH) == different.replace("[S2]", "[01:31]")
+
+
+def test_swap_explains_effect_on_the_larger_item() -> None:
+    example = _excerpt(
+        10,
+        "I'm going to move the larger one over.",
+        "I've bubbled the largest to the end.",
+        slide="Swap elements in a pair such that smaller is first\nLargest unsorted item at end",
+    )
+    rule = _excerpt(
+        40,
+        "If the previous item is bigger, I'm going to flip them.",
+        slide="if a[i-1] > a[i]:\n    swap(a, i-1, i)",
+    )
+    q = "What does bubble sort do with adjacent items in the wrong order?"
+    answer = "It swaps them [S3]."
+    assert _answer(q, answer, example, rule) == (
+        "It swaps them, moving the larger item toward the end [00:10] [00:40]."
+    )
+    conditional = "When the pair is in the wrong order, it swaps them [S3]."
+    assert "moving the larger item" in _answer(q, conditional, example, rule)
+    assert "moving the larger item" not in _answer(q, "It is wrong to say " + answer, example, rule)
+    assert _answer(q, answer, example.model_copy(update={"slide": None}), rule) == (
+        "It swaps them [00:40]."
+    )
+    assert _answer(q, answer.replace("S3", "S2"), example, rule) == "It swaps them [00:11]."
+    assert (
+        _answer(q.replace("bubble", "insertion"), answer, example, rule) == "It swaps them [00:40]."
+    )
+
+
+def test_shuffle_condition_links_to_the_displayed_loop() -> None:
+    passage = _excerpt(
+        10,
+        "Here is the algorithm.",
+        "We spread the items randomly.",
+        slide="while not is_sorted(items):\n    random.shuffle(items)",
+    )
+    q = "How does the random version of card sort work?"
+    claim = "It stops when it is sorted, tested by the condition `while not is_sorted(items)`"
+    assert _answer(q, claim + " [03:10].", passage) == claim + " [00:10]."
+    assert _answer(q, claim + " [S2].", passage) == claim + " [00:11]."
+    other = claim.replace("items", "data") + " [03:10]."
+    assert _answer(q, other, passage) == other
+    assert _answer(q, claim + " [03:10].", passage.model_copy(update={"slide": None})) == (
+        claim + " [03:10]."
+    )
+
+
+def test_range_links_follow_the_two_branches_of_the_displayed_helper() -> None:
+    q = "What limits the portion of the list examined by the bisection helper?"
+    p = _excerpt(
+        20,
+        "Use the beginning and end indices.",
+        "Search the low point to the midpoint.",
+        "Otherwise go from the midpoint to high.",
+        slide="if L[mid] == e: return True\nif L[mid] > e:\nif low == mid: return False\n"
+        "return helper(L, e, low, mid - 1)\nelse: return helper(L, e, mid + 1, high)",
+    )
+    reply = (
+        "If `L[mid]` equals `e`, return `True` [S2].\n"
+        "If `L[mid] > e` and `low == mid`, return `False` [S3]. "
+        "Otherwise call the helper with `low, mid - 1` [S1].\n"
+        "If the element is not greater than the target, call the helper with `mid + 1, high` [S1]."
+    )
+    fixed = _answer(q, reply, p)
+    assert "`True` [00:20]" in fixed
+    assert "`False` [00:21]" in fixed
+    assert "`low, mid - 1` [00:21]" in fixed
+    assert "`mid + 1, high` [00:22]" in fixed
+    assert "`True` [00:21]" in _answer(q, reply, p.model_copy(update={"slide": None}))
+    assert "`True` [00:21]" in _answer("What does a loop do?", reply, p)
+
+
+def test_failure_message_uses_the_revised_program_and_its_explanation() -> None:
+    q = "How does the new cube root program give feedback?"
+    p = _excerpt(
+        20,
+        "We used to be silent.",
+        "We now tell the user if the input is not a perfect cube.",
+        slide="if guess**3 != abs(cube):\nprint(cube, 'is not a perfect cube')",
+    )
+    reply = (
+        "It checks if `guess**3 != abs(cube)` and prints that the cube is not a perfect cube [S1]."
+    )
+    assert _answer(q, reply, p) == reply.replace("[S1]", "[00:21]")
+    assert "[00:20]" in _answer(q, reply, p.model_copy(update={"slide": None}))
+    assert "[00:20]" in _answer(q, reply.replace("!=", "=="), p)
+    assert "[00:20]" in _answer(q, "It is wrong to say " + reply, p)

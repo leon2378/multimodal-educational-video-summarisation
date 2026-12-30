@@ -2,6 +2,8 @@
 
 import pytest
 
+from lecture_api.qa_context import _prioritise_setup
+from lecture_rag.index import Hit
 from tests.unit.test_qa import _excerpt
 from tests.unit.test_qa_validation import _answer
 
@@ -420,6 +422,57 @@ def test_bounds_come_from_the_algorithm_and_worked_input() -> None:
     fixed = _answer(_BOUNDS, interval, _SETUP, _EXAMPLE)
     assert "[0, 0.25]" in fixed
     assert "[00:20]" in fixed
+
+
+def test_cube_root_explanation_is_limited_to_the_worked_input() -> None:
+    claim = (
+        "Because the actual cube root of numbers less than $1$ is outside that boundary, "
+        "halving the interval will never reach it [S4]."
+    )
+    result = _answer(_BOUNDS, claim, _SETUP, _EXAMPLE)
+    assert "cube root of 0.25 is greater than the upper bound of 0.25" in result
+    assert "numbers less than" in _answer(_BOUNDS, claim, _EXAMPLE)
+    assert "numbers less than" in _answer(_BOUNDS, claim.replace("S4", "S1"), _SETUP, _EXAMPLE)
+
+
+@pytest.mark.parametrize("ranked", [True, False])
+def test_fitting_preserves_the_setup_for_a_later_counterexample(ranked: bool) -> None:
+    passages = [_EXAMPLE, *(_excerpt(i, "A different computation.") for i in range(50, 110, 10))]
+    hits = [
+        Hit(
+            lecture_id=p.lecture_id,
+            segment_id=p.segment_id,
+            start_s=p.start_s,
+            end_s=p.end_s,
+            slide_id=None,
+            slide_title=None,
+            chapter=None,
+            transcript=" ".join(s.text for s in p.sentences),
+            text="",
+            score=1.0,
+        )
+        for p in [*passages, _SETUP]
+    ]
+    hits[-1].score = float(ranked)
+    chosen = _prioritise_setup(_BOUNDS, hits)
+    assert chosen[:3] == [*hits[:2], hits[-1]]
+    assert chosen[3:] == hits[2:-1]
+    assert _prioritise_setup("Why does the computation fail?", hits) == hits
+    alternative = hits[-1].model_copy(update={"segment_id": "other"})
+    assert _prioritise_setup(_BOUNDS, [*hits, alternative]) == [*hits, alternative]
+
+
+def test_explicit_example_can_confirm_bounds_without_a_code_listing() -> None:
+    setup = _excerpt(
+        20, "For the cube root of 0.25 the lower boundary is zero and the upper is the cube."
+    )
+    reply = "The initial bounds were low at 0 and high at 1 [S3]."
+    corrected = _answer(_BOUNDS, reply, setup, _EXAMPLE)
+    assert corrected == "The initial bounds were low at 0 and high at 0.25 [00:20]."
+    other = _excerpt(20, setup.sentences[0].text.replace("0.25", "0.75"))
+    assert "high at 1" in _answer(_BOUNDS, reply, other, _EXAMPLE)
+    scaled = _excerpt(20, setup.sentences[0].text.replace("the cube.", "twice the cube."))
+    assert "high at 1" in _answer(_BOUNDS, reply, scaled, _EXAMPLE)
 
 
 def test_bounds_correction_needs_verified_evidence_and_preserves_other_ranges() -> None:

@@ -32,6 +32,28 @@ def _answer(question: str, reply: str, *evidence: Passage, outline: Outline | No
 
 
 _ACTIONS = "Which six primitive operations does the lecturer name?"
+
+
+def test_infix_syntax_uses_the_expression_even_when_speech_reverses_the_terms() -> None:
+    q = "What does adding a number to a word show about syntax and static semantics?"
+    p = _excerpt(
+        20,
+        "The syntax is OK because you have operator, operand, operator.",
+        "This operation makes no sense for a word and a number.",
+        slide='2 * 5 is syntactically valid\n5 + "AB" is a static semantic error',
+    )
+    reply = (
+        'It follows the `operator, operand, operator` pattern [S1], but "it does not work" [S2].'
+    )
+    fixed = _answer(q, reply, p)
+    assert "places the operator between two operands [00:20]" in fixed
+    assert '"it does not work" [00:21].' in fixed
+    assert "operator, operand, operator" in _answer(q, reply, p.model_copy(update={"slide": None}))
+    quoted = 'The lecturer says "it follows the `operator, operand, operator` pattern [S1]".'
+    assert "operator, operand, operator" in _answer(q, quoted, p)
+    assert "operator, operand, operator" in _answer(q, reply.replace("S1", "S2"), p)
+
+
 _TAPE = _excerpt(
     45,
     "And the six primitives are",
@@ -115,6 +137,32 @@ def test_partial_list_repair_preserves_unrelated_explanations_and_unknown_annota
     assert _answer(_ACTIONS, different, p) == different.replace("[S2]", "[00:46]").replace(
         "[S3]", "[00:47]"
     )
+
+
+def test_headerless_list_distinguishes_a_possible_split_from_the_spoken_count() -> None:
+    reply = "- Move left [S2]\n- move right [S2]\n- read right [S2]\n- scan [S2]\n- do nothing [S2]"
+    related = _excerpt(45, *(s.text for s in _TAPE.sentences), "You can write a program.")
+    result = _answer(_ACTIONS, reply, related)
+    assert "count of 6 [00:45]" in result
+    assert "5 phrases" in result
+    assert "“read right” is ambiguous [00:46]" in result
+    assert "uncertain" in result
+    assert result.split("\n\n")[1].splitlines() == [
+        f"- {item} [00:46]"
+        for item in ("Move left", "move right", "read", "write", "scan", "do nothing")
+    ]
+    # A mention in a different passage cannot resolve this phrase.
+    separate = _answer(_ACTIONS, reply, _TAPE, _excerpt(60, "Write a program."))
+    assert "ambiguous" in separate
+    assert "write" not in separate.lower()
+    # An annotation or an unrelated citation makes the list unsafe to rewrite.
+    for different in (
+        reply.replace("read right", "read the right cell"),
+        reply.replace("scan [S2]", "scan [S1]"),
+    ):
+        assert _answer(_ACTIONS, different, related) == different.replace(
+            "[S2]", "[00:46]"
+        ).replace("[S1]", "[00:45]")
 
 
 def test_only_standalone_refusals_can_be_recovered_from_fitted_speech() -> None:

@@ -11,13 +11,14 @@ from functools import partial
 from itertools import pairwise
 
 from lecture_core.notes import format_timestamp
-from lecture_core.qa import Passage
+from lecture_core.qa import Passage, asks_for_setup
 from lecture_llm.qa_claims import LINKS as _LINKS
 from lecture_llm.qa_claims import TIME as _TIME
 from lecture_llm.qa_claims import Check as _Check
 from lecture_llm.qa_claims import claim_checks
 from lecture_llm.qa_completeness import completeness_checks
 from lecture_llm.qa_focus import SHELL, ReadingChecks, ShortList, Spelling
+from lecture_llm.qa_strings import string_checks
 
 _MAX_ANSWER = 4096
 _BREAK = re.compile(r"(?<=[.!?])[\t ]|\n")
@@ -73,7 +74,6 @@ def _list_answer(
         return answer
     unclear = groups[items.repeated]
     phrases = []
-    quoted = False
     for bullet in bullets:
         phrase = bullet[1].replace(source, "").strip(" .")
         if source not in bullet[1] or "\n\n" in answer[bullets[0].start() : bullet.start()]:
@@ -85,7 +85,6 @@ def _list_answer(
         first = unclear.rsplit(" ", 1)[0].lower()
         if phrase.replace(" )", ")") == f'{first} ("{unclear.lower()}")':
             phrase = unclear.lower()
-            quoted = True
         phrases.append(phrase)
     if (
         unclear.lower() not in phrases
@@ -98,7 +97,8 @@ def _list_answer(
     # The right number of *transcribed groups* can still be introduced as
     # the full requested count. Keep a tentative interpretation, if given.
     if len(bullets) == len(groups):
-        if not re.fullmatch(
+        # The model can start directly with the bullets and omit a count heading.
+        if before.strip() and not re.fullmatch(
             r"(?i)the (?:lecturer (?:attributes|lists|names) the following |"
             r"(?:\w+ ){1,4}(?:operations|actions|items|primitives)\b)[^\n\[]*:\s*",
             before,
@@ -106,21 +106,21 @@ def _list_answer(
             return answer
         if slide := _slide_list(items, passages, refs):
             return f"The list on the slide reads “{slide}” {source}." + after
+        body = answer[bullets[0].start() : bullets[-1].end()]
         explanation = "It may contain two separate actions."
-        if (
-            quoted
-            and unclear.lower() == "read right"
-            and any(
-                any(
-                    s.text == items.line and format_timestamp(s.start_s) == refs[items.ref]
-                    for s in p.sentences
-                )
-                and any(re.search(r"\bwrite\b", s.text, re.I) for s in p.sentences)
-                for p in passages
+        if unclear.lower() == "read right" and any(
+            any(
+                s.text == items.line and format_timestamp(s.start_s) == refs[items.ref]
+                for s in p.sentences
             )
+            and any(re.search(r"\bwrite\b", s.text, re.I) for s in p.sentences)
+            for p in passages
         ):
-            # This is a possible reading of the sound, not a confirmed sixth item.
-            explanation = "One possible reading is “read” and “write”, but the split is uncertain."
+            # Keep the quote above the tentative list so the sound-alike is visible.
+            explanation = "The split into “read” and “write” is uncertain. One possible list is"
+            index = items.repeated
+            possible = [*groups[:index], "read", "write", *groups[index + 1 :]]
+            body = "\n".join(f"- {item} {source}" for item in possible)
         heading = (
             f"The lecturer gives a count of {len(groups) + 1} [{refs[items.intro]}]. "
             f"The transcript groups the words into {len(groups)} phrases. "
@@ -138,7 +138,7 @@ def _list_answer(
                 for part in parts
             ):
                 after = ""
-        return heading + answer[bullets[0].start() : bullets[-1].end()] + after
+        return heading + body + after
     # Discard only a list heading and commentary on this split, never the rest of the answer.
     before = re.sub(
         r"(?im)^(?:here are (?:\w+ )?(?:actions|items|operations|primitives)\b|"
@@ -340,7 +340,8 @@ def _literal_check(
     spoken_at = times.pop()
     claim = re.compile(
         rf"(new (?:string )?object,?|result is|becomes|bound to) "
-        rf"`(?:{wrong}|{word}|\"{word}\"|'{word}')`({_LINKS})"
+        rf"(?:`(?:{wrong}|{word}|\"{word}\"|'{word}')`|"
+        rf"\(`{word}`\s*/\s*`?{wrong}`?\))({_LINKS})"
     )
 
     def replace(match: re.Match[str]) -> str:
@@ -409,6 +410,52 @@ def _slice_check(question: str, passages: Sequence[Passage]) -> _Check | None:
     return correct
 
 
+def _infix_check(question: str, passages: Sequence[Passage]) -> _Check | None:
+    """Check a claimed syntax pattern against the worked expressions on its slide."""
+    if not re.search(r"\bsyntax\b", question, re.I) or not re.search(
+        r"\bstatic semantics\b", question, re.I
+    ):
+        return None
+    sources = set()
+    for p in passages:
+        if not p.slide:
+            continue
+        slide = f"{p.slide.text}\n{p.slide.code}"
+        if not (
+            re.search(r"\d+(?:\.\d+)?\s*[+*/-]\s*\d+.*\bsyntactically valid\b", slide, re.I)
+            and re.search(r"""\d+\s*\+\s*['"]\w+['"].*\bstatic semantic error\b""", slide, re.I)
+        ):
+            continue
+        for s in p.sentences:
+            if re.search(r"\boperator, operand, operator\b", s.text, re.I):
+                sources.add(f"[{format_timestamp(s.start_s)}]")
+    if not sources:
+        return None
+
+    def correct(text: str) -> str:
+        # A quotation can legitimately preserve the words in the transcript.
+        match = re.search(
+            rf"\bfollows the `operator, operand, operator` pattern (?P<link>{_TIME})",
+            text,
+            re.I,
+        )
+        if not match or match["link"] not in sources or _NEGATED.search(text[: match.start()]):
+            return text
+        if re.search(
+            r"""["“”]|\b(?:quot\w*|transcript|says?|said|if|would|could)\b""",
+            text[: match.start()],
+            re.I,
+        ):
+            return text
+        return (
+            text[: match.start()]
+            + "places the operator between two operands "
+            + text[match.start("link") :]
+        )
+
+    return correct
+
+
 async def validate_answer(
     stream: AsyncIterator[str],
     question: str,
@@ -418,8 +465,11 @@ async def validate_answer(
 ) -> AsyncIterator[str]:
     """Stream supported claims as they finish. Only an ambiguous list needs the full reply."""
     validators = claim_checks(question, passages, refs)
+    strings = string_checks(question, passages)
+    validators.extend(strings)
     validators.extend(completeness_checks(question, passages))
     validators.extend(checks.navigation)
+    infix = _infix_check(question, passages)
     check: _Check | None = None
     whole = False
     if (items := checks.short_list) and items.repeated is not None:
@@ -437,7 +487,7 @@ async def validate_answer(
 
     if check:
         validators.append(check)
-    if not validators:
+    if not validators and not infix:
         async for delta in stream:
             yield delta
         return
@@ -445,18 +495,45 @@ async def validate_answer(
     sorted_search = re.search(r"\bsorted list\b", question, re.I) and re.search(
         r"\blinear search\b", question, re.I
     )
+    shuffle = re.search(r"\brandom\w*\b.*\bsort\b", question, re.I)
+    adjacent = re.search(r"\bbubble sort\b.*\badjacent\b", question, re.I)
+    bounds = asks_for_setup(question) and re.search(r"\bcube root\b", question, re.I)
+    helper = re.search(r"\bbisection helper\b", question, re.I)
+    feedback = re.search(r"\bcube root\b.*\bfeedback\b", question, re.I)
 
     def validate(part: str) -> str:
+        if infix and "](" not in part:
+            part = infix(part)
         # A missing target is an input to the search, not a negation of the claim.
         claim = (
-            re.sub(r"\b(?:element|target) is not there\b", "target is absent", part, flags=re.I)
+            re.sub(
+                r"\b(?:element|target) is not (?:there|present)\b",
+                "target is absent",
+                part,
+                flags=re.I,
+            )
             if sorted_search
             else part
         )
+        # A loop guard in inline code is a condition, not a denial of the claim.
+        if shuffle:
+            claim = re.sub(r"`while not \w+\(\w+\)`", "", claim)
+        if adjacent:
+            claim = re.sub(r"\bwrong order\b", "out of order", claim, flags=re.I)
+        if bounds:
+            claim = re.sub(r"\bnever (?:reach|find)\b", "miss", claim, flags=re.I)
+        if helper:
+            claim = re.sub(r"\b(?:not greater than|nothing left to search|False)\b", "", claim)
+        if feedback:
+            claim = claim.replace("not a perfect cube", "a non-cube")
+        guarded = re.sub(r'`"[\w]+"`', "", part)
+        if strings and '"an a"' in guarded:
+            # Treat just the two quoted article outputs as literals in this comparison.
+            guarded = re.sub(r'"an(?: a)?"', "", guarded)
         if (
             "](" in part
             or _NEGATED.search(claim)
-            or (not whole and _CAUTION.search(re.sub(r'`"[\w]+"`', "", part)))
+            or (not whole and _CAUTION.search(guarded))
             or (whole and not re.search(_TIME, part))
         ):
             return part

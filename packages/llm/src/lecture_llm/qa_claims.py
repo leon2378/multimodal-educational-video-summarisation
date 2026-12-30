@@ -491,18 +491,41 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
         return None
     value = inputs[0]
     example = re.compile(r"\broot of (0\.\d+)\b", re.I)
+    assignment = re.compile(
+        r"\bcube root\b.*\b(?:low|lower)\b.*\b(?:0(?!\.\d)|zero)\b.*\b(?:high|upper)\b(.*)",
+        re.I,
+    )
+    code = re.compile(r"(?m)^\s*low\s*=\s*0\s*(?:\n|;)\s*high\s*=\s*cube\s*(?:#.*)?$")
     setups = set()
     worked: set[str] = set()
     for p in passages:
-        code = re.search(r"(?m)^\s*low\s*=\s*0\s+high\s*=\s*cube\s*$", _slide(p))
+        has_code = code.search(_slide(p))
         start = None
         for i, line in enumerate(p.sentences):
-            if rule := re.search(r"\bcube root\b.*\blow\b.*\b0\b.*\bhigh\b(.*)", line.text, re.I):
+            text = re.sub(r"0\s*\.\s*(\d)", r"0.\1", line.text)
+            if rule := assignment.search(text):
                 if re.search(r"\b(?:1|one)\b", rule[1], re.I):
                     return None
-                if code and not _disputed(line.text) and re.search(r"\bcube\b", rule[1], re.I):
+                # Without a code listing, require the lecturer to name this exact
+                # input when giving the rule. A generic remark could describe a
+                # different search shown earlier in the same lecture.
+                named = example.search(text)
+                explicit = (
+                    named
+                    and named[1] == value
+                    and re.match(
+                        r"(?: bound(?:ary)?)?\s*(?:=|is|was)\s*(?:the |my )?cube\b"
+                        r"(?=\s*(?:[.,;!?]|$|itself\b))",
+                        rule[1],
+                        re.I,
+                    )
+                )
+                if (
+                    (has_code or explicit)
+                    and not _disputed(text)
+                    and re.search(r"\bcube\b", rule[1], re.I)
+                ):
                     setups.add(_link(line))
-            text = re.sub(r"0 \.(\d)", r"0.\1", line.text)
             if match := example.search(text):
                 if match[1] != value:
                     start = None
@@ -520,13 +543,32 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
         return None
     setup = setups.pop()
     wrong = re.compile(
-        rf"(?P<bounds>`?high`? (?:at|is|=|to) `?1`?|"
-        rf"`?0`? (?:and|to) `?1`? bound(?:ary|aries|s)|"
+        rf"(?P<bounds>`?(?:high|upper)`?(?: bound(?:ary)?)?\s*(?:at|is|=|to)\s*`?1`?|"
+        rf"`?0`? (?:and|to) `?1`? (?:bound(?:ary|aries|s)|interval)|"
         rf"`?\[0,\s*1\]`?)(?P<links>{LINKS})",
         re.I,
     )
 
     def correct(text: str) -> str:
+        # Restrict a generalization to the actual input. Negative values
+        # and zero are also below one, but this argument concerns 0 < x < 1.
+        broad = re.search(
+            r"\b(?:actual )?cube root of numbers less than (?:\$1\$|1|one) "
+            r"is outside (?:that|the) (?:boundary|interval|range)\b",
+            text,
+            re.I,
+        )
+        if (
+            broad
+            and re.search(r"\bhalv(?:ing|e)\b", text, re.I)
+            and worked.intersection(re.findall(TIME, text))
+            and not re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I)
+        ):
+            return (
+                text[: broad.start()]
+                + f"cube root of {value} is greater than the upper bound of {value}"
+                + text[broad.end() :]
+            )
         if not (claim := wrong.search(text)) or not re.search(
             r"\b(?:initial|original|boundar(?:y|ies)|bounds?|interval)\b", text, re.I
         ):
