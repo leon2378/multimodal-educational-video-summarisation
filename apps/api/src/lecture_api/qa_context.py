@@ -17,6 +17,7 @@ from lecture_core.qa import (
     asks_for_final_introduction,
     asks_for_interval,
     asks_for_setup,
+    asks_for_synthesis,
     asks_for_transition,
 )
 from lecture_rag.chunks import chapter_at
@@ -58,6 +59,9 @@ def _navigation_positions(
     if first >= end:
         return []
     size = end - first
+    if asks_for_synthesis(query):
+        # Keep the closing application and its setup beside the overview.
+        return [*range(max(first, end - 2), end), first, first + size // 2]
     if asks_for_final_introduction(query):
         # The exercise can occupy several passages before the worked application.
         return [

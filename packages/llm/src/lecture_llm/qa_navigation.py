@@ -12,6 +12,7 @@ from lecture_core.qa import (
     asks_for_final_introduction,
     asks_for_interval,
     asks_for_introduction,
+    asks_for_synthesis,
     asks_for_transition,
 )
 
@@ -310,11 +311,20 @@ def navigation_cue(
     if (
         checks is not None
         and outline
-        and re.search(
-            r"\b(?:summari[sz]e|summary|overview)\b.*\b(?:lecture|class)\b", question, re.I
+        and (
+            asks_for_synthesis(question)
+            or re.search(
+                r"\b(?:summari[sz]e|summary|overview)\b.*\b(?:lecture|class)\b", question, re.I
+            )
         )
     ):
         checks.append(_overview_labels(outline, refs))
+    if outline and asks_for_synthesis(question):
+        return (
+            "Start with how the main ideas fit together. Show how a later technique changes "
+            "an earlier example and why it helps. Cite both ideas and the worked application. "
+            "Then give the outline in order."
+        )
     final = asks_for_final_introduction(question)
     closing = asks_for_closing_topic(question)
     between = asks_for_interval(question)

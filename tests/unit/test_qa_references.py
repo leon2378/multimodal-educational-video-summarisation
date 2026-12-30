@@ -36,6 +36,21 @@ async def _collect(*parts: str) -> str:
         ("[S3] [S1, S9] [C1-S99] [S2]", "[S3] [S1, S9] [C1-S99] [01:45]"),
         ("**Bold [S1]** [S2](url)", "**Bold [01:30]** [S2](url)"),
         ("`[S1]` and [S1]", "`[S1]` and [01:30]"),
+        (
+            "It says ``no match'' [S1] and stops [S2].",
+            "It says “no match” [01:30] and stops [01:45].",
+        ),
+        ("It says ``no match`` [S1].", "It says ``no match`` [01:30]."),
+        ("It uses ``word''`` [S1].", "It uses ``word''`` [01:30]."),
+        ("It uses ``x[S1] = ''`` [S2].", "It uses ``x[S1] = ''`` [01:45]."),
+        (
+            "```py\nprint(\"``word'' [S1]\")\n```\n[S2]",
+            "```py\nprint(\"``word'' [S1]\")\n```\n[01:45]",
+        ),
+        (
+            "A result [S1]. The value is `'A+'` [C1: Code on slide 1].",
+            "A result [01:30]. The value is `'A+'`.",
+        ),
         ("```py\na[S2] = '`'\n```\n[C1]", "```py\na[S2] = '`'\n```\n[00:00]"),
         ("~~~py\na[S2] = '`'\n~~~\n[C1]", "~~~py\na[S2] = '`'\n~~~\n[00:00]"),
         (

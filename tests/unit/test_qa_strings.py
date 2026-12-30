@@ -13,6 +13,21 @@ _REVERSE = _excerpt(
 )
 
 
+def test_lookup_result_uses_the_displayed_example_and_its_speech() -> None:
+    q = "How do I look up John's grade in the dictionary?"
+    p = _excerpt(
+        20,
+        "Here is how we look it up.",
+        "These are the keys.",
+        slide="grades['John']\n→ evaluates to 'A+'",
+    )
+    answer = "`grades['John']` [S2]. This evaluates to `'A+'` [C4: Code on slide 4]."
+    assert _answer(q, answer, p) == "`grades['John']` [00:21]. This evaluates to `'A+'` [00:20]."
+    assert "[00:20]" not in _answer(q, answer, p.model_copy(update={"slide": None}))
+    assert "[00:20]" not in _answer(q.replace("John", "Alex"), answer, p)
+    assert "[00:20]" not in _answer(q, answer.replace("A+", "B"), p)
+
+
 def test_reversal_corrects_a_transposition_and_preserves_the_other_slice() -> None:
     reply = (
         "`word[::]` gives `samples` [S1]. "

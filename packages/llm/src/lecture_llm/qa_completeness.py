@@ -1,11 +1,12 @@
 """Check that small, cited walkthroughs include their source's essential steps."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from itertools import pairwise
 
-from lecture_core.qa import Passage
+from lecture_core.qa import Outline, Passage
 from lecture_llm.qa_claims import LINKS, TIME, Check, _disputed, _link, _slide
+from lecture_llm.qa_focus import asks_for_cases
 
 
 def _accumulator(question: str, passages: Sequence[Passage]) -> Check | None:
@@ -337,6 +338,149 @@ def _nested(passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _next_guess(passages: Sequence[Passage]) -> Check | None:
+    """Use the branch assignments and the midpoint of the updated interval."""
+    updates = set()
+    for p in passages:
+        code = _slide(p)
+        if not all(
+            re.search(pattern, code)
+            for pattern in (
+                r"\blow\s*=\s*guess\b",
+                r"\bhigh\s*=\s*guess\b",
+                r"\bguess\s*=\s*\(high\s*\+\s*low\)\s*/\s*2\.0\b",
+            )
+        ):
+            continue
+        for i, low in enumerate(p.sentences):
+            if not re.search(r"\btoo low\b.*\bset the low\b.*\bguess\b", low.text, re.I):
+                continue
+            following = [s for s in p.sentences[i + 1 :] if s.start_s - low.start_s <= 40]
+            for high, step, midpoint in zip(following, following[1:], following[2:], strict=False):
+                if (
+                    re.search(r"\bset the high\b.*\bguess\b", high.text, re.I)
+                    and re.search(r"\bnew boundaries\b.*\banother guess\b", step.text, re.I)
+                    and re.search(r"\bhalfway\b.*\bnew boundary points\b", midpoint.text, re.I)
+                    and not _disputed(high.text.split(",")[0])
+                    and not any(_disputed(s.text) for s in (low, step, midpoint))
+                ):
+                    updates.add((_link(low), _link(high), _link(step), _link(midpoint)))
+    if len(updates) != 1:
+        return None
+    low_at, high_at, step_at, midpoint_at = updates.pop()
+    claim = re.compile(
+        rf"^.*\bnext guess\b.*\bhalfway\b.*{re.escape(step_at)} {re.escape(midpoint_at)}, "
+        rf"using the expression `guess = \(high \+ low\)/2\.0` {TIME}(?=\.?$)",
+        re.I,
+    )
+    return lambda text: claim.sub(
+        f"A guess that is too low replaces the lower bound {low_at}. A guess that is too high "
+        f"replaces the upper bound {high_at}. The next guess is the midpoint of the updated "
+        f"interval, `guess = (high + low)/2.0` {step_at} {midpoint_at}",
+        text,
+    )
+
+
+def _stopping_bound(passages: Sequence[Passage]) -> Check | None:
+    """The tolerance and the upper limit are separate tests."""
+    examples = set()
+    for p in passages:
+        code = _slide(p)
+        if not all(term in code for term in ("abs(guess**3 - cube) >= epsilon", "guess <= cube:")):
+            continue
+        for i, line in enumerate(p.sentences):
+            if not re.search(
+                r"\bgreater or equal to epsilon\b.*\bkeep searching\b", line.text, re.I
+            ):
+                continue
+            for failure in p.sentences[i + 1 : i + 5]:
+                if failure.start_s - line.start_s <= 25 and re.search(
+                    r"\bfailed to find the cube root\b", failure.text, re.I
+                ):
+                    examples.add((_link(line), _link(failure)))
+    if len(examples) != 1:
+        return None
+    at, failure_at = examples.pop()
+    rule = re.compile(rf"\bguess remains less than the cube `guess <= cube` {TIME}(?=\.?$)")
+    tolerance = re.compile(
+        rf"\bthe guess cube minus the cube is greater than or equal to epsilon {TIME}(?=\.?$)"
+    )
+
+    def correct(text: str) -> str:
+        text = tolerance.sub(f"`abs(guess**3 - cube) >= epsilon` {at}", text)
+        return rule.sub(
+            f"guess remains at or below the input (`guess <= cube`) {at}. "
+            "If it passes that bound without meeting the tolerance, "
+            f"the program reports failure {failure_at}",
+            text,
+        )
+
+    return correct
+
+
+def _threshold(passages: Sequence[Passage]) -> Check | None:
+    """The repeated deletion ends when the highest remaining count fails the test."""
+    examples = set()
+    for p in passages:
+        code = re.sub(r"\s+", "", _slide(p))
+        if not re.search(
+            r"if(\w+)\[1\]>=\w+:.*for(\w+)in\1\[0\]:del\(\w+\[\2\]\)else:done=True", code
+        ):
+            continue
+        for i, line in enumerate(p.sentences):
+            if not re.search(r"\bdelete them from the dictionary\b", line.text, re.I):
+                continue
+            for s in p.sentences[i + 1 : i + 6]:
+                if s.start_s - line.start_s <= 25 and re.search(
+                    r"\bflag to true\b.*\breturn the result\b", s.text, re.I
+                ):
+                    examples.add((_link(line), _link(s)))
+    if len(examples) != 1:
+        return None
+    delete, end = examples.pop()
+
+    def complete(text: str) -> str:
+        if (
+            delete in text
+            and re.search(r"\b(?:again|keep doing|keeping on doing)\b", text, re.I)
+            and not re.search(r"\b(?:stop|end|return)\w*\b", text, re.I)
+        ):
+            sentence = f"The loop stops when no remaining count meets the threshold {end}"
+            return f"{text.removesuffix('.')}. {sentence}" + ("." if text.endswith(".") else "")
+        return text
+
+    return complete
+
+
+def _search_cases(passages: Sequence[Passage]) -> Check | None:
+    """Anchor the worst case to its explanation and the unsuccessful search."""
+    worst = set()
+    absent = set()
+    for p in passages:
+        if not re.search(r"\bworst case: maximum running time\b", _slide(p), re.I):
+            continue
+        for a, b in pairwise(p.sentences):
+            if (
+                b.start_s - a.start_s <= 10
+                and re.search(r"\bworst case\b", a.text, re.I)
+                and re.search(r"\blinear in the (?:size|length)\b", b.text, re.I)
+                and not _disputed(b.text)
+            ):
+                worst.add(_link(b))
+            if re.search(r"\bworst case\b.*\bfind that it's not there\b", b.text, re.I):
+                absent.add(_link(b))
+    if len(worst) != 1 or len(absent) != 1:
+        return None
+    linear, scan = worst.pop(), absent.pop()
+    claim = re.compile(
+        r"(\blinear in the length of the list)(?: \[[Ss]lide \d+\])?"
+        r"(, occurring when the (?:item|element|target) is not in the list and the "
+        r"algorithm must search the entire list without finding it)(?=\.?$)",
+        re.I,
+    )
+    return lambda text: claim.sub(rf"\1 {linear}\2 {scan}", text)
+
+
 def _search(passages: Sequence[Passage]) -> Check | None:
     """For an ordered list, a missing target can still trigger an early exit."""
     evidence = set()
@@ -365,10 +509,11 @@ def _search(passages: Sequence[Passage]) -> Check | None:
         r"\bbecause the (?:element|target) is (?:absent|not there)(?= \[\d+:\d\d)", re.I
     )
     alternative = re.compile(
-        rf"\b(?:if|when) the (?:target|element) is (?:not present|absent) or (?:is )?"
+        rf"\b(?:if|when) the (?:target|element|item) is (?:not present|absent) or (?:is )?"
         rf"(?:(?P<end>at the end(?: of the list)?)|(?:larger|greater|bigger) than "
         rf"(?:all (?:elements|items)|every (?:element|item)))"
-        rf"(?: {re.escape(stop)})?(?= {re.escape(scan)}(?:[.!?]|$))",
+        rf"(?: {re.escape(stop)})?(?=(?:, meaning [^.\n\[]+)? "
+        rf"{re.escape(scan)}(?:[.!?]|$| {TIME}))",
         re.I,
     )
 
@@ -376,7 +521,7 @@ def _search(passages: Sequence[Passage]) -> Check | None:
         # The previous sentence may name the sorted list, leaving just its
         # early exit condition in the sentence describing the worst case.
         if scan not in text or not re.search(
-            r"\bworst.case\b.*\b(?:entire|whole) list\b", text, re.I
+            r"\bworst.case\b.*\b(?:(?:entire|whole) list|all (?:items|elements))\b", text, re.I
         ):
             return text
         if not re.search(
@@ -433,6 +578,10 @@ def _adjacent_swap(passages: Sequence[Passage]) -> Check | None:
     claim = re.compile(rf"\bswaps? (?:them|the pair|the two items)({LINKS})(?=[.]?$)", re.I)
 
     def complete(text: str) -> str:
+        if text.removesuffix(".").endswith(f"moved over {effect}"):
+            return text.replace(
+                f"moved over {effect}", f"moved toward the end of the list {effect}"
+            )
         if (
             (match := claim.search(text))
             and swaps.intersection(re.findall(TIME, match[1]))
@@ -594,7 +743,18 @@ def _helper_range(passages: Sequence[Passage]) -> Check | None:
 def _feedback(passages: Sequence[Passage]) -> Check | None:
     """Tie a reported failure branch to the revised program and its explanation."""
     cases = set()
+    negative = set()
+    silence = set()
+    first = set()
     for p in passages:
+        if re.search(r"if guess\*\*3 == cube:\s*print\(", _slide(p)):
+            for a, b in pairwise(p.sentences):
+                if (
+                    number := re.search(
+                        r"\bcube root of (\d+)\b.*\b(?:no output|not .*?any output)\b", a.text, re.I
+                    )
+                ) and re.search(r"\bnever print\b.*\bnot being a perfect cube\b", b.text, re.I):
+                    first.add((number[1], _link(b)))
         if not re.search(
             r"""if guess\*\*3 != abs\(cube\):\s*print\(cube, ['"]is not a perfect cube['"]\)""",
             _slide(p),
@@ -605,6 +765,10 @@ def _feedback(passages: Sequence[Passage]) -> Check | None:
                 r"\btell the user\b.*\bnot a perfect cube\b", s.text, re.I
             ) and not _disputed(s.text.replace("not a perfect cube", "imperfect cube")):
                 cases.add(_link(s))
+            if re.search(r"\bdeal with negative cubes\b", s.text, re.I) and not _disputed(s.text):
+                negative.add(_link(s))
+            if re.search(r"\bnot going to silently\b.*\bfail\b", s.text, re.I):
+                silence.add(_link(s))
     if len(cases) != 1:
         return None
     at = cases.pop()
@@ -612,7 +776,34 @@ def _feedback(passages: Sequence[Passage]) -> Check | None:
         rf"(`guess\*\*3 != abs\(cube\)`(?: and|, it) prints that the cube is not a perfect cube) "
         rf"{TIME}(?=[.]?$)"
     )
-    return lambda text: claim.sub(rf"\1 {at}", text)
+
+    # Resolve each distinct branch from its own speech, including when a
+    # malformed quote left an unissued ID or the parser discarded an orphan.
+    marker = rf"(?: (?:{TIME}|\[S\d+\]))?"
+
+    def complete(text: str) -> str:
+        if len(first) == 1:
+            number, reason = next(iter(first))
+            if re.search(rf"\binput {number}\b", text, re.I) and reason in text:
+                text = text.replace(
+                    "never prints anything in the case where the cube is not a perfect cube",
+                    f"prints only on an exact integer match, and no integer cubed gives {number}",
+                )
+        if len(silence) == 1 and re.search(r"\btelling the user\b", text, re.I):
+            text = re.sub(
+                rf"“is not a perfect cube”{marker} instead of silently failing{marker}(?=\.?$)",
+                f"“is not a perfect cube” {at} instead of silently failing {next(iter(silence))}",
+                text,
+            )
+        if len(negative) == 1:
+            text = re.sub(
+                rf"(\bdeal with negative cubes){marker}(?=\.?$)",
+                rf"\1 {next(iter(negative))}",
+                text,
+            )
+        return claim.sub(rf"\1 {at}", text)
+
+    return complete
 
 
 def _signed_input(passages: Sequence[Passage]) -> Check | None:
@@ -704,6 +895,65 @@ def _loop_confirmation(passages: Sequence[Passage]) -> Check | None:
     return complete
 
 
+async def connect_overview(
+    stream: AsyncIterator[str],
+    passages: Sequence[Passage],
+    outline: Outline,
+    refs: Mapping[str, str],
+) -> AsyncIterator[str]:
+    """Complete a chapter list only if the closing example explicitly reuses earlier ideas."""
+    answer = ""
+    async for part in stream:
+        yield part
+        if len(answer) <= 4096:
+            answer += part[: 4097 - len(answer)]
+    chapters = outline.chapters
+    if len(chapters) < 2 or len(answer) > 4096 or "\x60\x60" in answer or "~~~" in answer:
+        return
+    links = [f"[{refs[f'C{i}']}]" for i in range(1, len(chapters) + 1)]
+    if not all(link in answer for link in links) or not re.search(r"(?m)^\s*[-*+] ", answer):
+        return
+    if re.search(r"\b(?:reus\w*|recomput\w*|avoid\w* repeat\w*|already computed)\b", answer, re.I):
+        return
+    # The title names the combination. The accompanying explanation must
+    # establish both branches before we describe the benefit of memoization.
+    for p in passages:
+        if not p.slide or p.start_s < chapters[-1].start_s:
+            continue
+        if not (topic := re.fullmatch(r"(\w+) with a dictionary", p.slide.title, re.I)):
+            continue
+        examples = [
+            i for i, c in enumerate(chapters[:-1]) if re.search(rf"\b{topic[1]}\b", c.title, re.I)
+        ]
+        tools = [
+            i
+            for i, c in enumerate(chapters[:-1])
+            if re.search(r"\bdictionar(?:y|ies)\b", c.title, re.I)
+        ]
+        if len(examples) != 1 or len(tools) != 1 or examples == tools:
+            continue
+        for first, second in pairwise(p.sentences):
+            if (
+                re.search(r"\breturn the value in the dictionary\b", first.text, re.I)
+                and re.search(r"\bcomputation\b", second.text, re.I)
+                and re.search(r"\bstore it in the dictionary\b", second.text, re.I)
+                and not _disputed(first.text + " " + second.text.removeprefix("If I haven't,"))
+                and any(
+                    re.search(r"\bmemoi[zs]ation\b.*\brecursive calls\b", s.text, re.I)
+                    and not _disputed(s.text)
+                    for s in p.sentences
+                    if 0 < s.start_s - second.start_s <= 20
+                )
+            ):
+                yield (
+                    f"\n\nThe recursive {topic[1].title()} example {links[examples[0]]} uses "
+                    f"a dictionary {links[tools[0]]} to avoid repeating work. "
+                    f"Each call reuses a stored result when available {_link(first)} "
+                    f"or computes and stores a new one {_link(second)}."
+                )
+                return
+
+
 def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
     """Each check applies only to one cited example in the fitted lecture."""
     check = None
@@ -713,6 +963,14 @@ def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Chec
         r"\b(?:nested loops?|loop inside another loop|law of multiplication)\b", question, re.I
     ):
         check = _nested(passages)
+    elif asks_for_cases(question) and re.search(r"\blist\b", question, re.I):
+        check = _search_cases(passages)
+    elif re.search(r"\b(?:remove|delete)\b.*\b(?:frequency|threshold)\b", question, re.I):
+        check = _threshold(passages)
+    elif re.search(r"\bbisection\b.*\bguess\b.*\b(?:too low|too high)\b", question, re.I):
+        check = _next_guess(passages)
+    elif re.search(r"\bstopping rule\b.*\bapproximation\b", question, re.I):
+        check = _stopping_bound(passages)
     elif re.search(r"\bsorted list\b", question, re.I) and re.search(
         r"\blinear search\b", question, re.I
     ):

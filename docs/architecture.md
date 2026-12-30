@@ -272,7 +272,7 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    find "the last topic": for that question it returned the introduction, which previews the
    whole lecture, and the answer cited its first seconds. Nor can six passages cover a whole
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
-   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v13.md)
+   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v14.md)
    gives the model these instructions.
 
    - Use only the passages and outline. Say when the evidence cannot answer the question.
@@ -280,6 +280,7 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
      immediate example from the next topic. Cite both when supported and use the
      chapter start if only the outline describes the transition.
    - For an overview, cover every chapter in order using the requested number of points.
+     When asked how ideas fit together, explain how a later technique changes an earlier example.
      A follow-up such as "summarise it" refers to the topic just discussed.
    - Explain a supported action or reason even if the excerpts omit an incidental
      speaker name. Questions about identity still require evidence.
@@ -421,7 +422,7 @@ it at 1:04, and a big-O question from Lecture 10, at 29:30.
 | Suite | Measures | Ground truth |
 |---|---|---|
 | retrieval | Recall@5, MRR@10, nDCG@10 per search mode | golden questions with answer spans |
-| answers | correctness and faithfulness (LLM judge, `prompts/evals/judge-answer.v3.md`, given what the answer model saw: the passages with their slides, and the outline), citations inside the passages and near the answer span, declining uncovered questions, latency, tokens | the same golden set, with three questions about the lecture as a whole (its order, and a summary) that the retrieval suite leaves out |
+| answers | correctness and faithfulness (LLM judge, `prompts/evals/judge-answer.v4.md`, given what the answer model saw: the passages with their slides, and the outline), citations inside the passages and near the answer span, declining uncovered questions, latency, tokens | the same golden set, with three questions about the lecture as a whole (its order, and a summary) that the retrieval suite leaves out |
 | asr | WER against the captions (`jiwer`), technical-term recall, real-time factor | the lecture's captions |
 | notes | concept citations against where the captions say the term; structural checks | the lecture's captions |
 | slides | word precision, recall and F1 | the slide PDF |

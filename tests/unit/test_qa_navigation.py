@@ -48,6 +48,35 @@ def test_overview_converts_quoted_chapter_labels_beside_matching_headings() -> N
     )
 
 
+def test_connect_earlier_example_and_method_in_a_complete_overview() -> None:
+    q = "What are the main ideas of the lecture and how do they fit together?"
+    outline = _outline("Recursive paths", "Dictionaries", "Applications")
+    assert context_ids(q, ["1"], _TIMELINE, outline)[:2] == ["13", "14"]
+    p = _excerpt(
+        260,
+        "Just return the value in the dictionary.",
+        "If I haven't, do the computation, store it in the dictionary and return the result.",
+        "With memoization we make fewer recursive calls.",
+        slide="def paths(n, d): pass",
+    )
+    assert p.slide
+    p.slide.title = "Paths with a dictionary"
+    answer = "- Recursive paths [C1].\n- Dictionaries [C2].\n- Applications [C3]."
+    result = _answer(q, answer, p, outline=outline)
+    assert "recursive Paths example [00:00]" in result
+    assert "dictionary [01:40]" in result
+    assert "reuses a stored result when available [04:20]" in result
+    assert "stores a new one [04:21]" in result
+    assert result == _answer(q, result, p, outline=outline)
+    assert "fit together" in _lecture_prompt(q, [p], outline).split("</question>")[1]
+    assert "reuses" not in _answer(q, answer, p.model_copy(update={"slide": None}), outline=outline)
+    assert "reuses" not in _answer(
+        q, answer, p.model_copy(update={"sentences": p.sentences[:2]}), outline=outline
+    )
+    assert "reuses" not in _answer(q, answer.splitlines()[0], p, outline=outline)
+    assert "reuses" not in _answer("Summarise the lecture", answer, p, outline=outline)
+
+
 def test_introduction_prioritises_the_new_example_and_its_motivation() -> None:
     q = "After the recap of recursion, how does the lecture introduce dictionaries?"
     outline = _outline("Recursion", "Introduction to Dictionaries", "Applications")

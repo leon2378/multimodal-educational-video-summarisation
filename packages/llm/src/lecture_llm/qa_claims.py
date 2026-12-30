@@ -269,6 +269,74 @@ def _formula(question: str, passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _addition_rule(question: str, passages: Sequence[Passage]) -> Check | None:
+    """A spoken rule can end on one slide and its worked calculation on the next."""
+    if not re.search(r"\blaw of addition\b.*\bgrowth\b", question, re.I):
+        return None
+    lines = [s for p in passages for s in p.sentences]
+    rules = [
+        s
+        for s in lines
+        if re.search(r"\bsequential\b.*\blaw of addition\b.*\bgrowth\b", s.text, re.I)
+        and not _disputed(s.text)
+    ]
+    if len(rules) != 1:
+        return None
+    rule = rules[0]
+    worked = set()
+    for i, line in enumerate(lines):
+        if not (
+            0 < line.start_s - rule.start_s <= 90
+            and re.search(r"\border of n plus order of n squared\b", line.text, re.I)
+            and not _disputed(line.text)
+        ):
+            continue
+        following = lines[i + 1 : i + 4]
+        if not following or not re.search(r"\bn plus n squared\b", following[0].text, re.I):
+            continue
+        for result in following[1:]:
+            if (
+                result.start_s - line.start_s <= 20
+                and re.search(r"\b(?:it's|is) n squared\b", result.text, re.I)
+                and not _disputed(result.text)
+            ):
+                worked.add((_link(line), _link(following[0]), _link(result)))
+    if len(worked) != 1:
+        return None
+    add, combine, simplify = worked.pop()
+    claim = re.compile(
+        r"(?:The )?law of addition\b.*\bsequential\b.*\bcombination of the order of "
+        r"(?:the )?growth "
+        rf"{re.escape(_link(rule))}(?=\.?$)",
+        re.I,
+    )
+    return lambda text: claim.sub(
+        f"Add the costs of consecutive pieces of code, so $O(f) + O(g) = O(f + g)$ {_link(rule)}. "
+        f"For example, $O(n) + O(n^2)$ {add} gives $O(n + n^2)$ {combine}, "
+        f"which simplifies to $O(n^2)$ {simplify}",
+        text,
+    )
+
+
+def _inductive_sum(question: str, passages: Sequence[Passage]) -> Check | None:
+    """Use the grouping on the proof slide when the spoken product is ambiguous."""
+    if not re.search(r"\bsum(?:ming)?\b.*\b(?:up to|through) k\b", question, re.I):
+        return None
+    anchors: set[str] = set()
+    for p in passages:
+        if not re.search(r"\bk\s*\(k\s*\+\s*1\)\s*/\s*2\s*\+\s*\(k\s*\+\s*1\)", _slide(p)):
+            continue
+        anchors.update(
+            _link(s)
+            for s in p.sentences
+            if re.search(r"\bk times k plus 1 over 2\b", s.text, re.I) and not _disputed(s.text)
+        )
+    if len(anchors) != 1:
+        return None
+    at = anchors.pop()
+    return lambda text: text.replace(f"`k times k plus 1 over 2` {at}", f"$k(k + 1)/2$ {at}")
+
+
 def _step_total(question: str, passages: Sequence[Passage]) -> Check | None:
     """A second worked example can count a return too, but give a different total."""
     if not re.search(r"\b(?:steps|operations)\b", question, re.I):
@@ -304,7 +372,7 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
     if not re.search(r"\b(?:quadratic|worst.case|complexity)\b", question, re.I):
         return None
     scans: set[tuple[str, str]] = set()
-    shrinking = set()
+    shrinking: set[tuple[str, str]] = set()
     for p in passages:
         code = _slide(p)
         if (
@@ -324,21 +392,23 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
                     scans.add((_link(a), _link(b)))
         if re.search(r"\binner loop executes len\(\w+\)\s*-\s*i times", code, re.I):
             for i, line in enumerate(p.sentences):
-                if (
-                    not _disputed(line.text)
-                    and re.search(r"\bremainder\b.*n minus 1.*n minus 2", line.text, re.I)
-                    and any(
-                        s.start_s - line.start_s <= 20
-                        and "still quadratic" in s.text.lower()
-                        and not _disputed(s.text)
-                        for s in p.sentences[i + 1 : i + 4]
-                    )
+                if not _disputed(line.text) and re.search(
+                    r"\bremainder\b.*n minus 1.*n minus 2", line.text, re.I
                 ):
-                    shrinking.add(_link(line))
+                    for s in p.sentences[i + 1 : i + 4]:
+                        if (
+                            s.start_s - line.start_s <= 20
+                            and "still quadratic" in s.text.lower()
+                            and not _disputed(s.text)
+                        ):
+                            shrinking.add((_link(line), _link(s)))
     if len(scans) + len(shrinking) != 1:
         return None
 
+    saw_counts = False
+
     def check(text: str) -> str:
+        nonlocal saw_counts
         if "`" in text:
             return text
         if scans and re.search(r"\bworst case\b", text, re.I):
@@ -350,12 +420,19 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
                     f"inspect all $n$ elements once{link}",
                     text,
                 )
-        if shrinking and next(iter(shrinking)) in text and re.search(r"\bn\s*-\s*1\b", text):
-            return re.sub(
-                r"the outer \$?n\$? term dominates the complexity",
-                r"the total work grows as $n + (n - 1) + \\cdots + 1$, which is quadratic",
-                text,
-            )
+        if shrinking:
+            counts, result = next(iter(shrinking))
+            if counts in text and re.search(r"\bn\s*-\s*1\b", text):
+                saw_counts = True
+            if saw_counts and (counts in text or result in text):
+                claim = re.compile(
+                    rf"the outer \$?n\$? term dominates(?: the complexity)? {TIME}(?=\.?$)", re.I
+                )
+                return claim.sub(
+                    rf"the total work is $n + (n - 1) + \\cdots + 1$, "
+                    f"which is quadratic {counts} {result}",
+                    text,
+                )
         return text
 
     return check
@@ -498,6 +575,7 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
     code = re.compile(r"(?m)^\s*low\s*=\s*0\s*(?:\n|;)\s*high\s*=\s*cube\s*(?:#.*)?$")
     setups = set()
     worked: set[str] = set()
+    scales: set[str] = set()
     for p in passages:
         has_code = code.search(_slide(p))
         start = None
@@ -539,11 +617,20 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
                 text.rsplit("because", 1)[-1]
             ):
                 worked.update(_link(s) for s in p.sentences[start : i + 1])
+                # A speaker can point at the unit scale immediately before
+                # naming the input. It can explain the mistaken bounds, but
+                # only the cited worked example and setup establish the interval.
+                if start:
+                    prior = p.sentences[start - 1]
+                    if p.sentences[start].start_s - prior.start_s <= 6 and re.fullmatch(
+                        r"(?:(?:so )?I have (?:this |a )?)?0 and 1[.!]?", prior.text, re.I
+                    ):
+                        scales.add(_link(prior))
     if len(setups) != 1 or not worked:
         return None
     setup = setups.pop()
     zero = r"(?:0\b|`0`|\$0\$)"
-    one = r"(?:1\b|`1`|\$1\$)"
+    one = r"(?:1\b(?!\.\d)|`1`|\$1\$)"
     endpoints = rf"{zero} (?:and|to) {one}"
     wrong = re.compile(
         rf"(?P<bounds>`?(?:high|upper)`?(?: bound(?:ary)?)?\s*(?:at|is|=|to)\s*{one}|"
@@ -552,8 +639,9 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
         re.I,
     )
     repeated = re.compile(
-        rf"\bhalv(?:ing|e) (?:the )?(?:interval|range) between (?P<bounds>{endpoints})"
-        r"(?= (?:will |can )?never (?:find|reach)\b)",
+        rf"\bhalv(?:ing|e) (?:the )?(?:interval|range) "
+        rf"(?:keeps the search restricted )?between (?P<bounds>{endpoints})"
+        r"(?=(?:, so the (?:program|search))? (?:will |can )?never (?:find|reach)\b)",
         re.I,
     )
     broad = re.compile(
@@ -583,7 +671,10 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
         ):
             return text
         links = set(re.findall(TIME, claim["links"]))
-        if not links or links - (worked | {setup}):
+        allowed = worked | {setup}
+        if links & worked and re.search(r"\b(?:initial|original)\b", text, re.I):
+            allowed |= scales
+        if not links or links - allowed:
             return text
         bounds = claim["bounds"].replace("1", value)
         evidence = f" {setup}"
@@ -790,6 +881,8 @@ def claim_checks(
             _list_extra(question, passages),
             _successive_changes(question, passages),
             _formula(question, passages),
+            _addition_rule(question, passages),
+            _inductive_sum(question, passages),
             _step_total(question, passages),
             _passes(question, passages),
             _loop_work(question, passages),

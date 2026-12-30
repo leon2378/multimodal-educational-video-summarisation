@@ -72,6 +72,19 @@ def asks_for_final_introduction(question: str) -> bool:
     )
 
 
+def asks_for_synthesis(question: str) -> bool:
+    """A whole-lecture question can ask how the themes relate as well as what they are."""
+    return bool(
+        re.search(r"\b(?:lecture|class)\b", question, re.I)
+        and re.search(r"\b(?:main|key|whole|entire|overview|summari[sz]e)\b", question, re.I)
+        and re.search(
+            r"\b(?:fit together|connect(?:ed)?|relate(?:d)?|tie together|build on each other)\b",
+            question,
+            re.I,
+        )
+    )
+
+
 def asks_for_closing_topic(question: str) -> bool:
     return bool(
         re.search(r"\b(?:last|final|closing) (?:topic|subject|section|chapter)\b", question, re.I)
@@ -148,7 +161,9 @@ class Outline(BaseModel):
     ) -> int | None:
         """Locate a requested chapter, rather than a preview matching the same terms."""
         if self.chapters and (
-            asks_for_final_introduction(question) or asks_for_closing_topic(question)
+            asks_for_final_introduction(question)
+            or asks_for_closing_topic(question)
+            or asks_for_synthesis(question)
         ):
             return len(self.chapters) - 1
         if asks_for_introduction(question) and (intro := _INTRODUCE.search(question)):

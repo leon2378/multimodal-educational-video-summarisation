@@ -454,6 +454,37 @@ def test_cube_root_explanation_is_limited_to_the_worked_input() -> None:
     assert "numbers less than" in _answer(_BOUNDS, claim.replace("S4", "S1"), _SETUP, _EXAMPLE)
 
 
+def test_diagram_scale_and_repeated_halving_use_the_original_assignment() -> None:
+    question = _BOUNDS.replace("0.25", "0.5")
+    example = _excerpt(
+        40,
+        "So I have this 0 and 1.",
+        "Let's find the cube root of 0.5.",
+        "My low is this one and my high is this one.",
+        "I'm going to be halving my interval.",
+        "The root of 0.5 is outside that boundary.",
+        "A different example follows.",
+    )
+    initial = "The initial boundaries are set with `low` at `0` and `high` at `1` [S2] [S4]."
+    repeat = (
+        "Repeatedly halving the interval keeps the search restricted between `0` and `1`, "
+        "so the program will never reach the answer [S5] [S6]."
+    )
+    fixed = _answer(question, initial + " " + repeat, _SETUP, example)
+    assert "`high` at `0.5` [00:20]" in fixed
+    assert "between `0` and `0.5`, so" in fixed
+    assert "[00:43] [00:44]" in fixed
+    assert _answer(question, fixed, _SETUP, example) == fixed
+    for other in (
+        initial.replace(" [S4]", ""),
+        initial.replace("S2", "S7"),
+        repeat.replace("S5", "S7"),
+    ):
+        assert "`1`" in _answer(question, other, _SETUP, example)
+    decimal = initial.replace("`1`", "1.5")
+    assert "1.5" in _answer(question, decimal, _SETUP, example)
+
+
 def test_inline_math_bounds_and_repeated_interval_use_the_same_input() -> None:
     reply = (
         "The initial boundaries are set with `low` at $0$ and `high` at $1$ [S3]. "

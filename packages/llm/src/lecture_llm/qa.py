@@ -19,9 +19,10 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
 from lecture_core.notes import format_timestamp
-from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
+from lecture_core.qa import ChatTurn, Outline, Passage, asks_for_synthesis, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
 from lecture_llm.ledger import UsageLedger
+from lecture_llm.qa_completeness import connect_overview
 from lecture_llm.qa_focus import reading_checks
 from lecture_llm.qa_refusals import recover_refusal
 from lecture_llm.qa_validation import validate_answer
@@ -100,7 +101,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v13"),
+            answer=Prompt.load(prompts_dir, "answer.v14"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v2"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -291,6 +292,8 @@ class AnswerLLM:
                     refs,
                     checks,
                 )
+                if outline and asks_for_synthesis(question):
+                    stream = connect_overview(stream, evidence, outline, refs)
             try:
                 async for delta in stream:
                     yield delta

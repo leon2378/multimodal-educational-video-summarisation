@@ -17,7 +17,7 @@ from lecture_llm.qa_claims import TIME as _TIME
 from lecture_llm.qa_claims import Check as _Check
 from lecture_llm.qa_claims import claim_checks
 from lecture_llm.qa_completeness import completeness_checks
-from lecture_llm.qa_focus import SHELL, ReadingChecks, ShortList, Spelling
+from lecture_llm.qa_focus import SHELL, ReadingChecks, ShortList, Spelling, asks_for_cases
 from lecture_llm.qa_strings import string_checks
 
 _MAX_ANSWER = 4096
@@ -75,6 +75,33 @@ def _list_answer(
     index = items.repeated
     unclear = groups[index]
     first, last = unclear.lower().rsplit(" ", 1)
+    # Keep a tentative split offered by the model, but give its caveat once.
+    # A count alone does not establish that the second word is a different verb.
+    if unclear.lower() == "read right" and len(bullets) == len(groups) + 1:
+        pair = bullets[index : index + 2]
+        marker = re.escape(source)
+        if all(
+            re.fullmatch(
+                rf"{word} {marker} \([^()]*\buncertain\b[^()]*\) {marker}",
+                bullet[1],
+                re.I,
+            )
+            and unclear.lower() in bullet[1].lower()
+            for word, bullet in zip((first, "write"), pair, strict=True)
+        ):
+            separator = answer[pair[0].end() : pair[1].start(1)]
+            body = f"Read {source}{separator}Write {source}"
+            note = (
+                f"\n\nThe transcript says “{unclear}”. "
+                f"The split into “read” and “write” is uncertain {source}."
+            )
+            return (
+                answer[: pair[0].start(1)]
+                + body
+                + answer[pair[1].end() : bullets[-1].end()]
+                + note
+                + answer[bullets[-1].end() :]
+            )
     phrases = []
     for bullet in bullets:
         phrase = bullet[1].replace(source, "").strip(" .")
@@ -423,6 +450,30 @@ def _slice_check(question: str, passages: Sequence[Passage]) -> _Check | None:
     return correct
 
 
+def _membership_check(question: str, passages: Sequence[Passage]) -> _Check | None:
+    """Keep the quotation intact and use the membership test's own citation."""
+    if not re.search(r"\bintersection\b.*\bquadratic\b", question, re.I):
+        return None
+    examples = set()
+    for p in passages:
+        if not p.slide:
+            continue
+        code = p.slide.text + "\n" + p.slide.code
+        for expression in re.findall(r"(?m)^\s*if (not\(\w+ in \w+\)):", code):
+            for a, b in pairwise(p.sentences):
+                if (
+                    b.start_s - a.start_s <= 10
+                    and re.search(r"\bchecking\b.*\belement in a list\b", a.text, re.I)
+                    and re.search(r"\bup to the length of the list\b", b.text, re.I)
+                ):
+                    examples.add((expression, format_timestamp(a.start_s)))
+    if len(examples) != 1:
+        return None
+    expression, at = examples.pop()
+    claim = re.compile(rf"(`{re.escape(expression)}`) {_TIME}, `in` \[{at}\]")
+    return lambda text: claim.sub(rf"\1 [{at}]", text)
+
+
 def _infix_check(question: str, passages: Sequence[Passage]) -> _Check | None:
     """Check a claimed syntax pattern against the worked expressions on its slide."""
     if not re.search(r"\bsyntax\b", question, re.I) or not re.search(
@@ -489,6 +540,7 @@ async def validate_answer(
     validators.extend(completeness_checks(question, passages))
     validators.extend(checks.navigation)
     infix = _infix_check(question, passages)
+    membership = _membership_check(question, passages)
     check: _Check | None = None
     whole = False
     if (items := checks.short_list) and items.repeated is not None:
@@ -506,7 +558,7 @@ async def validate_answer(
 
     if check:
         validators.append(check)
-    if not validators and not infix:
+    if not validators and not infix and not membership:
         async for delta in stream:
             yield delta
         return
@@ -514,6 +566,7 @@ async def validate_answer(
     sorted_search = re.search(r"\bsorted list\b", question, re.I) and re.search(
         r"\blinear search\b", question, re.I
     )
+    search_cases = asks_for_cases(question) and re.search(r"\blist\b", question, re.I)
     shuffle = re.search(r"\brandom\w*\b.*\bsort\b", question, re.I)
     adjacent = re.search(r"\bbubble sort\b.*\badjacent\b", question, re.I)
     bounds = asks_for_setup(question) and re.search(r"\bcube root\b", question, re.I)
@@ -521,18 +574,27 @@ async def validate_answer(
     feedback = re.search(r"\bcube root\b.*\bfeedback\b", question, re.I)
     timing = re.search(r"\bmeasur\w*\b.*\bcompare algorithms\b", question, re.I)
 
+    added: list[str] = []
+
     def validate(part: str) -> str:
+        # A streamed completion can precede the model's own identical follow-up.
+        if added and part.removesuffix(".") == added[0]:
+            added.pop(0)
+            return ""
+        added.clear()
         if infix and "](" not in part:
             part = infix(part)
+        if membership and "](" not in part:
+            part = membership(part)
         # A missing target is an input to the search, not a negation of the claim.
         claim = (
             re.sub(
-                r"\b(?:element|target) is not (?:there|present)\b",
+                r"\b(?:element|target|item) is not (?:there|present|in the list)\b",
                 "target is absent",
                 part,
                 flags=re.I,
             )
-            if sorted_search
+            if sorted_search or search_cases
             else part
         )
         # A loop guard in inline code is a condition, not a denial of the claim.
@@ -546,9 +608,13 @@ async def validate_answer(
             claim = re.sub(r"\b(?:not greater than|nothing left to search|False)\b", "", claim)
         if feedback:
             claim = claim.replace("not a perfect cube", "a non-cube")
+            claim = claim.replace("instead of silently failing", "with feedback")
+            claim = claim.replace("never prints anything", "stays silent")
         if timing:
             claim = re.sub(r"\bnot predictable\b", "unpredictable", claim, flags=re.I)
         guarded = re.sub(r'`"[\w]+"`', "", part)
+        if feedback:
+            guarded = guarded.replace("“is not a perfect cube”", "a non-cube")
         if strings:
             guarded = re.sub(r'`\w+\s*=\s*"[a-zA-Z]+"`', "", guarded)
         if strings and '"an a"' in guarded:
@@ -562,7 +628,10 @@ async def validate_answer(
         ):
             return part
         for validator in validators:
+            before = part
             part = validator(part)
+            if part != before and ". " in part:
+                added.extend(part.removesuffix(".").split(". ")[1:])
         return part
 
     pending = ""

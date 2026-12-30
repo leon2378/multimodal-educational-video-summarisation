@@ -46,7 +46,8 @@ class ShortList:
             f"For the {len(self.groups) + 1} items requested, "
             f"{self.ref} has {len(self.groups)} groups. "
             "Keep distinct items separate, including the last two groups."
-            f"{hint} Mark any inferred split as uncertain and quote the ambiguous speech."
+            f"{hint} Mark any inferred split as uncertain and quote the ambiguous speech "
+            "once in a short note after the list."
         )
 
 
@@ -307,8 +308,12 @@ _CONTRASTS = (
 )
 
 
+def asks_for_cases(question: str) -> bool:
+    return all(re.search(rf"\b{case}\b", question, re.I) for case in ("best", "average", "worst"))
+
+
 def _detail(question: str, blocks: list[_Block]) -> str:
-    if all(re.search(rf"\b{case}\b", question, re.I) for case in ("best", "average", "worst")):
+    if asks_for_cases(question):
         for block in blocks:
             cases = [
                 ref

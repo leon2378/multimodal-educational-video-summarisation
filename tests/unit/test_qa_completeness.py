@@ -270,6 +270,19 @@ def test_ordered_search_distinguishes_absent_target_from_last_position() -> None
     assert "not present" in _answer(_SORTED, reply.replace("at the end", "at the start"), _SEARCH)
 
 
+def test_worst_case_with_an_early_exit_and_a_following_conclusion() -> None:
+    reply = (
+        "A sorted list lets us stop early when a value is greater than the target [S1], "
+        "but the worst-case search checks all elements when the item is not present "
+        "or is at the end, meaning growth is unchanged [S2] [S3]."
+    )
+    p = _excerpt(100, "The order is unchanged.")
+    result = _answer(_SORTED, reply, _SEARCH, p)
+    assert "at the end or is absent and larger than every item [01:30]" in result
+    assert "meaning growth is unchanged [01:31] [01:40]" in result
+    assert "not present" in _answer(_SORTED, reply.replace("S2", "S3"), _SEARCH, p)
+
+
 def test_swap_explains_effect_on_the_larger_item() -> None:
     example = _excerpt(
         10,
@@ -389,6 +402,32 @@ def test_failure_message_uses_the_revised_program_and_its_explanation() -> None:
     assert _answer(q, variant, p) == variant.replace("[S1]", "[00:21]")
 
 
+def test_feedback_uses_the_speech_for_each_branch_even_after_malformed_quotes() -> None:
+    question = "How does the revised cube root program improve feedback?"
+    p = _excerpt(
+        20,
+        "Now we can deal with negative cubes.",
+        "We tell the user the input is not a perfect cube.",
+        "We're not going to silently fail.",
+        "Here is another example.",
+        slide="if guess**3 != abs(cube):\nprint(cube, 'is not a perfect cube')",
+    )
+    answer = (
+        "* Checking if the cube is not a perfect cube and telling the user "
+        "``is not a perfect cube'' [S3] instead of silently failing [S4].\n"
+        "* Being able to deal with negative cubes [S2]."
+    )
+    result = _answer(question, answer, p)
+    assert "“is not a perfect cube” [00:21] instead of silently failing [00:22]" in result
+    assert "negative cubes [00:20]" in result
+    assert _answer(question, result, p) == result
+    orphaned = answer.replace("[S3]", "[S99]").replace("[S4]", "[S100]").replace("[S2]", "[S98]")
+    assert _answer(question, orphaned, p) == result
+    assert "negative cubes [00:21]" in _answer(
+        question, answer, p.model_copy(update={"slide": None})
+    )
+
+
 def test_negative_cube_uses_separate_magnitude_and_sign_evidence() -> None:
     q = "How does the cube root algorithm handle a negative input?"
     p = _excerpt(
@@ -439,3 +478,5 @@ def test_interruption_confirmation_requires_an_explicit_followup() -> None:
         assert "confirmed" not in _answer(q, reply, _excerpt(50, utterance, second))
     assert "confirmed" not in _answer(q, reply.replace("[S1]", "[S2]"), confirmed)
     assert "confirmed" not in _answer(q, reply, _excerpt(50, utterance))
+    repeated = reply + " The lecturer confirmed the loop [S2]."
+    assert _answer(q, repeated, confirmed).count("confirmed the loop") == 1

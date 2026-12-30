@@ -6,10 +6,10 @@ from collections.abc import AsyncIterator, Mapping
 _MAX_LABEL = 128
 _MAX_RUN = 8
 _CONTEXT_CHARS = 32
-_LABEL_CHARS = frozenset("SlideCs0123456789,;- \t")
+_LABEL_CHARS = frozenset("SlideCs0123456789,;- \t:on")
 _ID = re.compile(r"[SC][0-9]+")
 _FOOTNOTE = re.compile(r"\[(?:[Ss]lide )?[0-9]+\]")
-_SOURCE_NOTE = re.compile(r"\[(?:[Ss]lide |[SC])[0-9]+\]")
+_SOURCE_NOTE = re.compile(r"\[(?:(?:C\d+: Code on )?[Ss]lide |[SC])[0-9]+\]")
 _REPEATED_TIME = re.compile(r"(\[\d+:\d\d(?::\d\d)?\])(?:[ \t]+\1)+")
 # A final prepositional phrase is a stronger cue than a word count alone.
 # "In a reasonable time [1]" looks like a footnote, "should equal [1]" does not.
@@ -182,7 +182,7 @@ class _CitationRun:
         prefix = ""
         if self.labels and (not self.gap or len(self.labels) >= _MAX_RUN):
             prefix = self.flush()
-        if rendered != raw:
+        if rendered != raw or _REPEATED_TIME.fullmatch(raw):
             self.cited = True
         elif self.orphan(raw, following):
             # Drop just the marker. Never reuse the preceding claim's timestamp.
@@ -270,6 +270,10 @@ async def resolve_references(
                     out.append(run.take_space())
                     before_quote = run.before
                     quoted = run.text(char)
+                elif ticks == 2 and not code and quoted:
+                    # A TeX-style prose quote may close with two apostrophes.
+                    # Keep this candidate bounded and leave actual code alone.
+                    quoted += char
                 elif ticks == 1 and quoted:
                     quoted += char
                 else:
@@ -284,6 +288,17 @@ async def resolve_references(
                 ticks = 0
 
             if quoted:
+                if code == 2 and quoted.endswith("''"):
+                    if char in " \t" and re.fullmatch(r"``[A-Za-z ]+''", quoted):
+                        quoted = "“" + quoted[2:-2] + "”"
+                        code = 0
+                elif (
+                    code == 2
+                    and len(quoted) < _MAX_LABEL
+                    and (char in " '" or (char.isascii() and char.isalpha()))
+                ):
+                    quoted += char
+                    continue
                 if code and len(quoted) < _MAX_LABEL and char in "[]S0123456789 \t":
                     quoted += char
                     continue

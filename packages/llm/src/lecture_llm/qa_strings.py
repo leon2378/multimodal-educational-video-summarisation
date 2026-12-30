@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 from lecture_core.notes import format_timestamp
 from lecture_core.qa import Passage
-from lecture_llm.qa_claims import TIME, Check
+from lecture_llm.qa_claims import TIME, Check, _link, _slide
 
 
 def _reverse(question: str, passages: Sequence[Passage]) -> Check | None:
@@ -131,10 +131,42 @@ def _index_example(question: str, passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _lookup_result(question: str, passages: Sequence[Passage]) -> Check | None:
+    """A slide-only result needs the speech that introduced that slide."""
+    if not re.search(r"\b(?:dictionary|lookup|look up)\b", question, re.I):
+        return None
+    examples = set()
+    seen = set()
+    for p in passages:
+        if not p.slide or not p.sentences or p.slide.slide_id in seen:
+            continue
+        seen.add(p.slide.slide_id)
+        for key, value in re.findall(
+            r"""(?m)^\s*\w+\[['"](\w+)['"]\]\s*\n\s*→?\s*evaluates to ['"]([^'"\n]+)['"]""",
+            _slide(p),
+        ):
+            if re.search(rf"\b{re.escape(key)}\b", question):
+                # Prefer a line identifying the same key within the displayed lookup.
+                line = next(
+                    (s for s in p.sentences if re.search(rf"\b{re.escape(key)}\b", s.text)),
+                    p.sentences[0],
+                )
+                examples.add((value, _link(line)))
+    if len(examples) != 1:
+        return None
+    value, at = examples.pop()
+    result = re.compile(
+        rf"""(This evaluates to `['"]{re.escape(value)}['"]`)"""
+        r"(?: \[(?:C\d+: Code on )?[Ss]lide \d+\])?(?=\.?$)"
+    )
+    return lambda text: result.sub(rf"\1 {at}", text)
+
+
 def string_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
     checks = (
         _reverse(question, passages),
         _article(question, passages),
         _index_example(question, passages),
+        _lookup_result(question, passages),
     )
     return [check for check in checks if check]
