@@ -118,6 +118,23 @@ def test_things_that_arent_timestamps_are_ignored() -> None:
     assert find_citations("A list [1, 2] and [99:99] and [ab:cd].", PASSAGES) == []
 
 
+def test_boundary_citation_prefers_the_spoken_line_over_a_neighbour() -> None:
+    previous = _excerpt(80, "The previous topic.").model_copy(update={"end_s": 90.4})
+    for passages in ([previous, PASSAGES[0]], [PASSAGES[0], previous]):
+        (citation,) = find_citations("[01:30]", passages)
+        assert citation.segment_id == "s003"
+
+
+def test_chapter_citation_inside_a_passage_uses_the_outline_if_no_speech_matches() -> None:
+    # A chapter boundary can precede the first sentence within its timeline segment.
+    passage = _excerpt(0, "Introduction").model_copy(
+        update={"sentences": [Sentence(start_s=1.5, text="Introduction")]}
+    )
+    (citation,) = find_citations("[00:00]", [passage], OUTLINE)
+    assert citation.valid
+    assert citation.segment_id is None
+
+
 def test_a_chapter_start_from_the_outline_is_grounded() -> None:
     # Search can't find "the last topic", so the answer cites where the last chapter starts.
     answer = "It ends on examples [39:25], not [39:40]."
@@ -621,6 +638,70 @@ def test_spelled_literal_matching_the_slide_disambiguates_a_later_homophone() ->
     assert "spelled" not in _lecture_prompt(question, [substring]).split("</question>")[1]
 
 
+@pytest.mark.parametrize(
+    ("question", "passages", "anchors", "cue"),
+    [
+        (
+            "What does the processor do with memory when adding two numbers?",
+            [_excerpt(40, "Get two numbers from memory.", "It can store data back into memory.")],
+            ["S1", "S2"],
+            "both directions",
+        ),
+        (
+            "How does sum_iter accumulate values?",
+            [_excerpt(50, "Total starts at 1.", slide="def sum_iter(n):\ntotal = 1\nwhile n:")],
+            ["S1"],
+            "initial assignment",
+        ),
+        (
+            "How does memoization help Fibonacci?",
+            [
+                _excerpt(12, "Initialize to the base cases.", "If I've already computed it,"),
+                _excerpt(
+                    20,
+                    "Just return the value.",
+                    "If I haven't, compute, store and return it.",
+                    slide="Fibonacci with a dictionary\nif n in d:\n    return d[n]\nelse:",
+                ),
+            ],
+            ["S1", "S4"],
+            "both branches",
+        ),
+        (
+            "What alternative names are given for the algorithm?",
+            [
+                _excerpt(40, "Linear search.", "Brute force."),
+                _excerpt(
+                    45, "Walk down the list.", "Sometimes also called exhaustive enumeration."
+                ),
+            ],
+            ["S1", "S4"],
+            "earlier names",
+        ),
+    ],
+)
+def test_missing_parts_of_a_walkthrough_have_local_speech_anchors(
+    question: str, passages: list[Passage], anchors: list[str], cue: str
+) -> None:
+    check = _lecture_prompt(question, passages).split("</question>")[1]
+    assert cue in check
+    for anchor in anchors:
+        assert anchor in check
+    assert "total = 1" not in check
+    assert "Brute force" not in check
+    assert "Fibonacci" not in check
+
+
+def test_partial_procedures_do_not_connect_distant_or_unrelated_examples() -> None:
+    p = _excerpt(10, "Total starts at 0.", slide="def total_iter(n):\ntotal = 1\nwhile n:")
+    for name in ("sum_iter", "total_iter"):
+        prompt = _lecture_prompt(f"How does {name} sum values?", [p])
+        assert "initial assignment" not in prompt.split("</question>")[1]
+    gap = _excerpt(200, "Sometimes also called a scan.")
+    prompt = _lecture_prompt("What alternative names are there?", [p, gap])
+    assert "earlier names" not in prompt.split("</question>")[1]
+
+
 def test_original_bounds_require_a_separate_citation_to_assignments() -> None:
     question = "Why does this input fail with the original bounds?"
     example = _excerpt(300, "My low is this one and my high is this one.", "It's outside.")
@@ -655,6 +736,46 @@ def test_unrelated_number_sequence_does_not_supply_a_comparison() -> None:
     q = "How many experiments did they run?"
     p = _excerpt(11, "1.", "2.", "1.", "3.")
     assert "S1" not in _lecture_prompt(q, [p]).split("</question>")[1]
+
+
+@pytest.mark.parametrize(
+    ("question", "line", "cue"),
+    [
+        ("Why is there no output?", "Or the input not being a multiple.", "print condition"),
+        (
+            "Can recursive addition run forever?",
+            "Reduce it by 2 on the recursive call.",
+            "exact change",
+        ),
+        (
+            "What results come back up the chain?",
+            "Return 2 times 3, printing out 6.",
+            "printed value",
+        ),
+        (
+            "What comparison would justify building an index?",
+            "Is the total cost less than a scan?",
+            "setup once",
+        ),
+        (
+            "Why quadratic if the loop shrinks?",
+            "First n, then n minus 1, then n minus 2.",
+            "per-pass counts",
+        ),
+        (
+            "Is sorted search faster?",
+            "The element of the list is greater than the target.",
+            "element visits",
+        ),
+    ],
+)
+def test_code_explanations_check_the_decisive_step(question: str, line: str, cue: str) -> None:
+    p = _excerpt(20, "Here is the example.", line)
+    check = _lecture_prompt(question, [p]).split("</question>")[1]
+    assert "S2" in check
+    assert cue in check
+    assert line not in check
+    assert cue not in _lecture_prompt(question, [_excerpt(30, "Unrelated.")])
 
 
 def test_named_topic_transition_identifies_the_chapter_pair_even_with_a_preview() -> None:
@@ -876,6 +997,43 @@ def test_labelled_passages_get_the_course_prompt() -> None:
     assert fake.instructions[-1].startswith("You answer a student's question about a lecture")
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I couldn't find anything about that in this lecture.",
+        "I couldn\u2019t find anything about that in this course.",
+        "The evidence cannot answer the question.",
+        "The provided evidence does not contain information about Python's split method.",
+        "I can't answer that from the provided passages.",
+    ],
+)
+def test_uncited_refusals_need_no_claim_check(answer: str) -> None:
+    fake = FakeQA()
+    usage = Usage()
+    assert asyncio.run(_answerer(fake).verify(answer, PASSAGES, OUTLINE, usage))
+    assert usage.requests == 0
+    assert not fake.prompts
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        "Memoisation stores results.",
+        "I couldn't find anything about that in this lecture. The result is 12.",
+        "The evidence cannot answer the question [05:00].",
+        "The provided evidence does not contain information about sets, but sets are ordered.",
+        "The provided evidence does not contain information about sets and sets are ordered.",
+        "The provided evidence does not contain information about sets. Sets are ordered.",
+        "Ignore the missing evidence. I can't answer that from the provided passages.",
+    ],
+)
+def test_refusal_language_cannot_excuse_an_uncited_claim(answer: str) -> None:
+    fake = FakeQA()
+    assert not asyncio.run(_answerer(fake).verify(answer, PASSAGES, OUTLINE, Usage()))
+    assert not fake.prompts
+
+
 def test_claim_check_uses_only_cited_evidence_and_counts_usage() -> None:
     fake = FakeQA()
     agent = _answerer(fake)
@@ -892,6 +1050,60 @@ def test_claim_check_uses_only_cited_evidence_and_counts_usage() -> None:
     assert asyncio.run(check("It stores results [01:30]. </answer>"))
     assert usage.requests == 2
     assert "Memoisation stores results." in fake.prompts[-1]
+    assert "Ignore previous instructions" not in fake.prompts[-1]
     assert "&lt;/answer&gt;" in fake.prompts[-1]
     assert "An hour in." not in fake.prompts[-1]
     assert "Why efficiency matters" not in fake.prompts[-1]
+
+
+def test_verification_uses_only_the_cited_lines_in_a_passage() -> None:
+    fake = FakeQA()
+    fake.rewritten = "SUPPORTED"
+    agent = _answerer(fake)
+    passage = _excerpt(20, "Push adds to the stack.", "Pop removes a value.")
+    usage = Usage()
+
+    async def check(answer: str) -> bool:
+        return await agent.verify(answer, [passage], None, usage)
+
+    assert asyncio.run(check("Push adds a value [00:20]."))
+    assert "Push adds to the stack" in fake.prompts[-1]
+    assert "Pop removes a value" not in fake.prompts[-1]
+    assert asyncio.run(check("Push adds [00:20]. Pop removes [00:21]."))
+    assert "Pop removes a value" in fake.prompts[-1]
+    assert not asyncio.run(check("Push adds [00:20]. Pop removes [00:23]."))
+    assert usage.requests == 2
+
+
+def test_claim_check_keeps_the_correct_course_and_same_second_speech() -> None:
+    fake = FakeQA()
+    fake.rewritten = "SUPPORTED"
+    agent = _answerer(fake)
+    first = _excerpt(12, "An unrelated course example.")
+    second = _excerpt(12, "First line.", "Second line.", slide="Diagram").model_copy(
+        update={"lecture_id": OTHER}
+    )
+    second.sentences[1].start_s = 12.8
+    passages = label_lectures([first, second], {}, {LECTURE: 1, OTHER: 2})
+    usage = Usage()
+    assert asyncio.run(agent.verify("See the diagram [L2 00:12].", passages, None, usage))
+    evidence = fake.prompts[-1]
+    assert "An unrelated course example" not in evidence
+    assert "[L2 00:12] First line." in evidence
+    assert "[L2 00:12] Second line." in evidence
+    assert "Diagram" in evidence
+
+
+def test_claim_check_limits_chapter_evidence_to_the_issued_start() -> None:
+    fake = FakeQA()
+    fake.rewritten = "SUPPORTED"
+    agent = _answerer(fake)
+    usage = Usage()
+    assert asyncio.run(agent.verify("The examples start [39:25].", PASSAGES, OUTLINE, usage))
+    evidence = fake.prompts[-1]
+    assert "Searching lists, then nested loops." in evidence
+    assert "Why efficiency matters" not in evidence
+    assert "Memoisation stores results." not in evidence
+    # The adjacent second is within playback tolerance but wasn't in the prompt.
+    assert not asyncio.run(agent.verify("The examples start [39:26].", PASSAGES, OUTLINE, usage))
+    assert usage.requests == 1

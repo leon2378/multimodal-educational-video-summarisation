@@ -2,9 +2,12 @@
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from itertools import pairwise
 
-from lecture_core.qa import Outline, Passage, asks_for_setup, asks_for_transition
+from lecture_core.qa import Outline, Passage, asks_for_setup
+from lecture_llm.qa_navigation import navigation_cue
+from lecture_llm.qa_steps import related_steps
 
 _COUNTS = ("three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 _LIST_REQUEST = re.compile(
@@ -20,12 +23,45 @@ _LITERAL = re.compile(r"""['"](\w+)['"]""")
 _Block = list[tuple[str, str]]
 
 
-def _list_check(question: str, blocks: list[_Block]) -> str:
-    match = _LIST_REQUEST.search(question)
-    if not match:
-        return ""
+@dataclass(frozen=True)
+class ShortList:
+    """The speech gives one fewer phrase than the requested count."""
+
+    intro: str
+    ref: str
+    line: str
+    groups: list[str]
+    repeated: int | None
+
+    def cue(self) -> str:
+        hint = ""
+        if self.repeated is not None:
+            j = self.repeated
+            hint = (
+                f" Compare groups {j} and {j + 1}. They end with the same word. "
+                f"Check whether the last word of group {j + 1} could be a separate "
+                "verb with the same sound."
+            )
+        return (
+            f"For the {len(self.groups) + 1} items requested, "
+            f"{self.ref} has {len(self.groups)} groups. "
+            "Keep distinct items separate, including the last two groups."
+            f"{hint} Mark any inferred split as uncertain and quote the ambiguous speech."
+        )
+
+
+def requested_count(question: str) -> int | None:
+    if not (match := _LIST_REQUEST.search(question)):
+        return None
     word = match[1].lower()
-    count = int(word) if word.isdigit() else _COUNTS.index(word) + 3
+    return int(word) if word.isdigit() else _COUNTS.index(word) + 3
+
+
+def _list_check(question: str, blocks: list[_Block]) -> str | ShortList:
+    match = _LIST_REQUEST.search(question)
+    count = requested_count(question)
+    if not match or not count:
+        return ""
     stated = re.compile(rf"\b(?:{count}|{_COUNTS[count - 3]})\b", re.I)
     terms = set(re.findall(r"\b\w{4,}\b", question[match.end() :].lower()))
     for block in blocks:
@@ -51,21 +87,11 @@ def _list_check(question: str, blocks: list[_Block]) -> str:
             if len(groups) != count - 1 or not all(1 <= len(g.split()) <= 5 for g in groups):
                 continue
             # A repeated ending can be genuine. Point to the pair, never guess a replacement.
-            hint = ""
             words = [group.lower().split() for group in groups]
             for j, (a, b) in enumerate(pairwise(words), 1):
                 if len(a) > 1 and len(b) > 1 and a[-1] == b[-1]:
-                    hint = (
-                        f" Compare groups {j} and {j + 1}. They end with the same word. "
-                        f"Check whether the last word of group {j + 1} could be a separate "
-                        "verb with the same sound."
-                    )
-                    break
-            return (
-                f"For the {count} items requested, {ref} has {len(groups)} groups. "
-                "Keep distinct items separate, including the last two groups."
-                f"{hint} Mark any inferred split as uncertain and quote the ambiguous speech."
-            )
+                    return ShortList(start, ref, line, groups, j)
+            return ShortList(start, ref, line, groups, None)
     return "For lists, count distinct items and flag ambiguity."
 
 
@@ -109,8 +135,23 @@ def _setup(question: str, blocks: list[_Block]) -> str:
     )
 
 
-def _code(question: str, passages: Sequence[Passage], blocks: list[_Block]) -> str:
-    shell = re.search(r"\b(?:shell|command|console)\b", question, re.I)
+SHELL = re.compile(r"\b(?:shell|command|console)\b", re.I)
+
+
+@dataclass(frozen=True)
+class Spelling:
+    ref: str
+    value: str
+
+    def cue(self) -> str:
+        return (
+            f"Check the letters spelled at {self.ref} against the slide. "
+            "Preserve the literal even if a later line sounds like another word."
+        )
+
+
+def _code(question: str, passages: Sequence[Passage], blocks: list[_Block]) -> str | Spelling:
+    shell = SHELL.search(question)
     operands = _LITERAL.findall(question.lower())
     if not shell and not (operands and re.search(r"\[[^]]*:|\b(?:string|slice)\b", question, re.I)):
         return ""
@@ -131,11 +172,8 @@ def _code(question: str, passages: Sequence[Passage], blocks: list[_Block]) -> s
             continue
         for ref, text in block:
             spelling = _SPELLING.search(text)
-            if spelling and re.sub(r",\s*", "", spelling[1]).lower() in literals:
-                return (
-                    f"Check the letters spelled at {ref} against the slide. "
-                    "Preserve the literal even if a later line sounds like another word."
-                )
+            if spelling and (word := re.sub(r",\s*", "", spelling[1]).lower()) in literals:
+                return Spelling(ref, word)
     return ""
 
 
@@ -151,11 +189,165 @@ def _walkthrough(question: str, passages: Sequence[Passage], blocks: list[_Block
         if not any(f" {name} " in title for name in names):
             continue
         for i, (ref, text) in enumerate(block):
-            if re.search(r"\b(?:do it again|keep doing|repeat)\b", text, re.I):
+            repeat = re.search(r"\b(?:do it again|keep doing|repeat)\b", text, re.I)
+            if (
+                repeat
+                and "?" not in text
+                and not re.search(
+                    r"(?:\bnever|\bnot|n['\u2019]t)\b[^,.]*$", text[: repeat.start()], re.I
+                )
+            ):
                 # Avoid sending the model to an unrelated introduction on the same slide.
                 cutoff = p.sentences[i].start_s - 30
                 start = next(j for j, line in enumerate(p.sentences) if line.start_s >= cutoff)
-                return f"Check the walkthrough from {block[start][0]} through {ref}."
+                return (
+                    f"Check the walkthrough from {block[start][0]} through {ref}. "
+                    f"Cite any failed check separately from the repeat at {ref}."
+                )
+    return ""
+
+
+# Identify an easily missed premise or branch only when the question and
+# speech agree. Never copy a match (which is untrusted text) into the prompt.
+_CONTRASTS = (
+    (
+        r"\b(?:merge|merging)\b.*\b(?:lists|indices)\b|\bindices\b.*\bmerg",
+        r"\bif the (?:left|right) one.s smaller\b",
+        "Cite the comparison separately from each append and index update.",
+    ),
+    (
+        r"\b(?:insert\w*|add\w*)\b.*\blist\b",
+        r"\b(?:put|keep)\b.*\bsame (?:spot|place|index)\b",
+        "Cite the alignment requirement and explain which entries would no longer correspond.",
+    ),
+    (
+        r"\bcomparison\b.*\b(?:faster|worth|justify|cheaper)\b",
+        r"\b(?:cost|time)\b.*\b(?:less than|cheaper than|faster than)\b",
+        "Write the inequality for the requested number of uses. Count setup once, "
+        "then check whether it can hold.",
+    ),
+    (
+        r"\b(?:quadratic|complexity)\b.*\b(?:shrink\w*|shorter|decreas\w*)\b",
+        r"\bn minus 1\b.*\bn minus 2\b",
+        "Sum the shrinking per-pass counts. Explain the growth of the sum.",
+    ),
+    (
+        r"\b(?:larger|greater|sorted|ordered)\b.*\b(?:worst case|faster|search|growth)\b",
+        r"\b(?:element of the list is (?:greater|bigger) than|looking n times through the loop)\b",
+        "Separate element visits from full passes. Check early exit for a missing item in the "
+        "middle versus beyond the end.",
+    ),
+    (
+        r"\b(?:silent|output|print|feedback)\b",
+        r"^or the \w+ (?:not )?being\b",
+        "Check the print condition and any correction. Separate the input from the trial value.",
+    ),
+    (
+        r"\b(?:recursive|recursion)\b.*\b(?:stop|forever|terminate|termination)\b",
+        r"\b(?:reduce|decrease)\b.*\bby \d+ on the recursive call\b",
+        "Cite the recursive explanation for the base case, exact change per call and convergence. "
+        "Omit other examples.",
+    ),
+    (
+        r"\b(?:results?|returns?|trace)\b.*\b(?:chain|trace|returns?|unwind)\b",
+        r"\breturn\b.*\bprint(?:s|ing)?(?: out)? \d+\b",
+        "Evaluate each intermediate expression and give the final printed value.",
+    ),
+    (
+        r"\b(?:syntax|syntactic\w*)\b",
+        r"\b(?:operator|operand)\b.*\b(?:operand|operator)\b",
+        "Check operand and operator order against the slide expression. Show the infix example.",
+    ),
+    (
+        r"\b(?:tower|stack) of\b",
+        r"\b(?:tower|stack) (?:of )?size (?:1|one)\b",
+        "Check what the size parameter counts in the recursive call. Identify the item moved "
+        "without inferring its size.",
+    ),
+    (
+        r"\b(?:interrupt|stop|ctrl)\b",
+        r"\b(?:interrupt|control *-? *c|infinite loop)\b",
+        "Compare the runs leading up to the interruption. Separate the symptom from the cause.",
+    ),
+    (
+        r"\b(?:guessing game|(?:higher|lower|too low|too high)\b.*\bguess)\b",
+        r"\b(?:guess|pick|choose)\b.*\b(?:halfway|midpoint)\b",
+        "Show how feedback changes the interval and determines the next value.",
+    ),
+    (
+        r"\b(?:find|look up)\b.*\bdefinition\b",
+        r"\b(?:scoped by|enclosing)\b.*\b(?:scope|frame)\b",
+        "Identify the enclosing scope before tracing where the name is found.",
+    ),
+    (
+        r"\b(?:overwrite|caller|local variables?)\b",
+        r"\b(?:own|separate|local)\b (?:frame|scope)\b",
+        "Trace the binding in each call. Cite the scope explanation and what remains unchanged.",
+    ),
+    (
+        r"\b(?:ordered|sorted)\b.*\b(?:faster|search|growth)\b",
+        r"\b(?:until|stop)\b.*\b(?:bigger|greater|larger) than\b",
+        "Give the early exit condition for ordered data and an input requiring the full scan.",
+    ),
+    (
+        r"\b(?:middle|midpoint)\b.*\bsearch\b",
+        r"^if (?:it|this|that)('s| is) (?:the|what)\b",
+        "Check the match first. Cite the nonmatch branches separately.",
+    ),
+    (
+        r"\bhelper\b.*\b(?:search|list)\b|\b(?:search|list)\b.*\bhelper\b",
+        r"\b(?:helper|indices)\b.*\b(?:indices|start|end)\b",
+        "Answer the range question first. If tracing the code, include equality and exit guards.",
+    ),
+    (
+        r"\b(?:exhausted|remaining|left over)\b",
+        r"^(?!.*left list.*right list).*\b(?:still something|only thing.s left)\b.*\blist\b",
+        "Cite the code walkthrough for each remainder and explain the order of the copied items.",
+    ),
+)
+
+
+def _detail(question: str, blocks: list[_Block]) -> str:
+    if all(re.search(rf"\b{case}\b", question, re.I) for case in ("best", "average", "worst")):
+        for block in blocks:
+            cases = [
+                ref
+                for ref, text in block
+                if re.search(r"\b(?:best|average|worst) case\b", text, re.I)
+            ]
+            if len(cases) >= 3:
+                return (
+                    f"Check {cases[0]} through {cases[-1]} for all three cases. "
+                    "Use each definition's own speech and a separate link for its example."
+                )
+    if rule := re.search(r"\b(?:law|rule) of \w+\b", question, re.I):
+        name = rule[0].lower()
+        matches = [ref for block in blocks for ref, line in block if name in line.lower()]
+        if len(matches) == 1:
+            return (
+                f"Check the named rule at {matches[0]}. Cite its own formula and conditions. "
+                "State the operation on the costs before simplifying. Use the worked example."
+            )
+    if re.search(r"\b(?:divide|split)\b.*\b(?:combine|merge)\b", question, re.I):
+        # Two calls to the same named procedure can bracket a second split.
+        calls = []
+        for block in blocks:
+            for ref, line in block:
+                if (
+                    call := re.search(r"\b(?:do|apply|run) ([\w ]{3,36}) on\b", line, re.I)
+                ) and call[1].lower() in question.lower():
+                    calls.append(ref)
+        if len(calls) == 2:
+            return (
+                f"Check both calls at {calls[0]} and {calls[1]}. Explain what happens to "
+                "each part before the results are combined."
+            )
+    for request, anchor, cue in _CONTRASTS:
+        if not re.search(request, question, re.I):
+            continue
+        hits = [ref for block in blocks for ref, line in block if re.search(anchor, line, re.I)]
+        if 0 < len(hits) <= 2:
+            return f"Check {' and '.join(hits)}. {cue}"
     return ""
 
 
@@ -180,16 +372,27 @@ def _quantities(question: str, blocks: list[_Block]) -> str:
     return check
 
 
+@dataclass(frozen=True)
+class ReadingChecks:
+    prompt: str
+    short_list: ShortList | None
+    spelling: Spelling | None
+
+
 def reading_checks(
     question: str, passages: Sequence[Passage], outline: Outline | None, refs: Mapping[str, str]
-) -> str:
+) -> ReadingChecks:
     """Link relevant lines after fitting and chronological ordering, never across lectures."""
     ids = iter(key for key in refs if key.startswith("S"))
     blocks = [[(next(ids), s.text) for s in p.sentences] for p in passages]
+    items = _list_check(question, blocks)
+    code = _code(question, passages, blocks)
     checks = [
-        _list_check(question, blocks),
-        _code(question, passages, blocks),
+        items if isinstance(items, str) else items.cue(),
+        code if isinstance(code, str) else code.cue(),
         _quantities(question, blocks),
+        related_steps(question, passages, blocks),
+        _detail(question, blocks),
     ]
     if re.search(
         r"\bhow (?:do|does|did)\b.*\b(?:method|algorithm|process|sort|loop)\b", question, re.I
@@ -200,12 +403,9 @@ def reading_checks(
         checks.append(_walkthrough(question, passages, blocks))
     if asks_for_setup(question):
         checks.append(_setup(question, blocks))
-    if asks_for_transition(question):
-        checks.append("For lecture order, distinguish the immediate example from the next topic.")
-        topic = outline.transition_from(question) if outline else None
-        if topic is not None:
-            checks.append(
-                f"Give both the continuation in C{topic + 1} and the transition to C{topic + 2}. "
-                "Explain and cite the new material separately."
-            )
-    return " ".join(check for check in checks if check)
+    checks.append(navigation_cue(question, passages, outline, refs))
+    return ReadingChecks(
+        " ".join(check for check in checks if check),
+        items if isinstance(items, ShortList) else None,
+        code if isinstance(code, Spelling) else None,
+    )

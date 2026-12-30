@@ -20,10 +20,23 @@ from lecture_core.notes import format_timestamp
 from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
 from lecture_llm.qa_focus import reading_checks
+from lecture_llm.qa_validation import validate_answer
 from lecture_llm.references import resolve_references
 
 # Earlier answers are shortened in prompts: they're context for the question, not evidence.
 _ANSWER_CHARS = 600
+
+# Both prompts request a single uncited refusal. Also recognise common paraphrases,
+# but never accept extra sentences, citations or an appended claim on that basis.
+_REFUSAL = re.compile(
+    r"(?:I couldn't find anything about that in this (?:lecture|course)"
+    r"|I can't answer (?:that|the question) from the provided (?:evidence|passages)"
+    r"|The (?:provided )?evidence cannot answer the question"
+    r"|The provided evidence does not contain information about "
+    r"(?!.*\b(?:and|but|yet|however|so|although|because|instead|therefore)\b)[\w' -]{1,240})"
+    r"\.?",
+    re.I,
+)
 
 # Definition questions about an explicitly named topic already have a useful search
 # query. Keep rewriting conversational references such as "what is that method?".
@@ -60,8 +73,8 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v10"),
-            course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
+            answer=Prompt.load(prompts_dir, "answer.v12"),
+            course_answer=Prompt.load(prompts_dir, "course-answer.v2"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
 
@@ -89,19 +102,33 @@ class AnswerLLM:
     ) -> bool:
         """A second pass limited to evidence that the answer actually cites."""
         citations = find_citations(answer, passages, outline)
-        if not citations or any(not citation.valid for citation in citations):
+        if not citations:
+            return bool(_REFUSAL.fullmatch(answer.strip().replace("\u2019", "'")))
+        if any(not citation.valid for citation in citations):
             return False
-        ids = {(c.lecture_id, c.segment_id) for c in citations}
-        cited = [p for p in passages if (p.lecture_id, p.segment_id) in ids]
+        # A playable time inside a passage is weaker than a citation to a line
+        # shown to the model. Don't let nearby, uncited speech justify a claim.
+        cited = []
+        for p in passages:
+            times = {
+                c.at_s
+                for c in citations
+                if (c.lecture_id, c.segment_id) == (p.lecture_id, p.segment_id)
+            }
+            if not times:
+                continue
+            lines = [s for s in p.sentences if int(s.start_s) in times]
+            if times != {int(s.start_s) for s in lines}:
+                return False
+            # Both prompts attach slide-only evidence to the first speech marker.
+            slide = p.slide if lines[0] is p.sentences[0] else None
+            cited.append(p.model_copy(update={"sentences": lines, "slide": slide}))
         evidence = render_passages(cited)
-        if outline and (outline.lecture_id, None) in ids:
-            chapters = [
-                chapter
-                for chapter in outline.chapters
-                if any(
-                    c.segment_id is None and abs(c.at_s - chapter.start_s) <= 1 for c in citations
-                )
-            ]
+        starts = {c.at_s for c in citations if c.segment_id is None}
+        if outline and starts:
+            chapters = [ch for ch in outline.chapters if int(ch.start_s) in starts]
+            if starts != {int(ch.start_s) for ch in chapters}:
+                return False
             evidence += render_outline(Outline(lecture_id=outline.lecture_id, chapters=chapters))
         result = await self._verify.run(f"{evidence}\n<answer>{_text(answer)}</answer>")
         usage.add(result.usage)
@@ -143,20 +170,23 @@ class AnswerLLM:
         if outline is not None and outline.chapters:
             parts.append(render_outline(outline, refs))
         parts.append(f"<question>{_text(question)}</question>")
-        if refs:
+        checks = reading_checks(question, evidence, outline, refs) if refs else None
+        if checks:
             # Point back only to identifiers actually issued in this prompt.
             parts.append(
-                "Answer what was asked even if an incidental name is missing. "
-                f"{reading_checks(question, evidence, outline, refs)} "
-                "For comparisons, give both sides before the conclusion. "
-                "Cite each point with the supplied identifiers outside backticks. "
-                "Prefer explanatory speech. Never cite bare numbers. "
-                "If the evidence cannot answer the question, say so without citations."
+                "An incidental name can be omitted. "
+                f"{checks.prompt} "
+                "Compare both sides. Cite each point with direct speech IDs outside backticks, "
+                "never bare numbers. Decline without citations if unsupported."
             )
         agent = self._course_answer if course else self._answer
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
-            async for delta in resolve_references(stream, refs) if refs else stream:
+            if refs and checks:
+                stream = validate_answer(
+                    resolve_references(stream, refs), question, evidence, refs, checks
+                )
+            async for delta in stream:
                 yield delta
             usage.add(result.usage)
 

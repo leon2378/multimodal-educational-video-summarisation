@@ -153,6 +153,42 @@ def test_quoted_evidence_for_one_claim_is_playable_in_the_stream_and_saved_threa
     assert saved["citations"] == answer["citations"]
 
 
+def test_verification_preserves_refusal_and_saves_only_the_streamed_warning(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(processing_settings, "qa_verify_claims", True)
+    refusal = "I couldn't find anything about that in this lecture."
+    replies = iter((refusal, "Caching is free.", "Caching is free [S1]."))
+
+    async def reply(_messages: object, _info: object) -> AsyncIterator[str]:
+        for char in next(replies):
+            yield char
+
+    monkeypatch.setattr(fake_qa.model, "stream_function", reply)
+    # All three queries retrieve evidence. Only a cited answer calls the fake verifier,
+    # which returns UNSUPPORTED. A factual reply without links still needs a warning.
+    for requests, warning in ((1, False), (1, True), (2, True)):
+        events = ask(processing_client, processed_lecture, "Does memoisation cost nothing?")
+        assert events[1]["sources"]
+        assert events[-1]["type"] == "done"
+        answer = events[-1]["answer"]
+        text = "".join(e["text"] for e in events if e["type"] == "delta")
+        assert text == answer["content"]
+        assert text.count("**Check the sources.**") == int(warning)
+        if not warning:
+            assert text == refusal
+        assert answer["usage"]["requests"] == requests
+        thread = processing_client.get(f"/v1/threads/{events[0]['thread_id']}").json()
+        saved = thread["messages"][-1]
+        assert saved["content"] == text
+        assert saved["citations"] == answer["citations"]
+        assert saved["usage"] == answer["usage"]
+
+
 def test_ask_follow_up_and_rate(
     processing_client: TestClient, processed_lecture: str, fake_qa: FakeQA
 ) -> None:

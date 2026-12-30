@@ -1,0 +1,465 @@
+"""Small, evidence-backed checks for lecture answers, after reference resolution.
+
+Only change a recognized claim when the question and the supplied evidence agree
+on the example. Never execute code from the question, slides or model.
+"""
+
+import re
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
+from itertools import pairwise
+
+from lecture_core.notes import format_timestamp
+from lecture_core.qa import Passage
+from lecture_llm.qa_claims import LINKS as _LINKS
+from lecture_llm.qa_claims import TIME as _TIME
+from lecture_llm.qa_claims import Check as _Check
+from lecture_llm.qa_claims import claim_checks
+from lecture_llm.qa_focus import SHELL, ReadingChecks, ShortList, Spelling
+
+_MAX_ANSWER = 4096
+_BREAK = re.compile(r"(?<=[.!?])[\t ]|\n")
+_CAUTION = re.compile(
+    r"""\b(?:might|may|perhaps|suppose|possibly|hypothetical|quoted?)\b|["“”\u2018]""", re.I
+)
+_NEGATED = re.compile(
+    r"\b(?:not|never|false|incorrect|wrong|mistake|instead)\b|n['\u2019]t\b", re.I
+)
+_SLICE = re.compile(r"""(['"])([a-zA-Z]{1,64})\1\[(\d{1,2}):(\d{1,2}):([1-9]\d?)\]""")
+
+
+def _slide_list(items: ShortList, passages: Sequence[Passage], refs: Mapping[str, str]) -> str:
+    """Accept one explicit list on the same slide, matching every unambiguous item."""
+    i = items.repeated
+    if i is None:
+        return ""
+    groups = [g.strip(" .").lower() for g in items.groups]
+    candidates = set()
+    for p in passages:
+        if not p.slide or not any(
+            s.text == items.line and format_timestamp(s.start_s) == refs[items.ref]
+            for s in p.sentences
+        ):
+            continue
+        for line in p.slide.text.splitlines():
+            if not re.fullmatch(r"[a-zA-Z, -]{1,280}\.?", line) or _NEGATED.search(line):
+                continue
+            parts = re.split(r",\s+(?:and\s+)?|\s+and\s+", line.lower().strip(" ."))
+            if (
+                len(parts) == len(groups) + 1
+                and parts[:i] == groups[:i]
+                and parts[i + 2 :] == groups[i + 1 :]
+                and parts[i] == groups[i].rsplit(" ", 1)[0]
+                and re.fullmatch("[a-z]+", parts[i + 1])
+            ):
+                candidates.add(line)
+    return candidates.pop() if len(candidates) == 1 else ""
+
+
+def _list_answer(
+    answer: str, items: ShortList, refs: Mapping[str, str], passages: Sequence[Passage]
+) -> str:
+    """Replace just the misgrouped enumeration, retaining separate supported claims."""
+    groups = [g.strip().rstrip(".") for g in items.groups]
+    if items.repeated is None or not re.fullmatch(r"[a-zA-Z, -]{1,280}\.?", items.line):
+        return answer
+    source = f"[{refs[items.ref]}]"
+    bullets = list(re.finditer(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(.+)$", answer, re.M))
+    if not bullets or abs(len(bullets) - len(groups)) > 1:
+        return answer
+    if any(answer[a.end() : b.start()].strip() for a, b in pairwise(bullets)):
+        return answer
+    phrases = []
+    for bullet in bullets:
+        phrase = bullet[1].replace(source, "").strip(" .")
+        if source not in bullet[1] or "\n\n" in answer[bullets[0].start() : bullet.start()]:
+            return answer
+        phrase = re.sub(r" *\(uncertain[^()]*\)$", "", phrase, flags=re.I)
+        phrases.append(phrase.strip(" `*.").lower())
+    unclear = groups[items.repeated]
+    if (
+        unclear.lower() not in phrases
+        or " ".join(phrases).replace(" and ", " ") != " ".join(groups).lower()
+    ):
+        return answer
+
+    before = answer[: bullets[0].start()]
+    after = answer[bullets[-1].end() :]
+    # The right number of *transcribed groups* can still be introduced as
+    # the full requested count. Keep a tentative interpretation, if given.
+    if len(bullets) == len(groups):
+        if not re.fullmatch(
+            r"(?i)the lecturer (?:attributes|lists|names) the following [^\n\[]+:\s*",
+            before,
+        ):
+            return answer
+        if slide := _slide_list(items, passages, refs):
+            return f"The list on the slide reads “{slide}” {source}." + after
+        heading = (
+            f"The lecturer gives a count of {len(groups) + 1} [{refs[items.intro]}]. "
+            f"The transcript groups the words into {len(groups)} phrases. "
+            f"“{unclear}” is ambiguous {source}.\n\n"
+        )
+        # Retain separate findings even if they cite the same speech.
+        if re.match(r"\s*Comparing the \w+ listed,", after, re.I):
+            parts = re.split(r"(?<=[.!?])\s+", after.strip())
+            if all(
+                unclear.lower() in part.lower()
+                and re.search(
+                    r"\b(?:end with|uncertain|unclear|cannot be fully resolved)\b", part, re.I
+                )
+                and not set(re.findall(_TIME, part)) - {source}
+                for part in parts
+            ):
+                after = ""
+        return heading + answer[bullets[0].start() : bullets[-1].end()] + after
+    # Discard only a list heading and commentary on this split, never the rest of the answer.
+    before = re.sub(
+        r"(?im)^(?:here are (?:\w+ )?(?:actions|items|operations|primitives)\b|"
+        r"the (?:\w+ )?actions are|the lecturer (?:attributes|lists|names) "
+        r"the following )[^\n\[]*[.:]?\n+\Z",
+        "",
+        before,
+    )
+    after = (
+        re.sub(
+            r"(?i)^\s*(?:this list contains |both groups end |comparing the phrasing of |"
+            r"if the phrase (?=[^\n]*\bsplit\b))[^\n]*?(?:[.!?](?=\s|$)|$)"
+            r"(?: If the phrase [^\n]*?uncertain [^\n.]*\.)?",
+            "",
+            after,
+            count=1,
+        )
+        if not set(re.findall(_TIME, after)) - {source}
+        else after
+    )
+    count = f"The lecturer gives a count of {len(groups) + 1} [{refs[items.intro]}]. "
+    if slide := _slide_list(items, passages, refs):
+        correction = f"The list on the slide reads “{slide}” {source}."
+    else:
+        correction = (
+            f"I can distinguish {len(groups)} groups in the transcript {source}.\n\n"
+            f"“{items.line}”\n\n"
+            f"The phrase “{unclear}” is unclear, so I can't verify the full list."
+        )
+    return before + count + correction + after
+
+
+# Only simple numeric inputs with an explicit result on the slide.
+_NUMBER = r"\d{1,8}(?:\.\d{1,8})?"
+_PROMPT = re.compile(rf">>>\s*(type|int|float)\s*\(({_NUMBER})\)\s+(int|float|{_NUMBER})(?=\s|$)")
+_CAST = re.compile(
+    rf"^(int|float) *\(({_NUMBER})\) (?:converts|truncates) [^\n]{{1,60}} "
+    rf"to (?:float|integer) ({_NUMBER})$",
+    re.M,
+)
+_PAIR = re.compile(
+    rf"`(?P<command>(?:type|int|float)\({_NUMBER}\))`(?P<input>{_LINKS})"
+    r"(?P<join>,? (?:and the shell |which |it )?(?:outputs?|returns?|gives?|results? in|yields?) )"
+    rf"`(?P<value>int|float|{_NUMBER})`(?P<output>{_LINKS})(?=[.,!?\n]|$)"
+)
+_DIGITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+@dataclass(frozen=True)
+class _Example:
+    value: str
+    command_at: str
+    value_at: str
+    spoken: str
+    setup: str
+
+    def input_links(self, cluster: str) -> str:
+        setup = f" [{self.setup}]" if self.setup and f"[{self.setup}]" in cluster else ""
+        return f"{setup} [{self.command_at}]"
+
+
+def _examples(question: str, passages: Sequence[Passage]) -> dict[str, _Example]:
+    """Match a slide example to speech on that slide, including the next line for its result."""
+    examples: dict[str, set[_Example]] = {}
+    outputs: dict[str, set[str]] = {}
+    for p in passages:
+        if not p.slide:
+            continue
+        slide = f"{p.slide.text}\n{p.slide.code}"
+        for name, arg, value in _PROMPT.findall(slide) + _CAST.findall(slide):
+            if not re.search(rf"\b{name}\b", question, re.I) or not re.search(
+                rf"(?<![\d.]){re.escape(arg)}(?!\d|\.\d)", question
+            ):
+                continue
+            command = f"{name}({arg})"
+            outputs.setdefault(command, set()).add(value)
+            # Check the slide against the semantics of these three simple numeric forms.
+            if name == "type":
+                expected = "float" if "." in arg else "int"
+            elif name == "int":
+                expected = arg.partition(".")[0]
+            else:
+                expected = str(float(arg))
+            if value != expected:
+                continue
+            operand = re.escape(arg)
+            if len(arg) == 1:
+                operand = rf"(?:{arg}|{_DIGITS[int(arg)]})"
+            spoken = re.compile(rf"\b{name}(?: of)? {operand}(?!\w|\.\d)", re.I)
+            result = re.compile(
+                rf"\b{re.escape(value)}(?!\w|\.\d)" if value != "int" else r"\b(?:int|integer)\b",
+                re.I,
+            )
+            for i, sentence in enumerate(p.sentences):
+                if not (match := spoken.search(sentence.text)):
+                    continue
+                setup = ""
+                if i and re.search(r"\bparentheses\b", p.sentences[i - 1].text, re.I):
+                    setup = format_timestamp(p.sentences[i - 1].start_s)
+                for line in p.sentences[i : i + 2]:
+                    if (
+                        line.start_s - sentence.start_s > 12
+                        or _NEGATED.search(line.text)
+                        or _CAUTION.search(line.text)
+                        or re.search(r"\b(?:cannot|could)\b", line.text, re.I)
+                    ):
+                        break
+                    tail = line.text[match.end() :] if line is sentence else line.text
+                    if name == "type":
+                        possible = {
+                            "int" if v == "integer" else v
+                            for v in re.findall(r"\b(?:integer|int|float)\b", tail.lower())
+                        }
+                        outputs[command].update(possible)
+                    if result.search(re.sub(r"(\d) \.(\d)", r"\1.\2", tail)):
+                        examples.setdefault(command, set()).add(
+                            _Example(
+                                value,
+                                format_timestamp(sentence.start_s),
+                                format_timestamp(line.start_s),
+                                match[0].lower(),
+                                setup,
+                            )
+                        )
+                        break
+    return {
+        cmd: next(iter(options))
+        for cmd, options in examples.items()
+        if len(options) == 1 and len(outputs[cmd]) == 1
+    }
+
+
+def _shell_answer(answer: str, examples: dict[str, _Example]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        example = examples.get(match["command"])
+        if example is None:
+            return match[0]
+        setup = example.input_links(match["input"])
+        return f"`{match['command']}`{setup}{match['join']}`{example.value}` [{example.value_at}]"
+
+    for command, example in examples.items():
+        prose = re.compile(
+            rf"\b(write|type|enter|use) `(?:{re.escape(example.spoken)}|{re.escape(command)})`"
+            rf"(?: in the parentheses of the \w+ command)?({_LINKS})(?=\.|$)",
+            re.I,
+        )
+        match = prose.search(answer)
+        if match and f"[{example.command_at}]" in match[2] and f"`{example.value}`" not in answer:
+            setup = example.input_links(match[2]) if example.command_at != example.value_at else ""
+            correction = (
+                f"{match[1]} `{command}`{setup}, "
+                f"which returns `{example.value}` [{example.value_at}]"
+            )
+            answer = answer[: match.start()] + correction + answer[match.end() :]
+    return _PAIR.sub(replace, answer)
+
+
+def _literal_check(
+    spelling: Spelling, question: str, passages: Sequence[Passage], refs: Mapping[str, str]
+) -> _Check | None:
+    """Only replace a spoken variant in a result claim citing that very speech."""
+    at = refs[spelling.ref]
+    word = spelling.value
+    # Confirm the spelling independently for a prefix plus a suffix of the input.
+    expression = re.search(r"""['"]([A-Za-z]+)['"]\s*\+\s*\w+\[(\d{1,2}):\]""", question)
+    if not expression:
+        return None
+    inputs = re.findall(r"""['"]([A-Za-z]+)['"]""", question)
+    if len(inputs) != 2 or expression[1] + inputs[1][int(expression[2]) :] != word:
+        return None
+    suffix = inputs[1][int(expression[2]) :]
+    spelled = ", ".join(suffix)
+    suffix_times = set()
+    assignments = set()
+    immutable = set()
+    variants: dict[str, set[str]] = {}
+    for p in passages:
+        if not p.slide:
+            continue
+        literals = re.findall(r"""['"](\w+)['"]""", f"{p.slide.text}\n{p.slide.code}")
+        if word not in literals:
+            continue
+        for s in p.sentences:
+            if inputs[1] in literals:
+                if re.search(r"\b(?:set|equal) to\b", s.text, re.I) and ", ".join(word) in s.text:
+                    assignments.add(format_timestamp(s.start_s))
+                if re.search(rf"\bposition {expression[2]}\b.*\b{spelled}\b", s.text):
+                    suffix_times.add(format_timestamp(s.start_s))
+                if re.fullmatch(r"Strings are immutable[.!]?", s.text, re.I):
+                    immutable.add(format_timestamp(s.start_s))
+            variant = re.search(r"\b([a-zA-Z]+)[.!]?$", s.text)
+            if variant and variant[1] not in literals and variant[1].startswith(word):
+                variants.setdefault(variant[1], set()).add(format_timestamp(s.start_s))
+    if len(variants) != 1:
+        return None
+    wrong, times = next(iter(variants.items()))
+    if len(times) != 1:
+        return None
+    spoken_at = times.pop()
+    claim = re.compile(
+        rf"(new (?:string )?object,?|result is|becomes|bound to) "
+        rf"`(?:{wrong}|{word}|\"{word}\"|'{word}')`({_LINKS})"
+    )
+
+    def replace(match: re.Match[str]) -> str:
+        if f"[{spoken_at}]" not in match[2]:
+            return match[0]
+        # A direct assignment earlier in the demo may spell the same literal.
+        # Anchor this expression to the spelling and the actual rebinding.
+        retained = [
+            link
+            for link in re.findall(_TIME, match[2])
+            if link[1:-1] not in assignments or link[1:-1] == spoken_at
+        ]
+        links = " ".join(dict.fromkeys([f"[{at}]", *retained]))
+        fixed = f"{match[1]} `{word}` {links}"
+        if (
+            len(suffix_times) == len(immutable) == 1
+            and suffix
+            and suffix != word
+            and match.string[match.end() :].strip() == "."
+            and not re.search(rf"\b{suffix}\b|immutable|unchanged", match.string)
+        ):
+            fixed += (
+                f". The slice supplies `{suffix}` [{next(iter(suffix_times))}]. "
+                f"Strings are immutable, so the original `{inputs[1]}` stays unchanged "
+                f"[{next(iter(immutable))}]"
+            )
+        return fixed
+
+    return lambda answer: claim.sub(replace, answer)
+
+
+def _slice_check(question: str, passages: Sequence[Passage]) -> _Check | None:
+    m = _SLICE.search(question)
+    if not m or question.count("[") != 1:
+        return None
+    start, stop, step = map(int, m.group(3, 4, 5))
+    indices = list(range(start, min(stop, len(m[2])), step))
+    if not 2 <= len(indices) <= 8:
+        return None
+    offsets = ", ".join(map(str, indices[:-1])) + f" and {indices[-1]}"
+    rule = re.compile(rf"\(stopping before index {stop} (?:minus|-) 1\)({_LINKS})")
+    expression = f"[{start}:{stop}:{step}]"
+    anchors = set()
+    for p in passages:
+        if not p.slide:
+            continue
+        slide = f"{p.slide.text}\n{p.slide.code}"
+        if expression not in slide or m[2] not in slide:
+            continue
+        for s in p.sentences:
+            if re.search(rf"\b{start}, {stop}, {step}\b", s.text):
+                anchors.add(format_timestamp(s.start_s))
+    if len(anchors) != 1:
+        return None
+    at = anchors.pop()
+
+    def correct(answer: str) -> str:
+        match = rule.search(answer)
+        if not match or answer[: match.start()].count("`") % 2:
+            return answer
+        if re.search(r"\[[\d-]*:[\d:-]*:[\d-]*\]", answer.replace(expression, "")):
+            return answer
+        extra = "" if f"[{at}]" in match[1] else f" [{at}]"
+        return rule.sub(rf"(indices {offsets}, excluding {stop}){extra}\1", answer, count=1)
+
+    return correct
+
+
+async def validate_answer(
+    stream: AsyncIterator[str],
+    question: str,
+    passages: Sequence[Passage],
+    refs: Mapping[str, str],
+    checks: ReadingChecks,
+) -> AsyncIterator[str]:
+    """Stream supported claims as they finish. Only an ambiguous list needs the full reply."""
+    validators = claim_checks(question, passages, refs)
+    check: _Check | None = None
+    whole = False
+    if (items := checks.short_list) and items.repeated is not None:
+        if not re.search(
+            r"\band (?:how|what|when|where|which|why|explain|describe)\b", question, re.I
+        ):
+            whole = True
+            check = partial(_list_answer, items=items, refs=refs, passages=passages)
+    elif checks.spelling:
+        check = _literal_check(checks.spelling, question, passages, refs)
+    elif SHELL.search(question) and (examples := _examples(question, passages)):
+        check = partial(_shell_answer, examples=examples)
+    elif "[" in question:
+        check = _slice_check(question, passages)
+
+    if check:
+        validators.append(check)
+    if not validators:
+        async for delta in stream:
+            yield delta
+        return
+
+    def validate(part: str) -> str:
+        if (
+            "](" in part
+            or _NEGATED.search(part)
+            or (not whole and _CAUTION.search(re.sub(r'`"[\w]+"`', "", part)))
+            or (whole and not re.search(_TIME, part))
+        ):
+            return part
+        for validator in validators:
+            part = validator(part)
+        return part
+
+    pending = ""
+    bypass = False
+    async for delta in stream:
+        if bypass:
+            yield delta
+            continue
+        start = len(pending)
+        pending += delta
+        offset = 0
+        if not whole:
+            for boundary in _BREAK.finditer(pending, start):
+                part = pending[offset : boundary.start()]
+                if boundary[0] != "\n" and re.fullmatch(r"[ \t]*\d{1,2}\.", part):
+                    continue  # Keep a numbered item with its content and citation.
+                if len(part) > _MAX_ANSWER or _protected(part):
+                    bypass = True
+                    break
+                fixed = validate(part)
+                if fixed or not part:
+                    yield fixed + boundary[0]
+                offset = boundary.end()
+            pending = pending[offset:]
+        if bypass or len(pending) > _MAX_ANSWER:
+            # Never resume inside a code block or an overlong claim.
+            bypass = True
+            yield pending
+            pending = ""
+    if pending:
+        if _protected(pending):
+            yield pending
+        elif fixed := validate(pending):
+            yield fixed
+
+
+def _protected(text: str) -> bool:
+    return "``" in text or "~~~" in text or text.count("`") % 2 != 0

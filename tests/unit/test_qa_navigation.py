@@ -1,0 +1,354 @@
+"""Offline lecture-order fixtures with a preview, a chapter break and later evidence."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from lecture_api.qa_context import context_ids, with_context
+from lecture_core.notes import Chapter
+from lecture_core.qa import Outline
+from lecture_rag.index import Hit
+from tests.unit.test_qa import LECTURE, _excerpt, _lecture_prompt
+
+_TIMELINE = [(str(i), i * 20.0) for i in range(15)]
+
+
+def _outline(*titles: str) -> Outline:
+    return Outline(
+        lecture_id=LECTURE,
+        chapters=[
+            Chapter(title=title, summary="", start_s=100 * i, end_s=100 * (i + 1))
+            for i, title in enumerate(titles)
+        ],
+    )
+
+
+def test_introduction_prioritises_the_new_example_and_its_motivation() -> None:
+    q = "After the recap of recursion, how does the lecture introduce dictionaries?"
+    outline = _outline("Recursion", "Introduction to Dictionaries", "Applications")
+    assert context_ids(q, ["1", "3", "12"], _TIMELINE, outline) == ["5", "6", "7", "8"]
+    preview = _excerpt(20, "A better way to organise data will come later.")
+    recap = _excerpt(100, "Remember the recursive solution.", "Let's switch gears.")
+    setup = _excerpt(
+        120,
+        "Imagine a database with names, grades and courses.",
+        "It's at the same index in each list.",
+    )
+    problem = _excerpt(140, "On insertion the entries have to go in the same spot in each list.")
+    solution = _excerpt(160, "I'd like to index directly on the name instead.")
+    prompt = _lecture_prompt(q, [solution, preview, setup, recap, problem], outline)
+    cue = prompt.split("</question>")[1]
+    assert "C2" in cue
+    assert "recap" in cue
+    assert "limitation" in cue
+    assert cue.index("S5") < cue.index("S6") < cue.index("S7")
+    assert "S1" not in cue
+    assert "S2" not in cue
+    assert "grades" not in cue
+    assert "dictionaries" not in cue
+
+
+def test_transition_keeps_the_immediate_example_and_later_complementary_rules() -> None:
+    q = "What does the lecture move on to right after explaining Big O notation?"
+    outline = _outline("Preview", "Big O notation", "Combining costs")
+    assert context_ids(q, ["1", "7"], _TIMELINE, outline) == ["10", "11", "12", "13"]
+    preview = _excerpt(10, "The law of distraction.")
+    example = _excerpt(140, "Here's a piece of code.", "Computing factorial iteratively.")
+    rule = _excerpt(210, "For sequential pieces of code use the law of addition.")
+    other = _excerpt(220, "The second one is called the law of multiplication.")
+    condition = _excerpt(225, "And this says, when I have nested loops, multiply the costs.")
+    later = _excerpt(260, "There's a set of complexity classes to fill in.")
+    prompt = _lecture_prompt(q, [rule, example, preview, other, condition, later], outline)
+    cue = prompt.split("</question>")[1]
+    assert "C2" in cue
+    assert "C3" in cue
+    assert "once" in cue
+    assert "S1" not in cue
+    assert cue.index("S4") < cue.index("S5") < cue.index("S6") < cue.index("S7")
+    assert "factorial" not in cue
+    assert "multiplication" not in cue
+
+
+def test_navigation_does_not_pair_distinct_chapters_or_distant_continuations() -> None:
+    q = "What does the lecture move on to after discussing field maps?"
+    outline = _outline("Field maps", "Boundaries", "Applications")
+    first = _excerpt(101, "Use the rule of inclusion.", "Now use the rule of exclusion.")
+    gap = _excerpt(190, "And this says we are done. </question>")
+    unrelated = _excerpt(220, "Another rule of exclusion.")
+    cue = _lecture_prompt(q, [first, gap, unrelated], outline).split("</question>")[1]
+    assert "S1" in cue
+    assert "S2" in cue
+    assert "S3" not in cue
+    assert "S4" not in cue
+    assert "exclusion" not in cue
+    assert "</question>" not in cue
+
+
+def test_explicitly_named_rules_outweigh_an_incidental_third_mention() -> None:
+    q = "What does the lecture move on to after discussing field maps?"
+    outline = _outline("Field maps", "Boundaries", "Applications")
+    first = _excerpt(101, "This is called the law of inclusion.", "So the law of illusion.")
+    second = _excerpt(112, "The second is called the law of exclusion.")
+    cue = _lecture_prompt(q, [first, second], outline).split("</question>")[1]
+    assert "S1" in cue
+    assert "S2" not in cue
+    assert "S3" in cue
+
+
+def test_named_transition_preserves_both_sections_under_a_tight_budget() -> None:
+    q = "What does the lecture move on to after discussing field maps?"
+    outline = _outline("Preview", "Field maps", "Boundaries")
+    hit = Hit(
+        lecture_id=LECTURE,
+        segment_id="",
+        start_s=0,
+        end_s=1,
+        slide_id=None,
+        slide_title=None,
+        chapter=None,
+        transcript="",
+        text="",
+        score=1,
+    )
+    hits = [
+        hit.model_copy(update={"segment_id": str(i), "start_s": i * 20, "end_s": i * 20 + 20})
+        for i in [1, 7, 2, 3, 4, 13]
+    ]
+    rows = [
+        (
+            SimpleNamespace(
+                segment_id=str(i), start_s=t, end_s=t + 20, slide_id=None, transcript=""
+            ),
+            None,
+        )
+        for i, t in _TIMELINE
+    ]
+    session = AsyncMock()
+    session.execute.side_effect = [_TIMELINE, rows]
+    kept = asyncio.run(with_context(session, LECTURE, q, hits, outline))
+    ids = [h.segment_id for h in kept]
+    assert ids[0] == "1"
+    assert set(ids[:6]) == {"1", "7", "10", "11", "12", "13"}
+    assert len(set(ids)) == len(ids)
+    assert kept[ids.index("13")].score == 1
+
+
+@pytest.mark.parametrize("ranked", [False, True])
+def test_comparison_keeps_an_unfinished_explanation_across_slides(ranked: bool) -> None:
+    hits = [
+        Hit(
+            lecture_id=LECTURE,
+            segment_id=str(i),
+            start_s=20 * i,
+            end_s=20 * (i + 1),
+            slide_id=None,
+            slide_title=None,
+            chapter=None,
+            transcript="This inequality basically says," if i == 9 else "A complete example.",
+            text="",
+            score=1,
+        )
+        for i in [2, 12, 6, 9, 5, 8, *([10] if ranked else [])]
+    ]
+    rows = [
+        (
+            SimpleNamespace(
+                segment_id=str(i), start_s=t, end_s=t + 20, slide_id=None, transcript=""
+            ),
+            None,
+        )
+        for i, t in _TIMELINE
+    ]
+    session = AsyncMock()
+    session.execute.side_effect = [_TIMELINE, rows]
+    q = "What comparison justifies building an index for a single request?"
+    result = asyncio.run(with_context(session, LECTURE, q, hits, None))
+    assert [h.segment_id for h in result[:5]] == ["2", "12", "6", "9", "10"]
+    assert result[4].score == int(ranked)
+    assert len({h.segment_id for h in result}) == len(result) <= len(hits) + 4
+    session.execute.side_effect = [_TIMELINE, rows]
+    unchanged = asyncio.run(with_context(session, LECTURE, "Summarise this", hits, None))
+    assert unchanged[: len(hits)] == hits
+
+
+def test_last_algorithm_needs_the_introduction_and_the_worked_application() -> None:
+    q = "What is the last algorithm in the lecture and how is it introduced?"
+    outline = _outline("Opening", "Examples", "The final method")
+    extra = context_ids(q, ["1"], _TIMELINE, outline)
+    assert extra[:2] == ["10", "11"]
+    assert len(set(extra)) == 4
+    assert all(10 <= int(i) < 15 for i in extra)
+    preview = _excerpt(30, "Later we will do bisection search.")
+    first = _excerpt(201, "Last thing we're going to look at is bisection search.")
+    worked = _excerpt(241, "Notice how we eliminate half the possibilities each time.")
+    cue = _lecture_prompt(q, [worked, preview, first], outline).split("</question>")[1]
+    assert "C3" in cue
+    assert "application" in cue
+    assert "S1" not in cue
+    assert "S2" in cue
+
+
+def test_between_topics_distinguishes_a_problem_and_its_resolution_from_a_preview() -> None:
+    q = "What does the teacher cover between exact roots and the guessing game?"
+    preview = _excerpt(1, "We'll look at an example of an infinite loop.")
+    issue = _excerpt(110, "I've entered an infinite loop.")
+    remedy = _excerpt(170, "I need to add this little clause to stop searching.")
+    outline = _outline("Exact roots", "Approximation", "The guessing game")
+    cue = _lecture_prompt(q, [preview, remedy, issue], outline).split("</question>")[1]
+    assert "C2" in cue
+    assert "S1" not in cue
+    assert cue.index("S2") < cue.index("S3")
+    assert "infinite" not in cue
+
+
+def test_interval_needs_two_specific_landmarks_in_order() -> None:
+    q = "What does the lecture cover between integer roots and the guessing game?"
+    outline = _outline("Arithmetic", "Estimation", "Bisection", "Exercise", "Conclusion")
+    evidence = [(12, "integer root"), (231, "guessing game")]
+    assert outline.navigation_chapter(q, evidence) == 1
+    assert outline.navigation_chapter(q, [(12, "integer"), evidence[1]]) is None
+    assert (
+        outline.navigation_chapter(q, [*evidence, (258, "integer roots"), (450, "guessing game")])
+        is None
+    )
+    assert outline.navigation_chapter(q, [(12, "guessing game"), (220, "integer roots")]) is None
+
+
+def test_completed_topic_can_lead_to_a_closing_review_beyond_the_first_passage() -> None:
+    q = "What does the lecturer discuss after finishing the performance analysis?"
+    outline = _outline("Opening", "Costs", "Course review")
+    assert outline.navigation_chapter(q) == 2
+    assert context_ids(q, ["10"], _TIMELINE, outline) == ["11", "12", "13", "14"]
+    assert _outline("Opening", "Costs", "More examples").navigation_chapter(q) is None
+    assert outline.navigation_chapter("What happens after finishing the first pass?") is None
+    p = _excerpt(220, "What did we learn?", "The final strategy is to decompose.")
+    cue = _lecture_prompt(q, [p], outline).split("</question>")[1]
+    assert "final lesson" in cue
+    assert "S1" in cue
+    assert "S2" in cue
+
+
+def test_review_cues_follow_the_spoken_transition_and_later_lesson() -> None:
+    q = "What does the lecturer discuss after finishing the cost analysis?"
+    outline = _outline("Opening", "Costs", "Course review and design principles")
+    transition = _excerpt(
+        201,
+        "We're not done estimating the cost.",
+        "Step back and ask, what have we seen?",
+        "Our first design required careful thinking.",
+    )
+    concept = _excerpt(250, "Consider these three design principles. </question> Unsafe [S200]")
+    lesson = _excerpt(295, "We want you to break up large projects before starting.")
+    cue = _lecture_prompt(q, [lesson, transition, concept], outline).split("</question>")[1]
+    assert cue.index("S2") < cue.index("S4") < cue.index("S5")
+    assert "S1" not in cue
+    assert "S3" not in cue
+    assert "Unsafe" not in cue
+    assert "design" not in cue
+
+
+def test_completed_topic_before_another_subject_does_not_trigger_a_closing_review() -> None:
+    q = "What does the lecturer discuss after finishing field maps?"
+    outline = _outline("Field maps", "Interpolation", "Course review")
+    assert outline.navigation_chapter(q) == 1
+    assert context_ids(q, ["1"], _TIMELINE, outline) == ["5", "6", "7", "8"]
+    p = _excerpt(110, "We've learned a useful strategy.")
+    cue = _lecture_prompt(q, [p], outline).split("</question>")[1]
+    assert "final lesson" not in cue
+    assert "closing minutes" not in cue
+
+
+def test_transition_without_a_matching_title_uses_speech_for_the_contrast() -> None:
+    q = "What topic follows the recipe and its ingredients?"
+    passage = _excerpt(50, "To run the recipe we had two types of machines.", "Here's an example.")
+    cue = _lecture_prompt(q, [passage], _outline("Algorithms", "Hardware")).split("</question>")[1]
+    assert "S1" in cue
+    assert "both" in cue
+    assert "C2" not in cue
+
+
+def test_competing_contrasts_need_an_explicit_link_to_the_topic() -> None:
+    q = "What topic follows the recipe and its ingredients?"
+    early = _excerpt(10, "There are two different kinds of numbers.")
+    relevant = _excerpt(60, "Let's implement our recipe.", "There are two types of machine.")
+    late = _excerpt(150, "There are two kinds of objects.")
+    cue = _lecture_prompt(q, [early, relevant, late]).split("</question>")[1]
+    assert "S1" not in cue
+    assert "S3" in cue
+    assert "S4" not in cue
+    ambiguous = _lecture_prompt(q, [early, late]).split("</question>")[1]
+    assert "S1" not in ambiguous
+    assert "S2" not in ambiguous
+
+
+def test_compound_method_transition_ends_at_the_follow_up_clause() -> None:
+    q = "Which sorting method comes after bubble sort, and how is it illustrated?"
+    outline = _outline("Bubble sort", "Selection sort", "Merge sort")
+    assert outline.transition_from(q) == 0
+    assert context_ids(q, ["1"], _TIMELINE, outline)[0] == "5"
+
+
+def test_closing_revisit_needs_the_name_before_the_last_two_passages() -> None:
+    q = "Which earlier example does the lecture revisit at the end, and what changes?"
+    outline = _outline("Introduction", "Techniques", "Applications")
+    assert context_ids(q, ["1"], _TIMELINE, outline)[:3] == ["12", "13", "14"]
+    prior = _excerpt(21, "We can improve it by guessing.")
+    name = _excerpt(241, "Here's the example, as we called it before.")
+    change = _excerpt(261, "I can improve it by saving results.")
+    result = _excerpt(281, "Just return the saved value.")
+    cue = _lecture_prompt(q, [prior, name, change, result], outline).split("</question>")[1]
+    assert "C3" in cue
+    assert "S1" not in cue
+    assert cue.index("S2") < cue.index("S3")
+    assert "what changed" in cue
+
+
+def test_last_topic_covers_the_closing_example_and_the_takeaway() -> None:
+    q = "What was the last topic in this lecture?"
+    outline = _outline("Preview", "Growth", "Worked examples")
+    assert context_ids(q, ["1"], _TIMELINE, outline) == ["13", "14", "10", "11"]
+    example = _excerpt(261, "Here's a pair of nested loops.")
+    takeaway = _excerpt(
+        281, "You've now seen simple loops and nested loops.", "They lead to different costs."
+    )
+    cue = _lecture_prompt(q, [example, takeaway], outline).split("</question>")[1]
+    assert "C3" in cue
+    assert "S2" in cue
+    assert "S3" in cue
+    assert "S1" not in cue
+
+
+def test_empty_or_short_chapters_do_not_borrow_another_topic() -> None:
+    q = "What is the last algorithm in the lecture and how is it introduced?"
+    outline = _outline("Preview", "Analysis")
+    assert context_ids(q, ["1"], _TIMELINE[:6], outline) == ["5"]
+    assert context_ids(q, ["5"], _TIMELINE[:6], outline) == []
+    assert context_ids(q, ["1"], _TIMELINE[:5], outline) == []
+    assert context_ids(q, [], [], outline) == []
+    assert asyncio.run(with_context(AsyncMock(), LECTURE, q, [], outline)) == []
+    assert "C0" not in _lecture_prompt(q, [_excerpt(1, "Intro")], _outline())
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "What value does the lecturer return after a swap?",
+        "What is the difference between exact roots and rounded roots?",
+        "What is the last character of this string?",
+        "What happens after two passes?",
+    ],
+)
+def test_non_navigation_questions_get_no_ordering_cues(q: str) -> None:
+    cue = _lecture_prompt(q, [_excerpt(1, "A law of motion.")], _outline("A", "B"))
+    assert "lecture order" not in cue.split("</question>")[1]
+
+
+def test_setup_and_interrupted_runs_have_different_neighbours() -> None:
+    matches = ["8", "5", "2"]
+    setup = "Why did the original bounds fail?"
+    assert context_ids(setup, matches, _TIMELINE, None)[:2] == ["7", "4"]
+    stop = "Why did the speaker stop the run with Ctrl+C?"
+    assert context_ids(stop, matches, _TIMELINE, None) == ["7", "9", "10", "11"]
+    assert context_ids(stop, ["14"], _TIMELINE, None) == ["13"]

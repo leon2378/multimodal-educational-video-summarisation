@@ -27,7 +27,6 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic_ai.exceptions import ModelHTTPError
-from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -85,7 +84,6 @@ from lecture_rag.search import Searcher, SearchMode
 router = APIRouter(tags=["qa"])
 logger = logging.getLogger(__name__)
 
-_SEARCH_ERRORS = (httpx.HTTPError, ResponseHandlingException, UnexpectedResponse)
 # A sentence's first word can start a little before its segment's recorded start.
 _SENTENCE_SLACK_S = 0.5
 _ASK_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -336,10 +334,13 @@ async def _answer(
     passages: list[Passage] = []
     outline: Outline | None = None
     failure: str | None = None
+    # Both search and the model can raise the same HTTP client errors.
+    stage = "rewrite"
     try:
         query, used = await answerer.rewrite(question.content, history)
         usage = usage + used
         answer.search_query = query
+        stage = "search"
         hits = await run_in_threadpool(
             searcher.search_course if scope.course_id is not None else searcher.search,
             query,
@@ -351,6 +352,7 @@ async def _answer(
             ),
             mode=SearchMode(settings.search_mode),
         )
+        stage = "passages"
         async with sessionmaker() as session:
             if scope.lecture_id is not None:
                 outline = await _outline(session, scope.lecture_id)
@@ -372,6 +374,7 @@ async def _answer(
         yield _sse(AskSources(search_query=query, sources=sources))
         # The answer gets the question as it reads on its own, as search did: with the
         # conversation alone, the model took a follow-up's "summarise it" for the whole lecture.
+        stage = "answer"
         deltas = (
             answerer.stream_answer(query, passages, history, usage, outline)
             if passages
@@ -396,12 +399,9 @@ async def _answer(
                 note = f"\n\n**Check the sources.** {warning}"
                 parts.append(note)
                 yield _sse(AskDelta(text=note))
-    except _SEARCH_ERRORS:
-        logger.exception("search failed")
-        failure = "Search is unavailable right now."
-    except Exception as error:  # the model: the stream must still end, and say why
-        logger.exception("answer failed")
-        failure = _model_failure(error)
+    except Exception as error:  # The stream must still end, and say why.
+        logger.exception("Q&A %s failed", stage)
+        failure = _failure_message(stage, error)
     answer.error = failure
     answer.content = "".join(parts)
     answer.citations = [
@@ -557,9 +557,21 @@ def _source(hit: Hit, lecture_title: str | None, lecture_label: str | None) -> S
     )
 
 
-def _model_failure(error: Exception) -> str:
-    if isinstance(error, ModelHTTPError) and error.status_code in (429, 503):
-        return "The language model is busy right now. Try again in a minute."
+def _failure_message(stage: str, error: Exception) -> str:
+    if stage == "search":
+        return "Search is unavailable right now."
+    if stage in ("rewrite", "answer"):
+        code = None
+        if isinstance(error, ModelHTTPError):
+            code = error.status_code
+        elif isinstance(error, httpx.HTTPStatusError):
+            code = error.response.status_code
+        if code in (429, 503):
+            return "The language model is busy right now. Try again in a minute."
+        if code in (408, 504) or isinstance(error, (httpx.TimeoutException, TimeoutError)):
+            return "The language model timed out. Please try again."
+        if isinstance(error, httpx.HTTPError):
+            return "The language model is unavailable. Please try again."
     return "The answer couldn't be generated."
 
 
