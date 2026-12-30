@@ -20,6 +20,7 @@ from lecture_core.notes import format_timestamp
 from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
 from lecture_llm.qa_focus import reading_checks
+from lecture_llm.qa_refusals import recover_refusal
 from lecture_llm.qa_validation import validate_answer
 from lecture_llm.references import resolve_references
 
@@ -37,6 +38,29 @@ _REFUSAL = re.compile(
     r"\.?",
     re.I,
 )
+_REFUSAL_STARTS = ("i couldn't find", "i can't answer", "the evidence", "the provided evidence")
+
+
+def _is_refusal(answer: str) -> bool:
+    return bool(_REFUSAL.fullmatch(answer.strip().replace("\u2019", "'")))
+
+
+async def _recover_refusals(stream: AsyncIterator[str], replacement: str) -> AsyncIterator[str]:
+    """Withhold only a possible refusal. A citation or additional claim rules out recovery."""
+    pending = ""
+    async for delta in stream:
+        pending += delta
+        prefix = pending.lstrip().replace("\u2019", "'").lower()
+        if len(pending) > 320 or not any(
+            start.startswith(prefix) or prefix.startswith(start) for start in _REFUSAL_STARTS
+        ):
+            yield pending
+            async for rest in stream:
+                yield rest
+            return
+    if pending:
+        yield replacement if _is_refusal(pending) else pending
+
 
 # Definition questions about an explicitly named topic already have a useful search
 # query. Keep rewriting conversational references such as "what is that method?".
@@ -73,7 +97,7 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v12"),
+            answer=Prompt.load(prompts_dir, "answer.v13"),
             course_answer=Prompt.load(prompts_dir, "course-answer.v2"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
@@ -103,7 +127,7 @@ class AnswerLLM:
         """A second pass limited to evidence that the answer actually cites."""
         citations = find_citations(answer, passages, outline)
         if not citations:
-            return bool(_REFUSAL.fullmatch(answer.strip().replace("\u2019", "'")))
+            return _is_refusal(answer)
         if any(not citation.valid for citation in citations):
             return False
         # A playable time inside a passage is weaker than a citation to a line
@@ -171,11 +195,17 @@ class AnswerLLM:
             parts.append(render_outline(outline, refs))
         parts.append(f"<question>{_text(question)}</question>")
         checks = reading_checks(question, evidence, outline, refs) if refs else None
+        recovery = recover_refusal(question, evidence, refs) if refs else None
         if checks:
             # Point back only to identifiers actually issued in this prompt.
+            reminder = ""
+            if recovery:
+                markers = re.findall(r"\[(S\d+)\]", recovery)
+                reminder = f"Before declining, check {' and '.join(markers)} together. "
             parts.append(
                 "An incidental name can be omitted. "
                 f"{checks.prompt} "
+                f"{reminder}"
                 "Compare both sides. Cite each point with direct speech IDs outside backticks, "
                 "never bare numbers. Decline without citations if unsupported."
             )
@@ -183,6 +213,8 @@ class AnswerLLM:
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
             if refs and checks:
+                if recovery:
+                    stream = _recover_refusals(stream, recovery)
                 stream = validate_answer(
                     resolve_references(stream, refs), question, evidence, refs, checks
                 )

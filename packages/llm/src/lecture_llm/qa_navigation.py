@@ -1,7 +1,7 @@
 """Order cues drawn from the fitted lecture. Only issued IDs leave the evidence block."""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from lecture_core.qa import (
     Outline,
@@ -16,6 +16,12 @@ from lecture_core.qa import (
 )
 
 _Line = tuple[str, Sentence]
+_Check = Callable[[str], str]
+_RECAP = re.compile(
+    r"\b(?:what (?:have|did) we (?:see|seen|do|done|cover(?:ed)?|learn(?:ed)?)|"
+    r"look back|to sum up|let['\u2019]s (?:review|recap))\b",
+    re.I,
+)
 
 
 def _anchors(lines: list[_Line], *patterns: str, continuation: bool = False) -> str:
@@ -91,19 +97,43 @@ def _rules(lines: list[_Line]) -> str:
     )
 
 
+def _following_example(question: str, lines: list[_Line]) -> tuple[_Line, _Line] | None:
+    """Find the example immediately after the named subject, inside its own chapter."""
+    topic = re.split(r"\b(?:after|follows)\s+", question, flags=re.I)[-1]
+    topic = re.sub(r"^(?:explaining|discussing|introducing|covering)\s+", "", topic, flags=re.I)
+    topic = re.sub(r"\W+", " ", topic).strip().casefold()
+    if not topic:
+        return None
+    for i, (_, line) in enumerate(lines):
+        if topic not in re.sub(r"\W+", " ", line.text.casefold()):
+            continue
+        nearby = [(ref, s) for ref, s in lines[i + 1 : i + 13] if s.start_s - line.start_s <= 40]
+        for j, (_, example) in enumerate(nearby):
+            if not re.search(r"\bexamples?\b", example.text, re.I):
+                continue
+            for k, (_, intro) in enumerate(nearby[j + 1 : -1], j + 1):
+                if re.search(
+                    r"\bhere(?:'s| is) (?:a |an |the )?(?:piece of code|example|program)\b",
+                    intro.text,
+                    re.I,
+                ):
+                    end = min(k + 2, len(nearby) - 1)
+                    for index in range(k + 1, min(k + 4, len(nearby))):
+                        if re.match(r"computing\b", nearby[index][1].text, re.I):
+                            end = index
+                            break
+                    return nearby[j], nearby[end]
+    return None
+
+
 def _review(lines: list[_Line], title: str) -> str:
     """A chapter boundary can precede the actual recap, which can precede a final lesson."""
-    opening = re.compile(
-        r"\b(?:what (?:have|did) we (?:see|seen|do|done|cover(?:ed)?|learn(?:ed)?)|"
-        r"look back|to sum up|let['\u2019]s (?:review|recap))\b",
-        re.I,
-    )
-    start = next((i for i, (_, s) in enumerate(lines) if opening.search(s.text)), None)
+    start = next((i for i, (_, s) in enumerate(lines) if _RECAP.search(s.text)), None)
     if start is None:
         return ""
     recap = lines[start][0]
     # Prefer the full subject of the closing lesson over an isolated word in the recap.
-    terms = set(re.findall(r"\b\w{4,}\b", title.casefold())) - {
+    generic = {
         "lecture",
         "course",
         "review",
@@ -113,8 +143,17 @@ def _review(lines: list[_Line], title: str) -> str:
         "closing",
         "final",
     }
+    terms = [word for word in re.findall(r"\b\w{4,}\b", title.casefold()) if word not in generic]
     later = lines[start + 1 :]
-    scores = [len(terms.intersection(re.findall(r"\w+", s.text.casefold()))) for _, s in later]
+    # A phrase in the title is more specific than the same words scattered
+    # through a recap of earlier topics.
+    phrase = " ".join(terms)
+    subjects = set(terms)
+    scores = [
+        len(subjects.intersection(re.findall(r"\w+", s.text.casefold())))
+        + int(bool(phrase) and phrase in s.text.casefold())
+        for _, s in later
+    ]
     best = max(scores, default=0)
     if best < 2:
         return f" Check {recap} for the recap." + _anchors(
@@ -123,9 +162,113 @@ def _review(lines: list[_Line], title: str) -> str:
     topic = scores.index(best)
     return f" Check {recap} for the recap and {later[topic][0]} for the lesson." + _anchors(
         later[topic + 1 :],
-        r"\b(?:we(?:['\u2019]ve| have) (?:shown|taught) you|takeaway|lesson)\b",
+        r"\b(?:how difficult|we(?:['\u2019]ve| have) (?:shown|taught) you|takeaway|lesson)\b",
         r"\b(?:(?:we|I) want you to|remember that|keep in mind)\b",
     )
+
+
+def _recap_check(lines: list[_Line], boundary: str, refs: Mapping[str, str]) -> _Check | None:
+    """Use the spoken recap for a review claim, even when the chapter opens earlier."""
+    opening = next((i for i, (_, s) in enumerate(lines) if _RECAP.search(s.text)), None)
+    if opening is None or refs[lines[opening][0]] == boundary:
+        return None
+    start = f"[{refs[lines[opening][0]]}]"
+    marker = f"[{boundary}]"
+    later = lines[opening + 1 :]
+
+    def correct(text: str) -> str:
+        if marker not in text or not re.search(r"\b(?:review|recap)\w*\b", text, re.I):
+            return text
+        if re.search(
+            r"\b(?:reviews?|recaps?) (?:the )?(?:core )?(?:concepts|topics|course)\b", text, re.I
+        ):
+            return text.replace(marker, start, 1)
+        # An overview may also cite the chapter for a list of distinct subjects.
+        # Move that link only if each subject has its own unambiguous speech.
+        match = re.search(
+            rf"\b(?:recap|review)\b[^.!?\n]*?\b(?:covers|discusses|includes) "
+            rf"(?:[^.\[\n]+ \[[\d:]+\], )?([^.\[\n]+)"
+            rf" {re.escape(marker)}",
+            text,
+            re.I,
+        )
+        if not match:
+            return text
+        topics = re.split(r",\s+(?:and\s+)?|\s+and\s+", match[1])
+        links = []
+        for topic in topics:
+            options = [
+                f"[{refs[ref]}]"
+                for ref, s in later
+                if s.start_s - lines[opening][1].start_s <= 60
+                and re.search(rf"\b{re.escape(topic)}\b", s.text, re.I)
+                and not re.search(r"\b(?:not|never|might|perhaps)\b", s.text, re.I)
+            ]
+            if len(options) != 1:
+                return text
+            links.extend(options)
+        return text.replace(marker, " ".join(dict.fromkeys(links)), 1)
+
+    return correct
+
+
+def _transition_check(
+    example: tuple[_Line, _Line],
+    lines: list[_Line],
+    title: str,
+    boundary: str,
+    refs: Mapping[str, str],
+) -> _Check | None:
+    """Expand a bare chapter label only when the example and both rules are explicit."""
+    (intro, _), (worked, sentence) = example
+    subject = re.fullmatch(r"Computing ([a-z ]{1,40}), the iterative way[.]?", sentence.text, re.I)
+    if not subject:
+        return None
+    addition = []
+    multiplication = []
+    nested = None
+    for i, (ref, s) in enumerate(lines):
+        phrase = s.text.casefold()
+        if re.search(r"\b(?:not|never|wrong|incorrect|might|perhaps)\b", phrase):
+            continue
+        if "law of addition" in phrase and "sequential" in phrase:
+            addition.append(ref)
+        if "law of multiplication" not in phrase:
+            continue
+        multiplication.append(ref)
+        if "nested" in phrase:
+            nested = ref
+        if i + 1 < len(lines) and lines[i + 1][1].start_s - s.start_s <= 12:
+            following, detail = lines[i + 1]
+            if re.search(r"\bnested loops\b", detail.text, re.I) and not re.search(
+                r"\b(?:not|never|wrong|incorrect|might|perhaps)\b", detail.text, re.I
+            ):
+                nested = following
+    if len(addition) != 1 or len(multiplication) != 1:
+        return None
+    rules = (
+        f"It explains the law of addition for sequential steps [{refs[addition[0]]}] "
+        f"and the law of multiplication [{refs[multiplication[0]]}]"
+    )
+    if nested:
+        rules += " for nested loops" + (f" [{refs[nested]}]" if nested != multiplication[0] else "")
+    heading = re.compile(
+        rf"^(?P<lead>[^.\n\[]*\bexamples?\b[^.\n\[]*) \[{re.escape(refs[intro])}\], "
+        rf"which corresponds to the chapter on \[{re.escape(boundary)}\] {re.escape(title)}\.?$",
+        re.I,
+    )
+
+    def correct(text: str) -> str:
+        match = heading.fullmatch(text.strip())
+        if not match:
+            return text
+        return (
+            f"{match['lead']} [{refs[intro]}]. The first example computes {subject[1]} "
+            f"iteratively [{refs[worked]}]. The next section covers {title.lower()} [{boundary}]. "
+            f"{rules}."
+        )
+
+    return correct
 
 
 def navigation_cue(
@@ -133,6 +276,8 @@ def navigation_cue(
     passages: Sequence[Passage],
     outline: Outline | None,
     refs: Mapping[str, str],
+    *,
+    checks: list[_Check] | None = None,
 ) -> str:
     """Distinguish the section being asked about from earlier examples and recaps."""
     final = asks_for_final_introduction(question)
@@ -201,6 +346,12 @@ def navigation_cue(
             "the final lesson, including any challenge and how to address it."
         )
         cue += _review(lines, chapter.title)
+        if (
+            checks is not None
+            and section
+            and (check := _recap_check(lines, refs[f"C{target + 1}"], refs))
+        ):
+            checks.append(check)
     elif asks_for_introduction(question):
         cue = (
             f"focus on the new subject{section}. Skip the prior recap. Give the motivating "
@@ -222,6 +373,24 @@ def navigation_cue(
         )
         if section and target and f"C{target}" in refs:
             cue += f" Check the continuation in C{target} and the transition{section}."
+            if outline and chapter:
+                previous = outline.chapters[target - 1]
+                earlier = [
+                    (ref, s)
+                    for i, s in enumerate((s for p in passages for s in p.sentences), 1)
+                    if (ref := f"S{i}") in refs and previous.start_s <= s.start_s < previous.end_s
+                ]
+                if example := _following_example(question, earlier):
+                    cue += (
+                        f" Check {example[0][0]} through {example[1][0]} "
+                        "for the immediate worked example."
+                    )
+                    if checks is not None and (
+                        check := _transition_check(
+                            example, lines, chapter.title, refs[f"C{target + 1}"], refs
+                        )
+                    ):
+                        checks.append(check)
             if rules := _rules(lines):
                 cue += " " + rules
         else:

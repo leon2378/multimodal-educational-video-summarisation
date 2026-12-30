@@ -346,3 +346,100 @@ def test_formula_link_needs_the_named_rule_and_matching_math_on_its_slide() -> N
     latex = reply.replace("Mathematically,", "This is expressed as").replace("O(", r"\mathcal{O}(")
     assert "[00:30]" in _answer(question, latex, intro, b)
     assert "[00:15]" in _answer(question, latex, _excerpt(15, "Another rule."), b)
+
+
+_STEP = "How do a smaller increment and a larger epsilon affect speed and accuracy?"
+_TRADEOFF = _excerpt(
+    14,
+    "You can get more accurate answers if your step size is really, really small.",
+    "If you increment by 0.001, your program will be a lot slower.",
+    "A bigger epsilon sacrifices accuracy but finds a solution faster.",
+    slide="decreasing increment size → slower program\n→ less accurate answer",
+)
+
+
+def test_spoken_tradeoff_resolves_conflicting_accuracy_claims() -> None:
+    reply = (
+        "A smaller increment or a decreasing increment size results in a slower program "
+        "and a less accurate answer [S2], but you can get more accurate answers [S1].\n\n"
+        "A larger epsilon sacrifices accuracy but is faster [S3]."
+    )
+    result = _answer(_STEP, reply, _TRADEOFF)
+    assert "less accurate" not in result
+    assert "more accurate" in result
+    assert "[00:14]" in result
+    assert "slower" in result
+    assert "[00:15]" in result
+    assert result.endswith("A larger epsilon sacrifices accuracy but is faster [00:16].")
+
+
+def test_accuracy_correction_requires_the_matching_step_and_citation() -> None:
+    reply = "A smaller step size leads to less accurate results [S2]."
+    assert "less accurate" not in _answer(_STEP, reply, _TRADEOFF)
+    for other in (
+        "A larger epsilon leads to less accurate results [S2].",
+        "The slide says a smaller step size leads to less accurate results [S2].",
+        "A smaller step size leads to less accurate results [S3].",
+        "A smaller step size does not lead to less accurate results [S2].",
+        "A smaller step size is slower, but a larger epsilon gives less accurate results [S2].",
+        "A smaller step size leads to less accurate results [S2] [S3].",
+    ):
+        assert "less accurate" in _answer(_STEP, other, _TRADEOFF)
+    conflict = _excerpt(30, "A smaller step size gives less accurate results.")
+    assert "less accurate" in _answer(_STEP, reply, _TRADEOFF, conflict)
+    assert "less accurate" in _answer(_STEP, reply, _excerpt(14, "A different example.", "Slower."))
+
+
+_BOUNDS = "Why can't repeated halving find the cube root of 0.25 with the original bounds?"
+_SETUP = _excerpt(
+    20,
+    "For the cube root the low boundary is 0 and the high boundary is the cube.",
+    slide="low = 0\nhigh = cube\nguess = (high + low)/2.0",
+)
+_EXAMPLE = _excerpt(
+    40,
+    "Let's find the cube root of 0 .25.",
+    "My low is this one and my high is this one.",
+    "We never find it because the root of 0 .25 lies outside the boundary.",
+)
+
+
+def test_bounds_come_from_the_algorithm_and_worked_input() -> None:
+    reply = (
+        "The initial boundaries are set with `low` at `0` and `high` at `1` [S3]. "
+        "The root falls outside that initial `0` and `1` boundary [S4]. "
+        "Each step halves the range [S4]."
+    )
+    result = _answer(_BOUNDS, reply, _SETUP, _EXAMPLE)
+    assert "`1`" not in result
+    assert result.count("0.25") == 2
+    assert "[00:20]" in result
+    assert "[00:42]" in result
+    assert result.endswith("Each step halves the range [00:42].")
+    interval = "The original interval is [0, 1] [S3]."
+    fixed = _answer(_BOUNDS, interval, _SETUP, _EXAMPLE)
+    assert "[0, 0.25]" in fixed
+    assert "[00:20]" in fixed
+
+
+def test_bounds_correction_needs_verified_evidence_and_preserves_other_ranges() -> None:
+    claim = "The original interval is [0, 1] [S3]."
+    changed = _SETUP.model_copy(update={"slide": None})
+    assert "[0, 1]" in _answer(_BOUNDS, claim, changed, _EXAMPLE)
+    assert "[0, 1]" in _answer(_BOUNDS.replace("0.25", "0.75"), claim, _SETUP, _EXAMPLE)
+    assert "[0, 1]" in _answer(_BOUNDS, claim, _SETUP, _excerpt(40, "Another case.", "Look."))
+    contradictory = _excerpt(60, "The cube root starts with low at 0 and high at 1.")
+    assert "[0, 1]" in _answer(_BOUNDS, claim, _SETUP, _EXAMPLE, contradictory)
+    different = _excerpt(
+        40, "Find the cube root of 0.25.", "The root of 0.9 is outside the bounds."
+    )
+    assert "[0, 1]" in _answer(_BOUNDS, claim, _SETUP, different)
+    for other in (
+        "The graph shows an axis from [0, 1] [S3].",
+        "The original interval is not [0, 1] [S3].",
+        "If the original interval were [0, 1] [S3], the root would be inside.",
+        "The original interval is [0, 1] [S5].",
+        "The original interval is [0, 1] [S3] [S5].",
+        "The original interval for 2 is [0, 1] [S3].",
+    ):
+        assert "[0, 1]" in _answer(_BOUNDS, other, _SETUP, _EXAMPLE, _excerpt(51, "A graph."))

@@ -16,6 +16,7 @@ from lecture_llm.qa_claims import LINKS as _LINKS
 from lecture_llm.qa_claims import TIME as _TIME
 from lecture_llm.qa_claims import Check as _Check
 from lecture_llm.qa_claims import claim_checks
+from lecture_llm.qa_completeness import completeness_checks
 from lecture_llm.qa_focus import SHELL, ReadingChecks, ShortList, Spelling
 
 _MAX_ANSWER = 4096
@@ -70,14 +71,22 @@ def _list_answer(
         return answer
     if any(answer[a.end() : b.start()].strip() for a, b in pairwise(bullets)):
         return answer
+    unclear = groups[items.repeated]
     phrases = []
+    quoted = False
     for bullet in bullets:
         phrase = bullet[1].replace(source, "").strip(" .")
         if source not in bullet[1] or "\n\n" in answer[bullets[0].start() : bullet.start()]:
             return answer
         phrase = re.sub(r" *\(uncertain[^()]*\)$", "", phrase, flags=re.I)
-        phrases.append(phrase.strip(" `*.").lower())
-    unclear = groups[items.repeated]
+        phrase = " ".join(phrase.strip(" `*.").lower().split())
+        # The model can give the first word as a bullet and quote the entire
+        # transcribed phrase in parentheses, with both links to the same line.
+        first = unclear.rsplit(" ", 1)[0].lower()
+        if phrase.replace(" )", ")") == f'{first} ("{unclear.lower()}")':
+            phrase = unclear.lower()
+            quoted = True
+        phrases.append(phrase)
     if (
         unclear.lower() not in phrases
         or " ".join(phrases).replace(" and ", " ") != " ".join(groups).lower()
@@ -90,16 +99,32 @@ def _list_answer(
     # the full requested count. Keep a tentative interpretation, if given.
     if len(bullets) == len(groups):
         if not re.fullmatch(
-            r"(?i)the lecturer (?:attributes|lists|names) the following [^\n\[]+:\s*",
+            r"(?i)the (?:lecturer (?:attributes|lists|names) the following |"
+            r"(?:\w+ ){1,4}(?:operations|actions|items|primitives)\b)[^\n\[]*:\s*",
             before,
         ):
             return answer
         if slide := _slide_list(items, passages, refs):
             return f"The list on the slide reads “{slide}” {source}." + after
+        explanation = "It may contain two separate actions."
+        if (
+            quoted
+            and unclear.lower() == "read right"
+            and any(
+                any(
+                    s.text == items.line and format_timestamp(s.start_s) == refs[items.ref]
+                    for s in p.sentences
+                )
+                and any(re.search(r"\bwrite\b", s.text, re.I) for s in p.sentences)
+                for p in passages
+            )
+        ):
+            # This is a possible reading of the sound, not a confirmed sixth item.
+            explanation = "One possible reading is “read” and “write”, but the split is uncertain."
         heading = (
             f"The lecturer gives a count of {len(groups) + 1} [{refs[items.intro]}]. "
             f"The transcript groups the words into {len(groups)} phrases. "
-            f"“{unclear}” is ambiguous {source}.\n\n"
+            f"“{unclear}” is ambiguous {source}. {explanation}\n\n"
         )
         # Retain separate findings even if they cite the same speech.
         if re.match(r"\s*Comparing the \w+ listed,", after, re.I):
@@ -393,6 +418,8 @@ async def validate_answer(
 ) -> AsyncIterator[str]:
     """Stream supported claims as they finish. Only an ambiguous list needs the full reply."""
     validators = claim_checks(question, passages, refs)
+    validators.extend(completeness_checks(question, passages))
+    validators.extend(checks.navigation)
     check: _Check | None = None
     whole = False
     if (items := checks.short_list) and items.repeated is not None:
@@ -415,10 +442,20 @@ async def validate_answer(
             yield delta
         return
 
+    sorted_search = re.search(r"\bsorted list\b", question, re.I) and re.search(
+        r"\blinear search\b", question, re.I
+    )
+
     def validate(part: str) -> str:
+        # A missing target is an input to the search, not a negation of the claim.
+        claim = (
+            re.sub(r"\b(?:element|target) is not there\b", "target is absent", part, flags=re.I)
+            if sorted_search
+            else part
+        )
         if (
             "](" in part
-            or _NEGATED.search(part)
+            or _NEGATED.search(claim)
             or (not whole and _CAUTION.search(re.sub(r'`"[\w]+"`', "", part)))
             or (whole and not re.search(_TIME, part))
         ):

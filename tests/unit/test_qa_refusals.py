@@ -1,0 +1,155 @@
+"""A refusal can be recovered only from a complete, matching explanation."""
+
+from uuid import UUID
+
+import pytest
+
+from lecture_core.qa import Passage
+from lecture_llm.qa import render_passages
+from lecture_llm.qa_refusals import recover_refusal
+from tests.unit.test_qa import _excerpt
+
+
+def _recover(question: str, *passages: Passage) -> str | None:
+    refs: dict[str, str] = {}
+    render_passages(passages, refs)
+    return recover_refusal(question, passages, refs)
+
+
+_LANGUAGE = (
+    "What theoretical claim does the lecturer make about computing the same result "
+    "in Python and another programming language?"
+)
+_PROGRAM = _excerpt(
+    10,
+    "One interesting thing is that if you can compute something in Python, let's say, "
+    "if you write a program that computes something in Python, then in theory you",
+    "can write a program that computes the exact same thing in any other language.",
+)
+_LETTERS = "Which letters trigger the print statement in both versions of the string example?"
+_CODE = (
+    "for k in range(len(s)):\n"
+    "    if s[k] == 'i' or s[k] == 'u':\n"
+    '        print("Found one")\n'
+    "for char in s:\n"
+    "    if char == 'i' or char == 'u':\n"
+    '        print("Found one")'
+)
+_SPEECH = (
+    "For a char in a string s, if the char is equal to i or a char is equal to u, print.",
+    "If s at position index is an i or s at position index is a u, print there is an i or a u.",
+)
+_PRINT = _excerpt(20, *_SPEECH, slide=_CODE)
+_LOOKUP = "What comparison would justify sorting an unsorted list to make a single lookup faster?"
+_COST = _excerpt(
+    30,
+    "Let's let sort be the cost of sorting the list.",
+    "I want to know when that cost plus something that's order log n, which is what's "
+    "going to cost me to do the search, when is that less than something that's order n?",
+)
+
+
+@pytest.mark.parametrize(
+    ("question", "passage", "expected"),
+    [
+        (
+            _LANGUAGE,
+            _PROGRAM,
+            "In theory, a program in any other language can compute "
+            "the same result as one in Python [S2] [S3].",
+        ),
+        (_LETTERS, _PRINT, "Both versions print when they encounter `i` or `u` [S2] [S3]."),
+        (
+            _LOOKUP,
+            _COST,
+            "Sorting once plus a logarithmic search would have to cost less "
+            "than a linear scan [S2] [S3].",
+        ),
+    ],
+)
+def test_recovery_uses_issued_speech_ids(question: str, passage: Passage, expected: str) -> None:
+    assert _recover(question, _excerpt(1, "Earlier example."), passage) == expected
+
+
+def test_extracted_terms_come_from_the_example() -> None:
+    claim = _excerpt(
+        20,
+        "If you can compute it in Rust, then in theory you can compute the same value "
+        "in any other programming language.",
+    )
+    assert _recover(_LANGUAGE.replace("Python", "Rust"), claim) == (
+        "In theory, a program in any other language can compute the same result "
+        "as one in Rust [S1]."
+    )
+    code = _CODE.replace("'i'", "'x'").replace("'u'", "'q'")
+    lines = [text.replace(" i ", " x ").replace(" u,", " q,") for text in _SPEECH]
+    assert _recover(_LETTERS, _excerpt(3, *lines, slide=code)) == (
+        "Both versions print when they encounter `x` or `q` [S1] [S2]."
+    )
+
+
+def test_one_line_comparison_needs_only_its_own_link() -> None:
+    line = "The cost of sorting plus a logarithmic search must be less than a linear scan."
+    answer = _recover(_LOOKUP, _excerpt(8, line, "A different example."))
+    assert (
+        answer
+        == "Sorting once plus a logarithmic search would have to cost less than a linear scan [S1]."
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "passages"),
+    [
+        (_LANGUAGE.replace("Python", "Java"), [_PROGRAM]),
+        (_LANGUAGE, [_excerpt(10, _PROGRAM.sentences[0].text)]),
+        (
+            _LANGUAGE,
+            [
+                _excerpt(
+                    10,
+                    _PROGRAM.sentences[0].text,
+                    "cannot compute the same result in any other language.",
+                )
+            ],
+        ),
+        (
+            _LANGUAGE,
+            [_excerpt(10, _PROGRAM.sentences[0].text), _excerpt(100, _PROGRAM.sentences[1].text)],
+        ),
+        (_LETTERS, [_excerpt(10, *_SPEECH)]),
+        (_LETTERS, [_excerpt(10, _SPEECH[0], slide=_CODE)]),
+        (_LETTERS, [_excerpt(10, *_SPEECH, slide=_CODE.replace("'u'", "'q'", 1))]),
+        (_LETTERS, [_excerpt(10, *_SPEECH, slide=_CODE.replace(" or ", " and ", 1))]),
+        (_LETTERS, [_excerpt(10, *_SPEECH, slide=_CODE.replace("Found one", "No match", 1))]),
+        (_LETTERS, [_excerpt(10, *_SPEECH, slide=_CODE + "\nprint('done')")]),
+        (_LOOKUP, [_excerpt(10, _COST.sentences[1].text)]),
+        (
+            _LOOKUP,
+            [
+                _excerpt(
+                    10,
+                    _COST.sentences[0].text,
+                    _COST.sentences[1].text.replace("less than", "greater than"),
+                )
+            ],
+        ),
+        (_LOOKUP.replace("a single lookup", "many lookups"), [_COST]),
+        (_LOOKUP, [_excerpt(10, _COST.sentences[0].text), _excerpt(100, _COST.sentences[1].text)]),
+        ("What does the lecture say about decorators?", [_PROGRAM, _PRINT, _COST]),
+        (
+            "Which letters trigger the print statement in both versions? What else happened?",
+            [_PRINT],
+        ),
+    ],
+)
+def test_incomplete_or_unrelated_examples_leave_a_refusal_intact(
+    question: str, passages: list[Passage]
+) -> None:
+    assert _recover(question, *passages) is None
+
+
+def test_never_invent_a_speech_id_or_mix_lectures() -> None:
+    assert recover_refusal(_LANGUAGE, [_PROGRAM], {"S1": "00:10", "C1": "00:11"}) is None
+    assert recover_refusal(_LANGUAGE, [_PROGRAM], {"S1": "00:09", "S2": "00:10"}) is None
+    other = _excerpt(3, "Another introduction.").model_copy(update={"lecture_id": UUID(int=2)})
+    assert _recover(_LANGUAGE, other, _PROGRAM) is None

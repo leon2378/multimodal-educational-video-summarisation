@@ -69,8 +69,10 @@ def _navigation_positions(
             if i < end
         ]
     if asks_after_completion(query) and outline.is_closing_review(target):
+        # A chapter may already start with the spoken recap. Keep its opening,
+        # the lesson in the middle and the end before adding a second lead-in.
         return [
-            i for i in (first + 1, first + size // 2, end - 2, end - 1, first) if first <= i < end
+            i for i in (first, first + size // 2, end - 2, end - 1, first + 1) if first <= i < end
         ]
     if asks_for_closing_topic(query):
         if re.search(r"\brevisits?\b", query, re.I):

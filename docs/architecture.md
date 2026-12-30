@@ -263,7 +263,7 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    find "the last topic": for that question it returned the introduction, which previews the
    whole lecture, and the answer cited its first seconds. Nor can six passages cover a whole
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
-   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v12.md)
+   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v13.md)
    gives the model these instructions.
 
    - Use only the passages and outline. Say when the evidence cannot answer the question.
@@ -285,7 +285,14 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    procedures and named transitions. A repeated word in a short list with one
    fewer group than requested can signal a transcription error. The transcript
    stays intact and the model must flag an inferred split as uncertain. Quoted
-   code in slide text keeps its literal quotation marks. Refusals stay uncited.
+   code in slide text keeps its literal quotation marks. The
+   [refusal check](../packages/llm/src/lecture_llm/qa_refusals.py) looks for a
+   complete explanation in the fitted passages. It can point to the matching
+   speech before generation and recover a standalone refusal from those same
+   lines. It handles equivalent computations, two print conditions with
+   matching code and speech, and a single lookup cost comparison. Other
+   refusals stay uncited. Only a possible refusal with a supported alternative
+   needs buffering until the end of the reply.
    [Procedural cues](../packages/llm/src/lecture_llm/qa_steps.py) point to an
    initial assignment, both branches of a lookup, the return path of a transfer
    or earlier names for the same procedure. They can look back up to four speech
@@ -324,10 +331,18 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    link next to a supported procedure, drop an unsupported comparison after a
    complete list, and prefer explicit positions over a pointing demonstration.
    They also check a formula against its named rule, successive numerical changes,
-   midpoint calculations and pass counts. No supplied code is executed.
+   midpoint calculations and pass counts. For bisection they check the original
+   interval against the code and the input in the spoken example. For step size
+   they distinguish the spoken accuracy trade-off from a change in tolerance.
+   [Walkthrough checks](../packages/llm/src/lecture_llm/qa_completeness.py) can
+   restore an accumulator's initial value and return, distinguish a disk count
+   from a disk size, and link a nested-loop calculation to the worked example.
+   Navigation checks can replace a chapter boundary with a spoken recap and
+   expand a bare chapter title when the immediate example and later rules are
+   present. No supplied code is executed.
    These heuristics cannot establish support for arbitrary claims.
 
-   Only a matching ambiguous list needs the complete answer. Other applicable
+   A matching ambiguous list also needs the complete answer. Other applicable
    checks process a sentence or line at a time. This can delay the first visible
    text to the end of a sentence, including the entire reply for a short answer.
    A pending unit over 4,096 characters or a code fence switches the rest of the

@@ -11,6 +11,7 @@ from lecture_core.notes import Chapter
 from lecture_core.qa import Outline
 from lecture_rag.index import Hit
 from tests.unit.test_qa import LECTURE, _excerpt, _lecture_prompt
+from tests.unit.test_qa_validation import _answer
 
 _TIMELINE = [(str(i), i * 20.0) for i in range(15)]
 
@@ -69,6 +70,98 @@ def test_transition_keeps_the_immediate_example_and_later_complementary_rules() 
     assert cue.index("S4") < cue.index("S5") < cue.index("S6") < cue.index("S7")
     assert "factorial" not in cue
     assert "multiplication" not in cue
+
+
+def test_transition_anchors_the_spoken_example_before_the_following_chapter() -> None:
+    q = "What does the lecture move on to right after explaining Big O notation?"
+    outline = _outline("Overview", "Big O notation", "Growth classes")
+    earlier = _excerpt(10, "Here is a piece of code.", "A previous example.")
+    transition = _excerpt(
+        140,
+        "It's called Big O notation.",
+        "Let's look at some examples.",
+        "Here's a piece of code you've seen before.",
+        "Computing factorial, the iterative way.",
+    )
+    rules = _excerpt(
+        205,
+        "The law of addition applies to sequential steps.",
+        "The law of multiplication applies to nested steps.",
+    )
+    cue = _lecture_prompt(q, [rules, earlier, transition], outline).split("</question>")[1]
+    assert cue.index("S4") < cue.index("S6") < cue.index("S7") < cue.index("S8")
+    assert "S1" not in cue
+    assert "factorial" not in cue
+    distant = _excerpt(120, "It's called Big O notation.")
+    preview = _excerpt(180, "Let's look at some examples.", "Here is a piece of code.", "Loop.")
+    cue = _lecture_prompt(q, [distant, preview, rules], outline).split("</question>")[1]
+    assert "S2" not in cue
+
+
+def test_review_follows_the_named_lesson_and_keeps_the_opening_passage() -> None:
+    q = "What does the lecturer discuss after finishing the cost analysis?"
+    outline = _outline("Opening", "Costs", "Course review and computational thinking")
+    assert context_ids(q, ["1"], _TIMELINE, outline)[0] == "10"
+    intro = _excerpt(201, "What have we seen?", "We learned computational modes of thinking.")
+    topic = _excerpt(241, "Here are the three aspects of computational thinking.")
+    ending = _excerpt(280, "How difficult is this problem?", "We want you to solve it recursively.")
+    cue = _lecture_prompt(q, [topic, ending, intro], outline).split("</question>")[1]
+    assert cue.index("S1") < cue.index("S3") < cue.index("S4") < cue.index("S5")
+    assert "S2" not in cue
+
+
+def test_chapter_only_transition_includes_the_example_and_both_rules() -> None:
+    q = "What does the lecture move on to after explaining growth rates?"
+    outline = _outline("Growth rates", "Combining costs")
+    example = _excerpt(
+        50,
+        "These are the growth rates.",
+        "Now we'll see examples of these rates.",
+        "Here's a piece of code.",
+        "Computing a sum, the iterative way.",
+    )
+    laws = _excerpt(
+        120,
+        "The law of addition is for sequential steps.",
+        "The law of multiplication applies to nested loops.",
+    )
+    reply = (
+        "The lecturer moves on to examples [S2], which corresponds to the chapter on "
+        "[C2] Combining costs."
+    )
+    answer = _answer(q, reply, example, laws, outline=outline)
+    assert "sum" in answer
+    assert "[00:53]" in answer
+    assert "sequential" in answer
+    assert "[02:00]" in answer
+    assert "nested" in answer
+    assert "[02:01]" in answer
+    assert "sum" not in _answer(q, reply, example, outline=outline)
+    assert "sum" not in _answer(q, reply.replace("[S2]", "[S1]"), example, laws, outline=outline)
+    different = reply.replace("Combining costs", "Other topic")
+    assert "sum" not in _answer(q, different, example, laws, outline=outline)
+
+
+def test_recap_uses_its_own_speech_instead_of_a_chapter_boundary() -> None:
+    q = "What does the lecturer discuss after finishing the cost analysis?"
+    outline = _outline("Examples", "Course review")
+    review = _excerpt(
+        100,
+        "That wraps up the cost calculation.",
+        "What have we seen?",
+        "We have used data structures.",
+        "We also looked at iteration and recursion.",
+    )
+    reply = (
+        "The lecturer reviews the core concepts [C2]. "
+        "The recap covers data structures, iteration and recursion [C2]."
+    )
+    answer = _answer(q, reply, review, outline=outline)
+    assert "[01:41]" in answer
+    assert "[01:42] [01:43]" in answer
+    assert "[01:40]" not in answer
+    assert "[01:40]" in _answer(q, reply.replace("iteration", "graphs"), review, outline=outline)
+    assert "[01:40]" in _answer(q, reply, _excerpt(100, "Something else."), outline=outline)
 
 
 def test_navigation_does_not_pair_distinct_chapters_or_distant_continuations() -> None:
@@ -220,7 +313,7 @@ def test_completed_topic_can_lead_to_a_closing_review_beyond_the_first_passage()
     q = "What does the lecturer discuss after finishing the performance analysis?"
     outline = _outline("Opening", "Costs", "Course review")
     assert outline.navigation_chapter(q) == 2
-    assert context_ids(q, ["10"], _TIMELINE, outline) == ["11", "12", "13", "14"]
+    assert context_ids(q, ["10"], _TIMELINE, outline) == ["12", "13", "14", "11"]
     assert _outline("Opening", "Costs", "More examples").navigation_chapter(q) is None
     assert outline.navigation_chapter("What happens after finishing the first pass?") is None
     p = _excerpt(220, "What did we learn?", "The final strategy is to decompose.")

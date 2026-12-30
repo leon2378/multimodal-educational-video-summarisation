@@ -1,7 +1,7 @@
 """Question-specific reading cues. Only issued IDs and counts may enter instructions."""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -377,6 +377,7 @@ class ReadingChecks:
     prompt: str
     short_list: ShortList | None
     spelling: Spelling | None
+    navigation: list[Callable[[str], str]]
 
 
 def reading_checks(
@@ -403,9 +404,11 @@ def reading_checks(
         checks.append(_walkthrough(question, passages, blocks))
     if asks_for_setup(question):
         checks.append(_setup(question, blocks))
-    checks.append(navigation_cue(question, passages, outline, refs))
+    navigation: list[Callable[[str], str]] = []
+    checks.append(navigation_cue(question, passages, outline, refs, checks=navigation))
     return ReadingChecks(
         " ".join(check for check in checks if check),
         items if isinstance(items, ShortList) else None,
         code if isinstance(code, Spelling) else None,
+        navigation,
     )

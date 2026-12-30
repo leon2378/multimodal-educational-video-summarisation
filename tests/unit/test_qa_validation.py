@@ -7,13 +7,13 @@ import pytest
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
 
-from lecture_core.qa import Passage
+from lecture_core.qa import Outline, Passage
 from lecture_llm.agents import Usage
 from tests.unit.fakes import FakeQA
 from tests.unit.test_qa import _answerer, _excerpt
 
 
-def _answer(question: str, reply: str, *evidence: Passage) -> str:
+def _answer(question: str, reply: str, *evidence: Passage, outline: Outline | None = None) -> str:
     class Replay(FakeQA):
         async def _answer(
             self, messages: list[ModelMessage], info: AgentInfo
@@ -23,7 +23,7 @@ def _answer(question: str, reply: str, *evidence: Passage) -> str:
 
     async def collect() -> str:
         usage = Usage()
-        stream = _answerer(Replay()).stream_answer(question, evidence, [], usage)
+        stream = _answerer(Replay()).stream_answer(question, evidence, [], usage, outline)
         answer = "".join([part async for part in stream])
         assert usage.requests == 1
         return answer
@@ -71,6 +71,90 @@ def test_heading_cannot_claim_more_distinct_items_than_the_bullets() -> None:
     assert "tap out” is ambiguous" in answer
     assert answer.endswith("Sit still [01:01]")
     assert "following five" not in answer
+
+
+def test_short_list_with_a_quoted_transcription_is_not_presented_as_complete() -> None:
+    reply = (
+        "The six primitive operations attributed to the tape example are:\n"
+        "* Move left [S2]\n* Move right [S2]\n"
+        '* Read [S2] ("read right" [S2])\n* Scan [S2]\n* Do nothing [S2]'
+    )
+    result = _answer(_ACTIONS, reply, _TAPE)
+    assert "count of 6 [00:45]" in result
+    assert "5 phrases" in result
+    assert "“read right” is ambiguous [00:46]" in result
+    assert "six primitive operations attributed" not in result
+    assert "write" not in result
+    assert "Do nothing [00:46]" in result
+    assert "Scan [00:46]" in result
+    # A real spoken list with individual items still needs no repair.
+    clear = _excerpt(
+        45, "The six primitives are", "Move left, move right, read, write, scan, and do nothing."
+    )
+    assert _answer(_ACTIONS, reply, clear) == reply.replace("[S2]", "[00:46]")
+    # A sound-alike in the same passage can suggest a reading without proving it.
+    related = _excerpt(
+        45, "The six primitives are", _TAPE.sentences[1].text, "You can write a program."
+    )
+    inferred = _answer(_ACTIONS, reply, related).lower()
+    assert "read right" in inferred
+    assert "write" in inferred
+    assert "uncertain" in inferred
+    assert "write" not in _answer(_ACTIONS, reply, _TAPE, _excerpt(145, "Write a program."))
+
+
+def test_partial_list_repair_preserves_unrelated_explanations_and_unknown_annotations() -> None:
+    p = _excerpt(45, *(s.text for s in _TAPE.sentences), "These commands act on a tape.")
+    reply = (
+        "The six actions are:\n- Move left [S2]\n- Move right [S2]\n"
+        '- Read [S2] ("read right" [S2])\n- Scan [S2]\n- Do nothing [S2]\n\n'
+        "These commands act on a tape [S3]."
+    )
+    assert _answer(_ACTIONS, reply, p).endswith("These commands act on a tape [00:47].")
+    different = reply.replace('"read right"', '"read the right cell"')
+    assert _answer(_ACTIONS, different, p) == different.replace("[S2]", "[00:46]").replace(
+        "[S3]", "[00:47]"
+    )
+
+
+def test_only_standalone_refusals_can_be_recovered_from_fitted_speech() -> None:
+    question = "What theoretical claim is made about the same result in Rust and another language?"
+    evidence = _excerpt(
+        50,
+        "If you can compute it in Rust, in theory you",
+        "can compute the same result in any other language.",
+    )
+    refusal = "I couldn't find anything about that in this lecture."
+    answer = _answer(question, refusal, evidence)
+    assert "Rust" in answer
+    assert "any other language" in answer
+    assert "[00:50] [00:51]" in answer
+    assert _answer(question, "The evidence cannot answer the question.", evidence) == answer
+    for text in (refusal + " A separate claim.", refusal + " [S1]", ">" + refusal):
+        assert _answer(question, text, evidence) == text.replace("[S1]", "[00:50]")
+    assert _answer(question, refusal, _excerpt(60, "A different topic.")) == refusal
+    assert _answer(question, refusal, evidence.model_copy(update={"label": "L1"})) == refusal
+
+
+def test_refusal_prefix_does_not_buffer_an_ordinary_stream() -> None:
+    from lecture_llm.qa import _recover_refusals
+
+    async def exercise() -> None:
+        advanced = False
+
+        async def source() -> AsyncIterator[str]:
+            nonlocal advanced
+            yield "The "
+            yield "example"
+            advanced = True
+            yield " applies here."
+
+        stream = _recover_refusals(source(), "A supported answer [S1].")
+        assert await anext(stream) == "The example"
+        assert not advanced
+        assert await anext(stream) == " applies here."
+
+    asyncio.run(exercise())
 
 
 def test_list_repair_is_local_and_requires_corroboration_for_a_split() -> None:

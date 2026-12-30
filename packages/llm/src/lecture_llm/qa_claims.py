@@ -423,6 +423,130 @@ def _passes(question: str, passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _step_accuracy(question: str, passages: Sequence[Passage]) -> Check | None:
+    """Separate the effects of smaller steps and a looser tolerance."""
+    if not re.search(r"\b(?:step size|increment)\b", question, re.I) or not re.search(
+        r"\b(?:accuracy|accurate)\b", question, re.I
+    ):
+        return None
+    smaller = r"\b(?:small(?:er)?|decreasing|reducing) (?:the )?(?:increment|step size)\b"
+    pairs = set()
+    for p in passages:
+        for i, line in enumerate(p.sentences):
+            if re.search(smaller, line.text, re.I) and re.search(
+                r"\b(?:less accurate|lower accuracy|reduces accuracy)\b", line.text, re.I
+            ):
+                return None
+            if (
+                _disputed(line.text)
+                or not re.search(r"\bmore accurate\b", line.text, re.I)
+                or not re.search(
+                    rf"{smaller}|\b(?:increment|step size)\b.*\bsmall(?:er)?\b", line.text, re.I
+                )
+            ):
+                continue
+            for speed in p.sentences[i : i + 2]:
+                if (
+                    speed.start_s - line.start_s <= 12
+                    and not _disputed(speed.text)
+                    and re.search(r"\bslower\b", speed.text, re.I)
+                    and not re.search(r"\b(?:epsilon|tolerance)\b", speed.text, re.I)
+                ):
+                    pairs.add((_link(line), _link(speed)))
+    if len(pairs) != 1:
+        return None
+    accuracy, slower = pairs.pop()
+    wrong = re.compile(
+        rf"\bless accurate (?:answers?|results?|solutions?)({LINKS})"
+        rf"(?:, but (?:you can get|it gives) more accurate (?:answers?|results?|solutions?)"
+        rf" {re.escape(accuracy)})?",
+        re.I,
+    )
+
+    def correct(text: str) -> str:
+        if not (claim := wrong.search(text)):
+            return text
+        before = text[: claim.start()]
+        if (
+            not re.search(smaller, before, re.I)
+            or re.search(r"\b(?:epsilon|tolerance|slide|quote|if|could|would)\b", before, re.I)
+            or set(re.findall(TIME, claim[1])) - {accuracy, slower}
+            or before.count("`") % 2
+        ):
+            return text
+        links = f"{slower} and " if before.endswith("slower program and a ") else ""
+        if links:
+            before = before.removesuffix("and a ")
+        return f"{before}{links}more accurate results {accuracy}{text[claim.end() :]}"
+
+    return correct
+
+
+def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
+    """A diagram's scale is distinct from the initial interval set by the code."""
+    if not asks_for_setup(question):
+        return None
+    inputs = re.findall(r"\bcube root of `?(0\.\d{1,8})\b", question, re.I)
+    if len(inputs) != 1 or not float(inputs[0]):
+        return None
+    value = inputs[0]
+    example = re.compile(r"\broot of (0\.\d+)\b", re.I)
+    setups = set()
+    worked: set[str] = set()
+    for p in passages:
+        code = re.search(r"(?m)^\s*low\s*=\s*0\s+high\s*=\s*cube\s*$", _slide(p))
+        start = None
+        for i, line in enumerate(p.sentences):
+            if rule := re.search(r"\bcube root\b.*\blow\b.*\b0\b.*\bhigh\b(.*)", line.text, re.I):
+                if re.search(r"\b(?:1|one)\b", rule[1], re.I):
+                    return None
+                if code and not _disputed(line.text) and re.search(r"\bcube\b", rule[1], re.I):
+                    setups.add(_link(line))
+            text = re.sub(r"0 \.(\d)", r"0.\1", line.text)
+            if match := example.search(text):
+                if match[1] != value:
+                    start = None
+                elif start is None and not _disputed(text):
+                    start = i
+            if start is None or line.start_s - p.sentences[start].start_s > 40:
+                continue
+            # "I'll never find it because the root is outside..." is affirmative
+            # about the boundary. Check the clause after the reason marker.
+            if re.search(r"\broot\b.*\boutside\b.*\bbound", text, re.I) and not _disputed(
+                text.rsplit("because", 1)[-1]
+            ):
+                worked.update(_link(s) for s in p.sentences[start : i + 1])
+    if len(setups) != 1 or not worked:
+        return None
+    setup = setups.pop()
+    wrong = re.compile(
+        rf"(?P<bounds>`?high`? (?:at|is|=|to) `?1`?|"
+        rf"`?0`? (?:and|to) `?1`? bound(?:ary|aries|s)|"
+        rf"`?\[0,\s*1\]`?)(?P<links>{LINKS})",
+        re.I,
+    )
+
+    def correct(text: str) -> str:
+        if not (claim := wrong.search(text)) or not re.search(
+            r"\b(?:initial|original|boundar(?:y|ies)|bounds?|interval)\b", text, re.I
+        ):
+            return text
+        if re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I):
+            return text
+        if any(n != value for n in re.findall(r"\b(?:of|for) `?(\d+(?:\.\d+)?)\b", text, re.I)):
+            return text
+        links = set(re.findall(TIME, claim["links"]))
+        if not links or links - (worked | {setup}):
+            return text
+        bounds = claim["bounds"].replace("1", value)
+        evidence = f" {setup}"
+        if re.search(r"\boutside\b", text, re.I):
+            evidence += claim["links"].replace(f" {setup}", "")
+        return text[: claim.start()] + bounds + evidence + text[claim.end() :]
+
+    return correct
+
+
 def _midpoint(question: str, passages: Sequence[Passage]) -> Check | None:
     if not asks_for_setup(question) or not re.search(r"\b(?:guess|midpoint)\b", question, re.I):
         return None
@@ -551,10 +675,6 @@ def _worked_example(question: str, passages: Sequence[Passage]) -> Check | None:
         speech = r"\boperator, operand, operator\b"
         slide = r"""\b\d+(?:\.\d+)?\s*\+\s*["'][a-z]+["']\s*→\s*static semantic error"""
         error, replacement = "`operator, operand, operator`", "`operand, operator, operand`"
-    elif re.search(r"\b(?:stack|tower) of\b", question, re.I):
-        speech = r"\b(?:tower|stack) (?:of )?size (?:one|1)\b"
-        slide = r"\b(\w+)\(n\s*-\s*1,[^\n]+\n\s*\1\(1,[^\n]+\n\s*\1\(n\s*-\s*1,"
-        error, replacement = "bottom disk of size 1", "single remaining bottom disk"
     elif re.search(r"\b(?:phrase|string|palindrome)\b", question, re.I):
         speech = r"\bmutated string\b"
         slide = r"\b(\w+)\s*=\s*\1\.lower\(\)"
@@ -609,6 +729,8 @@ def claim_checks(
             _step_total(question, passages),
             _passes(question, passages),
             _loop_work(question, passages),
+            _step_accuracy(question, passages),
+            _root_bounds(question, passages),
             _midpoint(question, passages),
             _positions(question, passages),
             _worked_example(question, passages),
