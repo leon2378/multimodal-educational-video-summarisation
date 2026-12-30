@@ -8,7 +8,7 @@ import httpx
 import pytest
 from pydantic import JsonValue
 
-from lecture_api.demo import MANIFEST_KEY, Manifest, export
+from lecture_api.demo import MANIFEST_KEY, DemoLecture, Manifest, export, load
 from lecture_core.artifacts import (
     ArtifactEnvelope,
     StageSpec,
@@ -216,3 +216,50 @@ def test_export_refuses_a_video_that_doesnt_match_its_hash(tmp_path: Path) -> No
     ):
         export(api, FakeStore({}), tmp_path, api)
     assert not list(tmp_path.iterdir())
+
+
+def test_load_waits_for_the_second_cache_miss_before_an_explicit_retry() -> None:
+    titles = ["First", "Second"]
+    manifest = Manifest(
+        courses=[],
+        lectures=[
+            DemoLecture(
+                title=title,
+                filename="lecture.mp4",
+                content_type="video/mp4",
+                sha256=SHA256,
+                video=f"videos/{SHA256}.mp4",
+            )
+            for title in titles
+        ],
+    )
+    store = FakeStore({MANIFEST_KEY: manifest.model_dump_json().encode()})
+    status = dict.fromkeys(titles, "uploaded")
+    starts: list[tuple[str, bool]] = []
+    # A poll can observe the first failure while the other worker is still running.
+    second = iter(["processing", "failed"])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/courses":
+            return httpx.Response(200, json=[])
+        if path == "/v1/lectures":
+            return httpx.Response(200, json=[_lecture(t, status=status[t]) for t in titles])
+        title = path.split("/")[3]
+        if path.endswith("/process"):
+            cache_only = request.url.params.get("cache_only") == "true"
+            starts.append((title, cache_only))
+            status[title] = "processing" if cache_only else "ready"
+            return httpx.Response(202, json={})
+        if path.endswith("/runs"):
+            return httpx.Response(200, json=[{"error": "Cache-only processing stopped at probe"}])
+        if status[title] == "processing":
+            status[title] = "failed" if title == "First" else next(second)
+        return httpx.Response(200, json={"status": status[title]})
+
+    with httpx.Client(base_url="http://api", transport=httpx.MockTransport(respond)) as api:
+        with pytest.raises(RuntimeError, match="Cache-only processing stopped at probe"):
+            load(api, store, poll_s=0)
+        assert starts == [("First", True), ("Second", True)]
+        assert load(api, store, poll_s=0, allow_paid_processing=True) == titles
+        assert starts[2:] == [("First", False), ("Second", False)]

@@ -254,20 +254,27 @@ def load(
         print(f"Processing {entry.title}", flush=True)
     made = list(pending.values())
     deadline = time.monotonic() + timeout_s
+    failures: list[str] = []
     while pending:
         for lecture_id, title in list(pending.items()):
             status = json_body(api.get(f"/v1/lectures/{lecture_id}"))["status"]
             if status == "failed":
                 runs = json_body(api.get(f"/v1/lectures/{lecture_id}/runs"))
-                raise RuntimeError(f"{title} failed to process: {runs[0]['error']}")
-            if status == "ready":
+                # Let the rest of this batch finish before an explicit retry takes
+                # its status snapshot. Never start another run from the polling loop.
+                failures.append(f"{title} failed to process: {runs[0]['error']}")
+                del pending[lecture_id]
+            elif status == "ready":
                 print(f"Ready: {title}", flush=True)
                 del pending[lecture_id]
         if pending:
             if time.monotonic() > deadline:
                 titles = ", ".join(pending.values())
-                raise TimeoutError(f"Still processing after {timeout_s:.0f} s: {titles}")
+                message = f"Still processing after {timeout_s:.0f} s: {titles}"
+                raise TimeoutError("\n".join([*failures, message]))
             time.sleep(poll_s)
+    if failures:
+        raise RuntimeError("\n".join(failures))
     return made
 
 
