@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Literal
+from typing import Literal, Protocol
 
 from PIL import Image
 from pydantic import BaseModel, JsonValue
@@ -20,7 +20,7 @@ from pydantic import BaseModel, JsonValue
 from lecture_core.artifacts import file_sha256 as file_sha256
 from lecture_core.notes import StudyNotes
 from lecture_core.timeline import SlideDeck, SlideImage, SlideReading, Timeline, Transcript
-from lecture_llm.agents import ChapterNotes, LectureLLM, Overview, Usage
+from lecture_llm.agents import ChapterNotes, LectureLLM, Overview, Prompts, Usage
 from lecture_llm.telemetry import record_usage
 from lecture_perception import media
 from lecture_perception.asr import Transcriber
@@ -100,9 +100,19 @@ class NotesResult(BaseModel):
     dropped: list[str]
 
 
+PROBE = StageSpec("probe", "1")
+SAMPLE_RATE = 16_000
+AUDIO = StageSpec("audio", "1", params={"sample_rate": SAMPLE_RATE, "format": "flac"})
+NOTES = StageSpec("notes", "4")
+
+
+def timeline_spec(max_segment_s: float = 90.0) -> StageSpec:
+    return StageSpec("timeline", "2", params={"max_segment_s": max_segment_s})
+
+
 def probe(ctx: Context, video: Path, video_sha256: str) -> StageResult[media.MediaInfo]:
     return ctx.cache.run(
-        StageSpec("probe", "1"),
+        PROBE,
         {"video": video_sha256},
         media.MediaInfo,
         lambda _key: media.probe(video),
@@ -110,18 +120,15 @@ def probe(ctx: Context, video: Path, video_sha256: str) -> StageResult[media.Med
 
 
 def audio(ctx: Context, video: Path, video_sha256: str) -> StageResult[AudioArtifact]:
-    sample_rate = 16_000
-
     def compute(key: str) -> AudioArtifact:
-        data = media.extract_audio(video, sample_rate)
+        data = media.extract_audio(video, SAMPLE_RATE)
         audio_key = f"{files_prefix('audio', key)}/audio.flac"
         ctx.store.put_bytes(audio_key, data, "audio/flac")
         return AudioArtifact(
             key=audio_key, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data)
         )
 
-    spec = StageSpec("audio", "1", params={"sample_rate": sample_rate, "format": "flac"})
-    return ctx.cache.run(spec, {"video": video_sha256}, AudioArtifact, compute)
+    return ctx.cache.run(AUDIO, {"video": video_sha256}, AudioArtifact, compute)
 
 
 def transcription_spec(transcriber: Transcriber) -> StageSpec:
@@ -174,11 +181,18 @@ def slides(
                 images.append(image)
         return SlideDeck(slides=images, spans=detection.spans, slide_share=detection.slide_share)
 
+    return ctx.cache.run(slides_spec(config, fps), {"video": video_sha256}, SlideDeck, compute)
+
+
+def slides_spec(config: DetectorConfig, fps: float = 1.0) -> StageSpec:
     params = asdict(config)
     if not config.title_changes:
         del params["title_changes"]  # Preserve the original detector's cache keys.
-    spec = StageSpec("slides", "1", params={"fps": fps, **params})
-    return ctx.cache.run(spec, {"video": video_sha256}, SlideDeck, compute)
+    return StageSpec("slides", "1", params={"fps": fps, **params})
+
+
+def ocr_spec(ocr: SlideOCR) -> StageSpec:
+    return StageSpec("ocr", "2", model=ocr.model_id)
 
 
 def ocr_slides(ctx: Context, deck: StageResult[SlideDeck], ocr: SlideOCR) -> StageResult[DeckOcr]:
@@ -189,8 +203,7 @@ def ocr_slides(ctx: Context, deck: StageResult[SlideDeck], ocr: SlideOCR) -> Sta
             texts.append(ocr.read(slide.id, image))
         return DeckOcr(slides=texts, model=ocr.model_id)
 
-    spec = StageSpec("ocr", "2", model=ocr.model_id)
-    return ctx.cache.run(spec, {"slides": deck.key}, DeckOcr, compute)
+    return ctx.cache.run(ocr_spec(ocr), {"slides": deck.key}, DeckOcr, compute)
 
 
 def read_slides(
@@ -204,10 +217,7 @@ def read_slides(
     """Slide titles, text, figures, LaTeX and code. `vlm` keeps the cache key it always had, so
     lectures read that way before OCR existed aren't read again."""
     routing = routing or RoutingConfig()
-    vlm_params: dict[str, JsonValue] = {
-        "prompt": llm.prompts.read_slides.fingerprint,
-        "per_request": llm.slides_per_request,
-    }
+    spec = readings_spec(llm, mode, routing)
 
     def with_vlm(slide_ids: set[int]) -> tuple[dict[int, SlideReading], Usage]:
         images = [
@@ -220,7 +230,6 @@ def read_slides(
         return {reading.slide_id: reading for reading in readings}, usage
 
     if mode == "vlm":
-        spec = StageSpec("read_slides", "1", model=llm.model_name, params=vlm_params)
 
         def compute_vlm(_key: str) -> SlideReadings:
             readings, usage = with_vlm({s.id for s in deck.output.slides})
@@ -245,18 +254,33 @@ def read_slides(
             readings=[readings[s.id] for s in deck.output.slides], usage=usage, routed=routed
         )
 
+    return ctx.cache.run(spec, {"slides": deck.key, "ocr": texts.key}, SlideReadings, compute)
+
+
+class ModelConfig(Protocol):
+    model_name: str
+    prompts: Prompts
+    slides_per_request: int
+
+
+def readings_spec(llm: ModelConfig, mode: SlideReaderMode, routing: RoutingConfig) -> StageSpec:
+    vlm_params: dict[str, JsonValue] = {
+        "prompt": llm.prompts.read_slides.fingerprint,
+        "per_request": llm.slides_per_request,
+    }
+    if mode == "vlm":
+        return StageSpec("read_slides", "1", model=llm.model_name, params=vlm_params)
     params: dict[str, JsonValue] = {"mode": mode}
     if mode == "routed":
         params |= {**vlm_params, **asdict(routing)}
         if not routing.check_symbols:
             del params["check_symbols"]
-    spec = StageSpec(
+    return StageSpec(
         "read_slides",
         "6" if mode == "routed" else "5",
         model=llm.model_name if mode == "routed" else None,
         params=params,
     )
-    return ctx.cache.run(spec, {"slides": deck.key, "ocr": texts.key}, SlideReadings, compute)
 
 
 def timeline(
@@ -266,7 +290,7 @@ def timeline(
     readings: StageResult[SlideReadings],
     max_segment_s: float = 90.0,
 ) -> StageResult[Timeline]:
-    spec = StageSpec("timeline", "2", params={"max_segment_s": max_segment_s})
+    spec = timeline_spec(max_segment_s)
     inputs = {"transcript": transcript.key, "slides": deck.key, "readings": readings.key}
     return ctx.cache.run(
         spec,
@@ -286,10 +310,13 @@ def chapters(
         record_usage(usage, llm.model_name, "chapters")
         return ChapterPlan(chapters=chapter_ranges(timeline.output, planned), usage=usage)
 
-    spec = StageSpec(
+    return ctx.cache.run(chapters_spec(llm), {"timeline": timeline.key}, ChapterPlan, compute)
+
+
+def chapters_spec(llm: ModelConfig) -> StageSpec:
+    return StageSpec(
         "chapters", "1", model=llm.model_name, params={"prompt": llm.prompts.chapters.fingerprint}
     )
-    return ctx.cache.run(spec, {"timeline": timeline.key}, ChapterPlan, compute)
 
 
 def draft_notes(
@@ -350,8 +377,14 @@ def draft_notes(
             uncached_usage=fresh + used,
         )
 
+    return ctx.cache.run(
+        draft_spec(llm), {"timeline": timeline.key, "chapters": plan.key}, NotesDraft, compute
+    )
+
+
+def draft_spec(llm: ModelConfig) -> StageSpec:
     # Version 3 records usage excluding reused chapters as well as the full cost.
-    spec = StageSpec(
+    return StageSpec(
         "draft_notes",
         "3",
         model=llm.model_name,
@@ -359,9 +392,6 @@ def draft_notes(
             "chapter_prompt": llm.prompts.chapter_notes.fingerprint,
             "overview_prompt": llm.prompts.overview.fingerprint,
         },
-    )
-    return ctx.cache.run(
-        spec, {"timeline": timeline.key, "chapters": plan.key}, NotesDraft, compute
     )
 
 
@@ -381,7 +411,7 @@ def notes(
 
     # Version 4 favours complete nearby phrases over prefix-only timestamps.
     return ctx.cache.run(
-        StageSpec("notes", "4"),
+        NOTES,
         {"timeline": timeline.key, "draft": draft.key},
         NotesResult,
         compute,
@@ -398,16 +428,7 @@ def embed(
     video_sha256: str | None = None,
 ) -> StageResult[ChunkEmbeddings]:
     """Dense and BM25 vectors for each segment's chunk, ready to index for search."""
-    spec = StageSpec(
-        "embed",
-        "1",
-        model=dense.model_id,
-        params={
-            "sparse": sparse.model_id,
-            "chunking": CHUNKING_VERSION,
-            **({"overlap_words": overlap_words} if overlap_words else {}),
-        },
-    )
+    spec = embed_spec(dense, sparse, overlap_words)
     # A small hint points to one existing artifact per video and encoder configuration.
     # Look up the old timeline through StageCache so even a stale hint cannot bypass
     # model, chunking or explicit refresh invalidation.
@@ -442,6 +463,24 @@ def embed(
         except Exception:
             logger.warning("Could not update embedding reuse hint", exc_info=True)
     return result
+
+
+class EncoderIdentity(Protocol):
+    @property
+    def model_id(self) -> str: ...
+
+
+def embed_spec(dense: EncoderIdentity, sparse: EncoderIdentity, overlap_words: int) -> StageSpec:
+    return StageSpec(
+        "embed",
+        "1",
+        model=dense.model_id,
+        params={
+            "sparse": sparse.model_id,
+            "chunking": CHUNKING_VERSION,
+            **({"overlap_words": overlap_words} if overlap_words else {}),
+        },
+    )
 
 
 def _require(store: ArtifactStore, key: str) -> bytes:

@@ -1011,6 +1011,11 @@ export interface components {
             /** Error */
             error?: string | null;
             /**
+             * Missing Pollers
+             * @default []
+             */
+            missing_pollers: string[];
+            /**
              * Running
              * @default []
              */
@@ -1021,6 +1026,8 @@ export interface components {
              * @enum {string}
              */
             status: "running" | "succeeded" | "failed";
+            /** Waiting Seconds */
+            waiting_seconds?: number | null;
         };
         /**
          * ProgressEvent
@@ -1091,6 +1098,7 @@ export interface components {
             llm_usage: {
                 [key: string]: unknown;
             } | null;
+            spend?: components["schemas"]["RunSpend"] | null;
             /** Stages */
             stages: components["schemas"]["StageInfo"][];
             /**
@@ -1099,6 +1107,41 @@ export interface components {
              */
             started_at: string;
             status: components["schemas"]["RunStatus"];
+        };
+        /** RunSpend */
+        RunSpend: {
+            /**
+             * By Purpose
+             * @default {}
+             */
+            by_purpose: {
+                [key: string]: number;
+            };
+            /**
+             * Cached Stages
+             * @default []
+             */
+            cached_stages: string[];
+            /**
+             * Cost Usd
+             * @default 0
+             */
+            cost_usd: number;
+            /**
+             * Requests
+             * @default 0
+             */
+            requests: number;
+            /**
+             * Retry Cost Usd
+             * @default 0
+             */
+            retry_cost_usd: number;
+            /**
+             * Unknown
+             * @default 0
+             */
+            unknown: number;
         };
         /**
          * RunStatus
@@ -2045,6 +2088,7 @@ export interface operations {
         parameters: {
             query?: {
                 refresh?: ("asr" | "slides" | "ocr" | "read_slides" | "timeline" | "chapters" | "draft_notes" | "notes" | "embed") | null;
+                cache_only?: boolean;
             };
             header?: never;
             path: {

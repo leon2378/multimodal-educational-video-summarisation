@@ -24,9 +24,9 @@ QUEUE_ASR_CACHE = "asr-cache"
 QUEUE_LLM = "llm"
 
 
-def workflow_id(lecture_id: uuid.UUID) -> str:
-    """One workflow id per lecture, so starting it twice attaches to the running one."""
-    return f"process-{lecture_id}"
+def workflow_id(run_id: uuid.UUID) -> str:
+    """Retries use the same identity, even if a previous execution is still closing."""
+    return f"process-{run_id}"
 
 
 class ProcessInput(BaseModel):
@@ -39,6 +39,7 @@ class ProcessInput(BaseModel):
     max_bytes: int | None = None
     title_from_source: bool = False
     revisions: dict[str, str] = {}
+    cache_only: bool = False
 
 
 class StageInfo(BaseModel):
@@ -52,3 +53,5 @@ class Progress(BaseModel):
     running: list[str] = []
     done: list[StageInfo] = []
     error: str | None = None
+    waiting_seconds: int | None = None
+    missing_pollers: list[str] = []

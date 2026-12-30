@@ -581,6 +581,27 @@ CI enforces quality thresholds. It uses `GEMINI_API_KEY` and can incur additiona
 Each job uploads its full reports and unrounded scores in `metrics.json`. The expanded
 run fails if any requested benchmark suite is missing.
 
+To inspect all five caches without spending Gemini credits, select `preflight` on a manual
+run or put `[x] Preflight commit <full SHA>` in the PR description before pushing that commit.
+This takes precedence over all benchmark and processing options. Each job reads only the
+restored cache and the pinned configuration. It reports any comparable historical model usage
+for the same lecture. It never uploads cache contents or starts the evaluation stack.
+
+Each scoring job's preflight reads the restored object store and prints the stage keys, hits, misses
+and unresolved dependencies. A missing paid stage stops the job before scoring. To allow
+reprocessing on a manual run, select `allow_paid_processing`. For a PR update, add the line
+`[x] Allow paid processing <full SHA>` for the exact commit. A repository-wide
+`ALLOW_PAID_PROCESSING=true` variable also permits cold runs. The five-lecture selection
+controls the number of lectures. It does not authorize a cache rebuild.
+
+The answer judge uses the same fitted passages and outline as generation. Reports record a
+digest, material revision, playable citations and issued markers. `processing.json` reports the
+submitted run's actual spend, including retry costs and unknown operations. Answer and summary
+reports identify judge costs separately. Use `--fixtures-dir` outside the report tree to save
+private evidence and raw text deltas locally. `--reviewed-only` requires a reviewed dataset.
+For an older report without evidence, `python -m lecture_evals.review compare REPORT SHEET
+--verdict-only` compares correctness grades alone.
+
 Each [question set](../evals/datasets/golden-qa) contains 33 questions with evidence spans
 for retrieval, three about lecture structure and three the lecture cannot answer. Q&A uses
 all 39. The new labels for Lectures 1, 3, 6 and 12 are AI-authored drafts based on MIT

@@ -26,6 +26,28 @@ def _outline(*titles: str) -> Outline:
     )
 
 
+def test_overview_converts_quoted_chapter_labels_beside_matching_headings() -> None:
+    q = "Can you summarise the entire lecture?"
+    outline = _outline("Indexing and slicing", "Loops")
+    evidence = _excerpt(15, "An example of a slice.")
+    report = (
+        "- Indexing and slicing `[C1]` covers taking a substring `[C1]`. "
+        "This connects to the next chapter `[S1]` [C2].\n"
+        "- Loops `[C2]` covers iteration `[C2]`."
+    )
+    assert _answer(q, report, evidence, outline=outline) == (
+        "- Indexing and slicing [00:00] covers taking a substring. "
+        "This connects to the next chapter [01:40].\n"
+        "- Loops [01:40] covers iteration."
+    )
+    literal = "- A different title `[C1]` explains the marker `[C1]`."
+    assert _answer(q, literal, evidence, outline=outline) == literal
+    assert _answer(q, report, evidence).startswith("- Indexing and slicing `[C1]`")
+    assert _answer("Which labels are shown?", report, evidence, outline=outline).startswith(
+        "- Indexing and slicing `[C1]`"
+    )
+
+
 def test_introduction_prioritises_the_new_example_and_its_motivation() -> None:
     q = "After the recap of recursion, how does the lecture introduce dictionaries?"
     outline = _outline("Recursion", "Introduction to Dictionaries", "Applications")

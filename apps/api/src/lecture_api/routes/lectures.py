@@ -29,7 +29,7 @@ from lecture_api import quotas
 from lecture_api.access import can_change, can_read, lecture_or_404, own_lecture, readable
 from lecture_api.auth import SignedInDep, Viewer, ViewerDep
 from lecture_api.deps import SearcherDep, SessionDep, SettingsDep, StorageDep, get_temporal
-from lecture_api.routes.processing import start_workflow
+from lecture_api.routes.processing import new_run, start_workflow
 from lecture_api.schemas import (
     LectureCovers,
     LectureCreate,
@@ -48,12 +48,10 @@ from lecture_core.models import (
     Course,
     Lecture,
     LectureStatus,
-    PipelineRun,
     SlideRow,
     UsageKind,
     Visibility,
 )
-from lecture_core.processing import workflow_id
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage, PartPlan, UploadedPart, source_key
 
@@ -147,19 +145,15 @@ async def create_lecture_from_url(
     )
     session.add(lecture)
     await session.flush()
-    run = PipelineRun(lecture_id=lecture_id, workflow_id=workflow_id(lecture_id), stages=[])
-    session.add(run)
-    quotas.record(session, UsageKind.UPLOAD, viewer.user_id)
-    await session.commit()
-    await start_workflow(
-        session,
-        temporal,
+    run = new_run(
         lecture,
-        run,
-        LectureStatus.FAILED,
         max_bytes=quotas.upload_limit(viewer, settings),
         title_from_source=body.title is None,
     )
+    session.add(run)
+    quotas.record(session, UsageKind.UPLOAD, viewer.user_id)
+    await session.commit()
+    await start_workflow(session, temporal, run)
     await session.refresh(lecture)
     return LectureOut.model_validate(lecture)
 
@@ -231,7 +225,7 @@ async def update_lecture(
 ) -> LectureOut:
     """Change only the fields sent: the course (one of the caller's own), or, for admins, who
     can see the lecture."""
-    lecture = await own_lecture(session, lecture_id, viewer)
+    lecture = await own_lecture(session, lecture_id, viewer, lock=True)
     if "course_id" in body.model_fields_set:
         if body.course_id is not None:
             await _joinable(session, body.course_id, viewer)
@@ -259,7 +253,7 @@ async def upload_parts(
     expire. The first call starts the upload for a file of `size_bytes`, and later ones must
     give the same size. An upload left unfinished for a week is cleared, and resuming it then
     starts again (docs/adr/0012-resumable-uploads-in-parts.md)."""
-    lecture = await own_lecture(session, lecture_id, viewer)
+    lecture = await own_lecture(session, lecture_id, viewer, lock=True)
     if lecture.status != LectureStatus.AWAITING_UPLOAD:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Lecture is already {lecture.status}.")
     _check_size(body.size_bytes, quotas.upload_limit(viewer, settings))
@@ -317,7 +311,7 @@ async def complete_upload(
     """Idempotent: confirming an upload that's already confirmed returns the lecture unchanged.
     An upload in parts is joined first, once storage has every part; until then it's a 409
     saying how many are missing."""
-    lecture = await own_lecture(session, lecture_id, viewer)
+    lecture = await own_lecture(session, lecture_id, viewer, lock=True)
     if lecture.status == LectureStatus.UPLOADED:
         return LectureOut.model_validate(lecture)
     if lecture.status != LectureStatus.AWAITING_UPLOAD:
@@ -379,13 +373,14 @@ async def delete_lecture(
     computed stays in the stage cache, where another upload of the same video finds it
     (docs/adr/0001-stage-cache.md). Its owner or an admin only, and not while it's processing.
     What it used still counts towards today's quotas."""
-    lecture = await own_lecture(session, lecture_id, viewer)
+    lecture = await own_lecture(session, lecture_id, viewer, lock=True, deleting=True)
     if lecture.status == LectureStatus.PROCESSING:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "The lecture is being processed. Delete it once that's done."
         )
-    # The search index and storage first: each step is safe to repeat, so after a failure the
-    # lecture is still there to delete again.
+    # Persist the claim before external cleanup. A retry can safely finish either step.
+    lecture.deleting = True
+    await session.commit()
     try:
         await run_in_threadpool(searcher.index.delete_lecture, lecture.id)
     except (httpx.HTTPError, ResponseHandlingException, UnexpectedResponse) as error:
@@ -395,7 +390,9 @@ async def delete_lecture(
     if lecture.upload_id is not None:
         await run_in_threadpool(storage.abort_upload, lecture.source_key, lecture.upload_id)
     await run_in_threadpool(storage.delete, lecture.source_key)
-    await session.delete(lecture)
+    remaining = await session.get(Lecture, lecture_id, with_for_update=True, populate_existing=True)
+    if remaining is not None:
+        await session.delete(remaining)
     await session.commit()
 
 

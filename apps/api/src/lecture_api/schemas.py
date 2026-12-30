@@ -151,6 +151,15 @@ class MediaOut(BaseModel):
     expires_in_s: int
 
 
+class RunSpend(BaseModel):
+    cost_usd: float = 0.0
+    unknown: int = 0
+    requests: int = 0
+    retry_cost_usd: float = 0.0
+    by_purpose: dict[str, float] = {}
+    cached_stages: list[str] = []
+
+
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -162,6 +171,7 @@ class RunOut(BaseModel):
     error: str | None
     stages: list[StageInfo]
     llm_usage: dict[str, Any] | None
+    spend: RunSpend | None = None
 
 
 class ProgressEvent(BaseModel):

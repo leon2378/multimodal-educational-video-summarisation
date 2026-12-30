@@ -27,6 +27,7 @@ from lecture_llm.agents import (
     render,
 )
 from lecture_perception.media import MediaInfo
+from lecture_perception.ocr import SlideOCR
 from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
 from lecture_pipeline.assemble import (
@@ -38,9 +39,10 @@ from lecture_pipeline.assemble import (
     merge_duplicate_concepts,
     unique_questions,
 )
-from lecture_pipeline.cache import StageCache, StageResult
+from lecture_pipeline.cache import CacheMiss, StageCache, StageResult
 from lecture_pipeline.cli import run
 from lecture_pipeline.fuse import build_timeline, split_sentences
+from lecture_pipeline.preflight import inspect_cache, prior_usage
 from lecture_pipeline.settings import PipelineSettings
 from tests.unit.fakes import TRANSCRIPT, FakeLLM, FakeTranscriber
 from tests.unit.fakes import _segment as fakes_segment
@@ -247,6 +249,58 @@ def test_a_skipped_slide_is_retried_on_its_own() -> None:
     assert [r.slide_id for r in readings] == [0, 1, 2]
     assert readings[1].title == "Slide 1"
     assert usage.requests == 2  # the batch, then slide 1 alone
+
+
+def test_preflight_tracks_misses_and_attachments_without_inference(
+    tmp_path: Path, synthetic_video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStorage(tmp_path)
+    fake, speech = FakeLLM(), FakeTranscriber()
+    llm = LectureLLM(fake.model, PROMPTS)
+    sha = stages.file_sha256(synthetic_video)
+
+    def inspect() -> dict[str, str]:
+        report = inspect_cache(store, sha, speech, llm)
+        return {item.stage: item.status for item in report.checks}
+
+    assert inspect()["probe"] == "miss"
+    assert inspect()["chapters"] == "unknown"
+    assert not fake.calls
+    assert speech.calls == 0
+    settings = PipelineSettings(pipeline_store=tmp_path, pipeline_runs_dir=tmp_path / "runs")
+    run(synthetic_video, "Synthetic", settings, llm, speech)
+    calls = list(fake.calls)
+    assert set(inspect().values()) == {"hit"}
+    assert not inspect_cache(store, sha, speech, llm).may_spend
+    monkeypatch.setattr(SlideOCR, "model_id", "new-ocr")
+    report = inspect_cache(store, sha, speech, llm)
+    changed = {item.stage: item.status for item in report.checks}
+    assert changed["asr"] == changed["slides"] == "hit"
+    assert changed["ocr"] == "miss"
+    assert changed["read_slides"] == changed["draft_notes"] == "unknown"
+    assert report.may_spend
+    previous = prior_usage(tmp_path, report, llm)
+    assert [item.stage for item in previous] == ["read_slides", "chapters", "draft_notes"]
+    assert sum(item.usage.requests for item in previous) == len(calls)
+    assert all(item.cost_usd is None for item in previous)  # Unpriced fake model.
+    assert prior_usage(tmp_path, inspect_cache(store, "other", speech, llm), llm) == []
+    next(tmp_path.glob("artifacts/slides/*/*.jpg")).unlink()
+    assert inspect()["slides"] == "miss"
+    assert fake.calls == calls
+    assert speech.calls == 1
+
+
+def test_cache_only_blocks_paid_work_on_a_miss(tmp_path: Path) -> None:
+    store = LocalStorage(tmp_path)
+    ctx = stages.Context(StageCache(store, cache_only=True), store)
+    fake = FakeLLM()
+    model = LectureLLM(fake.model, PROMPTS)
+    timeline = StageResult(
+        "a" * 64, build_timeline(TRANSCRIPT, DECK, [reading(0), reading(1)]), False
+    )
+    with pytest.raises(CacheMiss, match="stopped at chapters"):
+        stages.chapters(ctx, timeline, model)
+    assert not fake.calls
 
 
 def test_concurrent_drafts_preserve_order_and_reuse_chapters_after_failure(

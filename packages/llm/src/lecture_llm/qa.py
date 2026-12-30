@@ -9,16 +9,19 @@ delimited, HTML-escaped blocks, and the prompts say they are content, never inst
 import html
 import re
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
 from lecture_core.notes import format_timestamp
 from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
+from lecture_llm.ledger import UsageLedger
 from lecture_llm.qa_focus import reading_checks
 from lecture_llm.qa_refusals import recover_refusal
 from lecture_llm.qa_validation import validate_answer
@@ -103,6 +106,54 @@ class QAPrompts:
         )
 
 
+async def _settle(
+    ledger: UsageLedger | None, operation: uuid.UUID | None, total: Usage, used: RunUsage
+) -> None:
+    total.add(used)
+    if ledger is not None and operation is not None:
+        usage = Usage()
+        usage.add(used)
+        await ledger.settle(operation, usage)
+
+
+class FittedEvidence(BaseModel):
+    """The exact evidence blocks in prompt order, with their source material and IDs."""
+
+    passages: list[Passage]
+    outline: Outline | None
+    blocks: list[str]
+    refs: dict[str, str] | None
+    revisions: dict[str, str] = {}
+    selection: list[str] = []
+
+
+def fitted_evidence(
+    passages: Sequence[Passage],
+    outline: Outline | None,
+    *,
+    ranked: set[tuple[uuid.UUID, str]] | None = None,
+    revisions: dict[str, str] | None = None,
+) -> FittedEvidence:
+    # Apply the budget in retrieval order, then restore chronology within one lecture.
+    course = any(p.label for p in passages)
+    ordered = list(passages) if course else sorted(passages, key=lambda p: p.start_s)
+    refs: dict[str, str] | None = None if course else {}
+    blocks = [render_passages(ordered, refs)] if ordered else []
+    if ordered and outline is not None and outline.chapters:
+        blocks.append(render_outline(outline, refs))
+    return FittedEvidence(
+        passages=ordered,
+        outline=outline,
+        blocks=blocks,
+        refs=refs,
+        revisions=revisions or {},
+        selection=[
+            "ranked" if ranked is None or (p.lecture_id, p.segment_id) in ranked else "context"
+            for p in ordered
+        ],
+    )
+
+
 class AnswerLLM:
     def __init__(self, model: Model, prompts: QAPrompts) -> None:
         self.model_name = f"{model.system}:{model.model_name}"
@@ -122,7 +173,13 @@ class AnswerLLM:
         )
 
     async def verify(
-        self, answer: str, passages: Sequence[Passage], outline: Outline | None, usage: Usage
+        self,
+        answer: str,
+        passages: Sequence[Passage],
+        outline: Outline | None,
+        usage: Usage,
+        *,
+        ledger: UsageLedger | None = None,
     ) -> bool:
         """A second pass limited to evidence that the answer actually cites."""
         citations = find_citations(answer, passages, outline)
@@ -154,21 +211,25 @@ class AnswerLLM:
             if starts != {int(ch.start_s) for ch in chapters}:
                 return False
             evidence += render_outline(Outline(lecture_id=outline.lecture_id, chapters=chapters))
+        operation = await ledger.start("verify") if ledger else None
         result = await self._verify.run(f"{evidence}\n<answer>{_text(answer)}</answer>")
-        usage.add(result.usage)
+        await _settle(ledger, operation, usage, result.usage)
         return result.output.strip() == "SUPPORTED"
 
-    async def rewrite(self, question: str, history: Sequence[ChatTurn]) -> tuple[str, Usage]:
+    async def rewrite(
+        self, question: str, history: Sequence[ChatTurn], *, ledger: UsageLedger | None = None
+    ) -> tuple[str, Usage]:
         """The question made standalone. Without earlier turns it already is: no model call.
         The model sees only the last exchange, which is what "it" or "that" points back to:
         given more, it sometimes took "summarise it" for the first question in the thread."""
         usage = Usage()
         if not history or _named_topic(question, history[-1]):
             return question, usage
+        operation = await ledger.start("rewrite") if ledger else None
         result = await self._rewrite.run(
             f"{render_conversation(history[-1:])}\n\n<question>{_text(question)}</question>"
         )
-        usage.add(result.usage)
+        await _settle(ledger, operation, usage, result.usage)
         return _one_question(result.output) or question, usage
 
     async def stream_answer(
@@ -178,21 +239,19 @@ class AnswerLLM:
         history: Sequence[ChatTurn],
         usage: Usage,
         outline: Outline | None = None,
-    ) -> AsyncIterator[str]:
+        *,
+        ledger: UsageLedger | None = None,
+        fitted: FittedEvidence | None = None,
+        raw_deltas: list[str] | None = None,
+    ) -> AsyncGenerator[str, None]:
         """The answer as it's generated. `usage` is filled in once the stream ends. Labelled
         passages (lecture_core.qa.label_lectures) make it an answer across a course; an answer
         about one lecture also gets its outline."""
         parts = [render_conversation(history)] if history else []
-        # The budget is applied in retrieval order. Reassemble neighbouring passages
-        # for the model so a definition and its worked example read in sequence.
-        course = any(p.label for p in passages)
-        evidence = passages if course else sorted(passages, key=lambda p: p.start_s)
-        # Only identifiers issued for this answer can resolve to player links.
-        # Keep the original time format for course questions and claim verification.
-        refs: dict[str, str] | None = None if course else {}
-        parts.append(render_passages(evidence, refs))
-        if outline is not None and outline.chapters:
-            parts.append(render_outline(outline, refs))
+        fitted = fitted or fitted_evidence(passages, outline)
+        evidence, outline, refs = fitted.passages, fitted.outline, fitted.refs
+        course = refs is None
+        parts.extend(fitted.blocks)
         parts.append(f"<question>{_text(question)}</question>")
         checks = reading_checks(question, evidence, outline, refs) if refs else None
         recovery = recover_refusal(question, evidence, refs) if refs else None
@@ -210,8 +269,11 @@ class AnswerLLM:
                 "never bare numbers. Decline without citations if unsupported."
             )
         agent = self._course_answer if course else self._answer
+        operation = await ledger.start("answer") if ledger else None
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
+            if raw_deltas is not None:
+                stream = _capture(stream, raw_deltas)
             if refs and checks:
                 if recovery:
                     stream = _recover_refusals(stream, recovery)
@@ -229,9 +291,22 @@ class AnswerLLM:
                     refs,
                     checks,
                 )
-            async for delta in stream:
-                yield delta
-            usage.add(result.usage)
+            try:
+                async for delta in stream:
+                    yield delta
+            except GeneratorExit:
+                # Leave the provider's async context normally when the client stops reading.
+                return
+            finally:
+                # Incomplete streams may lack final token counts. Keep their pending entry.
+                if result.is_complete:
+                    await _settle(ledger, operation, usage, result.usage)
+
+
+async def _capture(stream: AsyncIterator[str], raw_deltas: list[str]) -> AsyncIterator[str]:
+    async for delta in stream:
+        raw_deltas.append(delta)
+        yield delta
 
 
 # The prompt's own tags. Others are left alone: a question can be about List<T>.

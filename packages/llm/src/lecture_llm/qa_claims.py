@@ -486,7 +486,7 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
     """A diagram's scale is distinct from the initial interval set by the code."""
     if not asks_for_setup(question):
         return None
-    inputs = re.findall(r"\bcube root of `?(0\.\d{1,8})\b", question, re.I)
+    inputs = re.findall(r"\bcube root of [`$]?(0\.\d{1,8})\b", question, re.I)
     if len(inputs) != 1 or not float(inputs[0]):
         return None
     value = inputs[0]
@@ -542,40 +542,45 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
     if len(setups) != 1 or not worked:
         return None
     setup = setups.pop()
+    zero = r"(?:0\b|`0`|\$0\$)"
+    one = r"(?:1\b|`1`|\$1\$)"
+    endpoints = rf"{zero} (?:and|to) {one}"
     wrong = re.compile(
-        rf"(?P<bounds>`?(?:high|upper)`?(?: bound(?:ary)?)?\s*(?:at|is|=|to)\s*`?1`?|"
-        rf"`?0`? (?:and|to) `?1`? (?:bound(?:ary|aries|s)|interval)|"
-        rf"`?\[0,\s*1\]`?)(?P<links>{LINKS})",
+        rf"(?P<bounds>`?(?:high|upper)`?(?: bound(?:ary)?)?\s*(?:at|is|=|to)\s*{one}|"
+        rf"{endpoints} (?:bound(?:ary|aries|s)|interval)|"
+        rf"(?P<wrap>[`$]?)\[0,\s*1\](?P=wrap))(?P<links>{LINKS})",
+        re.I,
+    )
+    repeated = re.compile(
+        rf"\bhalv(?:ing|e) (?:the )?(?:interval|range) between (?P<bounds>{endpoints})"
+        r"(?= (?:will |can )?never (?:find|reach)\b)",
+        re.I,
+    )
+    broad = re.compile(
+        r"\b(?:actual )?cube root (?:of|for) numbers less than (?:\$1\$|1|one) "
+        r"is outside (?:that|the) (?:boundary|interval|range)\b",
         re.I,
     )
 
     def correct(text: str) -> str:
+        if re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I):
+            return text
+        if any(n != value for n in re.findall(r"\b(?:of|for) [`$]?(\d+(?:\.\d+)?)\b", text, re.I)):
+            return text
         # Restrict a generalization to the actual input. Negative values
         # and zero are also below one, but this argument concerns 0 < x < 1.
-        broad = re.search(
-            r"\b(?:actual )?cube root of numbers less than (?:\$1\$|1|one) "
-            r"is outside (?:that|the) (?:boundary|interval|range)\b",
-            text,
-            re.I,
-        )
-        if (
-            broad
-            and re.search(r"\bhalv(?:ing|e)\b", text, re.I)
-            and worked.intersection(re.findall(TIME, text))
-            and not re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I)
-        ):
-            return (
-                text[: broad.start()]
-                + f"cube root of {value} is greater than the upper bound of {value}"
-                + text[broad.end() :]
-            )
+        if re.search(r"\bhalv(?:ing|e)\b", text, re.I):
+            links = set(re.findall(TIME, text))
+            if links & worked and links <= worked | {setup}:
+                if repeat := repeated.search(text):
+                    bounds = repeat["bounds"].replace("1", value)
+                    text = text[: repeat.start("bounds")] + bounds + text[repeat.end("bounds") :]
+                text = broad.sub(
+                    f"cube root of {value} is greater than the upper bound of {value}", text
+                )
         if not (claim := wrong.search(text)) or not re.search(
             r"\b(?:initial|original|boundar(?:y|ies)|bounds?|interval)\b", text, re.I
         ):
-            return text
-        if re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I):
-            return text
-        if any(n != value for n in re.findall(r"\b(?:of|for) `?(\d+(?:\.\d+)?)\b", text, re.I)):
             return text
         links = set(re.findall(TIME, claim["links"]))
         if not links or links - (worked | {setup}):
@@ -692,6 +697,23 @@ def _positions(question: str, passages: Sequence[Passage]) -> Check | None:
     here, there = pointing.pop()
 
     def correct(text: str) -> str:
+        # List items arrive as separate claims. Tie each deictic link to the
+        # corresponding spoken position only when both demonstrations agree.
+        if re.fullmatch(
+            rf"\s*(?:[-*+] |\d+[.)] )?(?:the )?largest (?:element|item|value) "
+            rf"is (?:at the end(?: of the list)?|last) {re.escape(here)}[.]?",
+            text,
+            re.I,
+        ):
+            return text.replace(here, first)
+        if re.fullmatch(
+            rf"\s*(?:[-*+] |\d+[.)] )?(?:the )?second (?:largest|biggest) "
+            rf"(?:thing|element|item|value) is (?:next to last|second from the end|"
+            rf"in the second[- ]from[- ]the[- ]end position) {re.escape(there)}[.]?",
+            text,
+            re.I,
+        ):
+            return text.replace(there, second)
         if not re.search(r"largest\b.*end.*second largest\b.*(?:end|last)", text, re.I):
             return text
         if not re.search(

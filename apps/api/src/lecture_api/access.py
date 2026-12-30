@@ -40,11 +40,22 @@ async def lecture_or_404(session: AsyncSession, lecture_id: uuid.UUID, viewer: V
     return lecture
 
 
-async def own_lecture(session: AsyncSession, lecture_id: uuid.UUID, viewer: Viewer) -> Lecture:
+async def own_lecture(
+    session: AsyncSession,
+    lecture_id: uuid.UUID,
+    viewer: Viewer,
+    *,
+    lock: bool = False,
+    deleting: bool = False,
+) -> Lecture:
     """A lecture the viewer may change: their own, or any for an admin."""
-    lecture = await lecture_or_404(session, lecture_id, viewer)
+    lecture = await session.get(Lecture, lecture_id, with_for_update=lock, populate_existing=lock)
+    if lecture is None or not can_read(lecture, viewer):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Lecture not found.")
     if not can_change(lecture, viewer):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only its owner can change this lecture.")
+    if lecture.deleting and not deleting:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Deletion is in progress.")
     return lecture
 
 

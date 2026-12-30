@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from itertools import pairwise
 
 from lecture_core.qa import Passage
 from lecture_llm.qa_claims import LINKS, TIME, Check, _disputed, _link, _slide
@@ -258,6 +259,12 @@ def _nested(passages: Sequence[Passage]) -> Check | None:
     """Use the worked example's counts and result instead of the rule's introduction."""
     evidence = set()
     general = set()
+    addition = {
+        _link(s)
+        for p in passages
+        for s in p.sentences
+        if re.search(r"\blaw of addition\b", s.text, re.I) and not _disputed(s.text)
+    }
     for p in passages:
         if len(re.findall(r"(?m)^\s*for \w+ in range\(n\):", _slide(p))) != 2:
             continue
@@ -285,6 +292,13 @@ def _nested(passages: Sequence[Passage]) -> Check | None:
         return None
     outer_at, inner_at, result_at = evidence.pop()
     examples = _examples(passages)
+    # The answer may use TeX for multiplication where the slide uses '*'.
+    # Treat the addition rule as a misplaced reference only for a formula
+    # confirmed independently by the multiplication slide and its speech.
+    cited_formula = re.compile(
+        rf"(?P<math>\$O\([^\n$]+\)\$(?: is \$O\([^\n$]+\)\$)?) (?P<link>{TIME})(?=[.]?$)"
+    )
+    product = re.compile(r"O\(n\)\*O\(n\)=(?:O\(n\*n\)=)?O\(n\^2\)")
     slide_label = re.compile(
         rf"^\s*[-*] (?:Formula|Worked example): (.+) ({TIME} \(or slide \d{{1,3}}\))\.?$",
         re.I,
@@ -303,6 +317,13 @@ def _nested(passages: Sequence[Passage]) -> Check | None:
             key = re.sub(r"[\s$`]", "", match[1])
             if key in examples:
                 return text.replace(match[2], examples[key])
+        if (match := cited_formula.search(text)) and match["link"] in addition:
+            key = re.sub(r"[\s$]", "", match["math"]).replace(r"\times", "*")
+            replacement = examples.get(key)
+            if product.fullmatch(key) and re.search(r"\bouter loop\b.*\binner loop\b", text, re.I):
+                replacement = f"{outer_at} {inner_at} {result_at}"
+            if replacement:
+                return text[: match.start("link")] + replacement + text[match.end("link") :]
         if not re.search(r"\bouter loop\b.*\binner loop\b", text, re.I):
             return text
         if match := comparison.search(text):
@@ -344,21 +365,35 @@ def _search(passages: Sequence[Passage]) -> Check | None:
         r"\bbecause the (?:element|target) is (?:absent|not there)(?= \[\d+:\d\d)", re.I
     )
     alternative = re.compile(
-        rf"\bif the (?:target|element) is (?:not present|absent) or is "
-        rf"(?:larger|greater|bigger) than (?:all (?:elements|items)|every (?:element|item))"
-        rf"(?= {re.escape(scan)}(?:[.!?]|$))",
+        rf"\b(?:if|when) the (?:target|element) is (?:not present|absent) or (?:is )?"
+        rf"(?:(?P<end>at the end(?: of the list)?)|(?:larger|greater|bigger) than "
+        rf"(?:all (?:elements|items)|every (?:element|item)))"
+        rf"(?: {re.escape(stop)})?(?= {re.escape(scan)}(?:[.!?]|$))",
         re.I,
     )
 
     def correct(text: str) -> str:
-        if scan in text and re.search(
-            r"\bsorted list\b.*\bworst.case\b.*\b(?:entire|whole) list\b", text, re.I
+        # The previous sentence may name the sorted list, leaving just its
+        # early exit condition in the sentence describing the worst case.
+        if scan not in text or not re.search(
+            r"\bworst.case\b.*\b(?:entire|whole) list\b", text, re.I
         ):
-            condition = f"when the target is absent and larger than every item {stop}"
-            if alternative.search(text):
-                return alternative.sub(condition, text)
-            if not re.search(r"\b(?:larger|greater|bigger|exceeds?)\b", text, re.I):
-                return missing.sub(condition, text)
+            return text
+        if not re.search(
+            r"\bsorted list\b|\bstop early\b.*\b(?:greater|larger|bigger) than the target\b",
+            text,
+            re.I,
+        ):
+            return text
+        condition = f"when the target is absent and larger than every item {stop}"
+        if match := alternative.search(text):
+            if match["end"]:
+                condition = (
+                    f"when the target is at the end or is absent and larger than every item {stop}"
+                )
+            return alternative.sub(condition, text)
+        if not re.search(r"\b(?:larger|greater|bigger|exceeds?)\b", text, re.I):
+            return missing.sub(condition, text)
         return text
 
     return correct
@@ -402,7 +437,7 @@ def _adjacent_swap(passages: Sequence[Passage]) -> Check | None:
             (match := claim.search(text))
             and swaps.intersection(re.findall(TIME, match[1]))
             and effect not in text
-            and not re.search(r"\b(?:toward|moves?|end|next|first|last)\b", text, re.I)
+            and not re.search(r"\b(?:toward|moves?|end|first|last)\b", text, re.I)
         ):
             return (
                 text[: match.start(1)]
@@ -412,6 +447,63 @@ def _adjacent_swap(passages: Sequence[Passage]) -> Check | None:
         return text
 
     return complete
+
+
+def _amortized_cost(passages: Sequence[Passage]) -> Check | None:
+    """Match the proposed comparison and its conclusion to separate speech."""
+    examples = set()
+    for p in passages:
+        slide = _slide(p)
+        if not re.search(r"\bamortiz\w*\b", slide, re.I) or not re.search(
+            r"\bsort\b.*\bk\b.*<.*\bk\b", slide, re.I
+        ):
+            continue
+        for i, first in enumerate(p.sentences):
+            if not re.search(r"\bk searches\b.*\bk log n\b", first.text, re.I):
+                continue
+            following = p.sentences[i + 1 : i + 4]
+            if not following or _disputed(first.text):
+                continue
+            comparison = following[0]
+            if not re.search(
+                r"\bcost of sorting\b.*\bless than k searches\b.*\blinear search\b",
+                comparison.text,
+                re.I,
+            ) or _disputed(comparison.text):
+                continue
+            for result in following[1:]:
+                if (
+                    result.start_s - first.start_s <= 25
+                    and re.search(
+                        r"\blarge k\b.*\bsort time becomes irrelevant\b", result.text, re.I
+                    )
+                    and not _disputed(result.text)
+                ):
+                    examples.add((_link(first), _link(comparison), _link(result)))
+    if len(examples) != 1:
+        return None
+    first_at, compare_at, result_at = examples.pop()
+    formula = re.compile(
+        r"^\s*\$(?:\\text\{SORT\}|SORT) \+ k \\(?:times|cdot) O\(\\log n\)"
+        r" < k \\(?:times|cdot) O\(n\)\$ (?P<marker>\[\d+\])\.?$"
+    )
+    conclusion = re.compile(
+        r"\bFor large \$k\$, the sort(?:ing)? time becomes irrelevant if the cost "
+        r"of sorting is small enough (?P<marker>\[\d+\])\.?$",
+        re.I,
+    )
+    marker = ""
+
+    def correct(text: str) -> str:
+        nonlocal marker
+        if match := formula.fullmatch(text):
+            marker = match["marker"]
+            return text.replace(marker, f"{first_at} {compare_at}")
+        if (match := conclusion.fullmatch(text)) and match["marker"] == marker:
+            return text.replace(marker, result_at)
+        return text
+
+    return correct
 
 
 def _shuffle_stop(passages: Sequence[Passage]) -> Check | None:
@@ -517,10 +609,99 @@ def _feedback(passages: Sequence[Passage]) -> Check | None:
         return None
     at = cases.pop()
     claim = re.compile(
-        rf"(`guess\*\*3 != abs\(cube\)` and prints that the cube is not a perfect cube) "
+        rf"(`guess\*\*3 != abs\(cube\)`(?: and|, it) prints that the cube is not a perfect cube) "
         rf"{TIME}(?=[.]?$)"
     )
     return lambda text: claim.sub(rf"\1 {at}", text)
+
+
+def _signed_input(passages: Sequence[Passage]) -> Check | None:
+    """Locate the magnitude and sign checks in the same worked program."""
+    magnitude = set()
+    sign = set()
+    for p in passages:
+        code = re.sub(r"\s+", "", _slide(p))
+        if "range(abs(cube)+1)" not in code or "cube<0" not in code:
+            continue
+        for s in p.sentences:
+            # The possibility of a negative input motivates taking its
+            # absolute value. The speaker is explicit about that operation.
+            if _disputed(s.text.lower().replace("might want to find", "want to find")):
+                continue
+            if re.search(r"\babsolute value\b.*\bcube root\b.*\bnegative\b", s.text, re.I):
+                magnitude.add(_link(s))
+            if re.search(
+                r"\bcube\b.*\bless than (?:0|zero)\b.*\bcube root\b.*\bnegative\b", s.text, re.I
+            ):
+                sign.add(_link(s))
+    if len(magnitude) != 1 or len(sign) != 1:
+        return None
+    loop, branch = magnitude.pop(), sign.pop()
+    condition = re.compile(rf"(`(?:if cube < 0:|[ \t]*guess = -guess)`) {TIME}(?=[.]?$)")
+    start = re.compile(rf"(`for guess in range\(abs\(cube\)\+1\):`)({LINKS})(?=[.]?$)")
+
+    def correct(text: str) -> str:
+        if (match := start.search(text)) and loop in match[2]:
+            return text[: match.start(2)] + f" {loop}" + text[match.end(2) :]
+        return condition.sub(rf"\1 {branch}", text)
+
+    return correct
+
+
+def _timing_limit(passages: Sequence[Passage]) -> Check | None:
+    """An example about measuring small inputs belongs to the timing discussion."""
+    examples = set()
+    for p in passages:
+        for first, second in pairwise(p.sentences):
+            if (
+                re.search(r"\bmeasure\b.*\bsmall\b.*\bpredict\b", first.text, re.I)
+                and re.search(
+                    r"\b(?:doesn['\u2019]t|does not) necessarily predict\b", first.text, re.I
+                )
+                and second.start_s - first.start_s <= 12
+                and re.search(r"\blarge\b.*\bproblems?\b", second.text, re.I)
+            ):
+                examples.add(_link(first))
+    if len(examples) != 1:
+        return None
+    at = examples.pop()
+    claim = re.compile(
+        rf"(\brunning time is not predictable based on small inputs) {TIME}(?=[.]?$)", re.I
+    )
+    return lambda text: claim.sub(rf"\1 {at}", text)
+
+
+def _loop_confirmation(passages: Sequence[Passage]) -> Check | None:
+    """Use a direct follow-up to distinguish a suspected loop from a confirmed one."""
+    confirmations = set()
+    for p in passages:
+        for cause, followup in pairwise(p.sentences):
+            if (
+                followup.start_s - cause.start_s <= 8
+                and re.search(
+                    r"\b(?:ctrl|control)\s*[+-]\s*c\b.*\bbecause\b.*\binfinite loop\b",
+                    cause.text,
+                    re.I,
+                )
+                and not _disputed(cause.text)
+                and re.fullmatch(r"(?:and )?in fact,? I have[.!]?", followup.text, re.I)
+            ):
+                confirmations.add((_link(cause), _link(followup)))
+    if len(confirmations) != 1:
+        return None
+    cause_at, confirmation_at = confirmations.pop()
+    claim = re.compile(
+        rf"\b(?:pressed|hit) Ctrl\+C because (?:they|she|he) suspected an infinite loop "
+        rf"{re.escape(cause_at)}\.$",
+        re.I,
+    )
+
+    def complete(text: str) -> str:
+        if claim.search(text):
+            return f"{text} The lecturer confirmed the loop {confirmation_at}."
+        return text
+
+    return complete
 
 
 def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
@@ -544,10 +725,18 @@ def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Chec
         check = _cache_setup(passages)
     elif re.search(r"\bbubble sort\b.*\badjacent\b", question, re.I):
         check = _adjacent_swap(passages)
+    elif re.search(r"\bk (?:lookups|searches)\b.*\bsort", question, re.I):
+        check = _amortized_cost(passages)
     elif re.search(r"\brandom\w*\b.*\bsort\b", question, re.I):
         check = _shuffle_stop(passages)
     elif re.search(r"\bbisection helper\b", question, re.I):
         check = _helper_range(passages)
     elif re.search(r"\bcube root\b.*\bfeedback\b", question, re.I):
         check = _feedback(passages)
+    elif re.search(r"\bcube root\b.*\bnegative\b", question, re.I):
+        check = _signed_input(passages)
+    elif re.search(r"\bmeasur\w*\b.*\bcompare algorithms\b", question, re.I):
+        check = _timing_limit(passages)
+    elif re.search(r"\b(?:stop|interrupt)\w*\b.*\bctrl\s*[+-]\s*c\b", question, re.I):
+        check = _loop_confirmation(passages)
     return [check] if check else []

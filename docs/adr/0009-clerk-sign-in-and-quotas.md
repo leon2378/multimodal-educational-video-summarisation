@@ -52,7 +52,8 @@ out of the free one.
 - Email and name reach the `users` table only if Clerk's session token carries them
   (customised in the Clerk dashboard); the user id is enough to work.
 - Update for concurrent requests. The API locks the user row until it records an upload or
-  question and commits. The shared spend ceiling only reflects settled usage, so simultaneous
+  question and commits. Each model operation starts a ledger entry and settles independently
+  of publishing the answer or study material. The shared spend ceiling only reflects settled usage, so simultaneous
   model calls can still exceed it. Reused model outputs do not incur a fresh bill.
 - Update (2026-10-02): the quotas first counted the rows they describe (lectures, questions,
   answers, runs). Once lectures could be deleted, that let a user upload, delete and upload

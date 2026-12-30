@@ -82,3 +82,15 @@ def test_keep_quotations_and_other_code_examples_intact() -> None:
     assert '"an a"' in _answer("What did she say?", _REPLY, _ARTICLE)
     assert '"an a"' in _answer(_QUESTION, "The transcript says " + _REPLY, _ARTICLE)
     assert '"an a"' in _answer(_QUESTION, '"Another example" ' + _REPLY, _ARTICLE)
+
+
+def test_index_example_keeps_the_actual_link_and_removes_a_stray_quoted_id() -> None:
+    q = "How do I access the last two characters?"
+    passage = _excerpt(20, "The last character is at negative 1.", slide='word = "abc"')
+    raw = '- Use -1 [S1] (`word[-1]` evaluates to `"c"` for `word = "abc"` on `[S2]`).'
+    expected = '- Use -1 [00:20] (`word[-1]` evaluates to `"c"` for `word = "abc"`).'
+    assert _answer(q, raw, passage) == expected
+    assert "`[S2]`" in _answer(q, raw.replace('"c"', '"a"'), passage)
+    assert "`[S2]`" in _answer(q, raw, passage.model_copy(update={"slide": None}))
+    assert "`[S2]`" in _answer(q, raw.replace("[-1]", "[-2]"), passage)
+    assert "`[S2]`" in _answer("What is the label?", raw, passage)

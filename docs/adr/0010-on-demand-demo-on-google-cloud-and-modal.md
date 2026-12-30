@@ -113,8 +113,9 @@ media in S3 or R2 behind a CDN; and a deploy on each tag. Since then:
   embedding model download on the VM, then the demo lectures load. An upload waits 30 to 60 s
   for Modal to start when it hasn't run recently. Nothing GPU-related costs anything while idle.
 - The bucket's stage cache must match the pipeline. After a stage changes, the demo lectures
-  are processed again locally and exported again; otherwise the VM's first boot recomputes
-  the changed stages, which costs Gemini and Modal calls.
+  are processed again locally and exported again. The VM's first boot requires cached stages
+  and stops at a missing artifact. An operator can explicitly use
+  `lecture-demo load --allow-paid-processing` to permit fresh inference.
 - The GHCR images must be public for the VM to pull them without a token; they hold nothing
   secret (the Clerk publishable key is public by design).
 - This departs from the blueprint in two places: no Vercel, and no permanent demo. The

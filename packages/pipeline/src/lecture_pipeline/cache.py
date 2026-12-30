@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from lecture_core.artifacts import (
     ArtifactEnvelope,
@@ -20,6 +20,7 @@ from lecture_core.artifacts import (
     cache_key,
     files_prefix,
 )
+from lecture_core.timeline import SlideDeck
 
 __all__ = [
     "ArtifactEnvelope",
@@ -39,6 +40,10 @@ class ArtifactStore(Protocol):
     def put_bytes(self, key: str, data: bytes, content_type: str) -> None: ...
 
 
+class CacheMiss(RuntimeError):
+    """A cache-only run stopped before computing a missing stage."""
+
+
 @dataclass(frozen=True)
 class StageResult[T: BaseModel]:
     key: str
@@ -47,9 +52,12 @@ class StageResult[T: BaseModel]:
 
 
 class StageCache:
-    def __init__(self, store: ArtifactStore, revision: str | None = None) -> None:
+    def __init__(
+        self, store: ArtifactStore, revision: str | None = None, *, cache_only: bool = False
+    ) -> None:
         self._store = store
         self._revision = revision
+        self._cache_only = cache_only
 
     def _inputs(self, inputs: Mapping[str, str]) -> Mapping[str, str]:
         # Only the selected stage gets a new namespace. Retries keep the same one.
@@ -61,7 +69,10 @@ class StageCache:
     def get[T: BaseModel](
         self, spec: StageSpec, inputs: Mapping[str, str], output_type: type[T]
     ) -> StageResult[T] | None:
-        return self._read(spec.name, self.key_for(spec, inputs), output_type)
+        result = self._read(spec.name, self.key_for(spec, inputs), output_type)
+        if result and self._cache_only:
+            self._check_attachments(result)
+        return result
 
     def load[T: BaseModel](self, stage: str, key: str, output_type: type[T]) -> StageResult[T]:
         """A stored result by its key: how Temporal activities hand results to each other."""
@@ -89,7 +100,11 @@ class StageCache:
         inputs = self._inputs(inputs)
         key = cache_key(spec, inputs)
         if (hit := self._read(spec.name, key, output_type)) is not None:
+            if self._cache_only:
+                self._check_attachments(hit)
             return hit
+        if self._cache_only:
+            raise CacheMiss(f"Cache-only processing stopped at {spec.name}: missing {key}")
         output = compute(key)
         envelope = ArtifactEnvelope(
             key=key,
@@ -106,12 +121,37 @@ class StageCache:
         )
         return StageResult(key=key, output=output, cached=False)
 
+    def _check_attachments[T: BaseModel](self, result: StageResult[T]) -> None:
+        from lecture_pipeline.stages import AudioArtifact
+
+        output = result.output
+        if isinstance(output, AudioArtifact):
+            paths = [output.key]
+            if paths[0] != f"{files_prefix('audio', result.key)}/audio.flac":
+                raise CacheMiss("Invalid cached audio path")
+        elif isinstance(output, SlideDeck):
+            paths = [slide.image_key for slide in output.slides]
+            prefix = files_prefix("slides", result.key)
+            if any(slide.image_key != f"{prefix}/{slide.id:03d}.jpg" for slide in output.slides):
+                raise CacheMiss("Invalid cached slide path")
+        else:
+            return
+        exists = getattr(self._store, "has_file", None)
+        for path in paths:
+            if not (exists(path) if exists else self._store.get_bytes(path)):
+                raise CacheMiss(f"Missing cache attachment {path}")
+
     def _read[T: BaseModel](
         self, stage: str, key: str, output_type: type[T]
     ) -> StageResult[T] | None:
         raw = self._store.get_bytes(artifact_path(stage, key))
         if raw is None:
             return None
-        envelope = ArtifactEnvelope.model_validate_json(raw)
-        # A validation error here usually means the output schema changed without a version bump.
-        return StageResult(key=key, output=output_type.model_validate(envelope.output), cached=True)
+        try:
+            envelope = ArtifactEnvelope.model_validate_json(raw)
+            if not envelope.matches(stage, key):
+                raise CacheMiss(f"Invalid {stage} cache identity for {key}")
+            output = output_type.model_validate(envelope.output)
+        except (ValidationError, ValueError) as error:
+            raise CacheMiss(f"Invalid {stage} cache entry for {key}") from error
+        return StageResult(key=key, output=output, cached=True)

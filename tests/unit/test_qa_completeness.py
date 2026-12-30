@@ -159,6 +159,32 @@ def test_worked_example_citations_preserve_the_formula_and_drop_stray_slide_labe
     assert "[30:00]" in _answer("What is the law of addition?", reply, _NESTED)
 
 
+def test_multiplication_formulas_point_to_the_rule_and_product_not_addition() -> None:
+    earlier = _excerpt(10, "The law of addition applies to sequential pieces.")
+    p = _excerpt(
+        60,
+        "This is the law of multiplication.",
+        *(s.text for s in _NESTED.sentences),
+        slide="Law of multiplication\n- O(f(n)) * O(g(n)) is O(f(n) * g(n))\n"
+        "for i in range(n):\nfor j in range(n):",
+    )
+    q = "What is the law of multiplication for orders of growth?"
+    reply = (
+        r"Formally, $O(f(n)) \times O(g(n))$ is $O(f(n) \times g(n))$ [S1]."
+        "\nFor example, the outer loop and inner loop give "
+        r"$O(n) \times O(n) = O(n \times n) = O(n^2)$ [S1]."
+    )
+    fixed = _answer(q, reply, earlier, p)
+    assert " [00:10]" not in fixed
+    assert " [01:00]" in fixed
+    assert " [01:02] [01:03] [01:04]" in fixed
+    assert "[00:10]" in _answer(q, reply.replace("n^2", "n^3"), earlier, p)
+    assert "[00:10]" in _answer(q, reply.replace("f(n)", "f(m)"), earlier, p)
+    assert "[00:10]" in _answer(q, reply, earlier, p.model_copy(update={"slide": None}))
+    assert "[00:10]" in _answer(q, reply, _excerpt(10, "An unrelated rule."), p)
+    assert "[00:10]" in _answer(q, reply.replace("inner loop", "input"), earlier, p)
+
+
 def test_slide_labels_resolve_only_to_a_matching_formula_and_demonstration() -> None:
     source = _excerpt(
         60,
@@ -226,6 +252,24 @@ def test_absence_or_larger_than_all_is_too_broad_for_ordered_search() -> None:
     assert _answer(_SORTED, different, _SEARCH) == different.replace("[S2]", "[01:31]")
 
 
+def test_ordered_search_distinguishes_absent_target_from_last_position() -> None:
+    reply = (
+        "For a sorted list the worst-case search visits the entire list when the element "
+        "is not present or is at the end [S1] [S2]."
+    )
+    fixed = _answer(_SORTED, reply, _SEARCH)
+    assert "at the end or is absent and larger than every item [01:30] [01:31]" in fixed
+    earlier = "It can stop early when an item is greater than the target [S1], but the"
+    conditional = reply.replace("For a sorted list the", earlier)
+    assert "at the end or is absent and larger than every item" in _answer(
+        _SORTED, conditional, _SEARCH
+    )
+    assert "not present" in _answer(_SORTED, conditional.replace("stop early", "continue"), _SEARCH)
+    assert "not present" in _answer(_SORTED, reply.replace("[S2]", "[S1]"), _SEARCH)
+    assert "not present" in _answer(_SORTED, reply, _SEARCH.model_copy(update={"slide": None}))
+    assert "not present" in _answer(_SORTED, reply.replace("at the end", "at the start"), _SEARCH)
+
+
 def test_swap_explains_effect_on_the_larger_item() -> None:
     example = _excerpt(
         10,
@@ -245,6 +289,8 @@ def test_swap_explains_effect_on_the_larger_item() -> None:
     )
     conditional = "When the pair is in the wrong order, it swaps them [S3]."
     assert "moving the larger item" in _answer(q, conditional, example, rule)
+    compare = "If the previous item is larger than the next item, bubble sort swaps them [S3]."
+    assert "moving the larger item" in _answer(q, compare, example, rule)
     assert "moving the larger item" not in _answer(q, "It is wrong to say " + answer, example, rule)
     assert _answer(q, answer, example.model_copy(update={"slide": None}), rule) == (
         "It swaps them [00:40]."
@@ -253,6 +299,32 @@ def test_swap_explains_effect_on_the_larger_item() -> None:
     assert (
         _answer(q.replace("bubble", "insertion"), answer, example, rule) == "It swaps them [00:40]."
     )
+
+
+def test_amortized_comparison_replaces_a_repeated_bare_marker_only_with_evidence() -> None:
+    passage = _excerpt(
+        20,
+        "The cost of k searches is k log n.",
+        "Is the cost of sorting plus that less than k searches doing linear search?",
+        "Yes.",
+        "For large k, the sort time becomes irrelevant.",
+        slide="Amortized cost\nSORT + K*O(log n) < K*O(n)",
+    )
+    q = "How do k lookups change the decision to sort first?"
+    reply = (
+        r"$\text{SORT} + k \times O(\log n) < k \times O(n)$ [4]"
+        "\nFor large $k$, the sorting time becomes irrelevant if the cost of sorting "
+        "is small enough [4]."
+    )
+    fixed = _answer(q, reply, passage)
+    assert "$ [00:20] [00:21]" in fixed
+    assert "enough [00:23]" in fixed
+    assert _answer(q, reply, passage.model_copy(update={"slide": None})) == reply
+    other = reply.replace("<", ">")
+    assert _answer(q, other, passage) == other
+    assert _answer(q, reply, _excerpt(20, *(s.text for s in passage.sentences[:-1]))) == reply
+    different = reply.replace("[4].", "[5].")
+    assert "[5]" in _answer(q, different, passage)
 
 
 def test_shuffle_condition_links_to_the_displayed_loop() -> None:
@@ -313,3 +385,57 @@ def test_failure_message_uses_the_revised_program_and_its_explanation() -> None:
     assert "[00:20]" in _answer(q, reply, p.model_copy(update={"slide": None}))
     assert "[00:20]" in _answer(q, reply.replace("!=", "=="), p)
     assert "[00:20]" in _answer(q, "It is wrong to say " + reply, p)
+    variant = reply.replace(" and prints", ", it prints")
+    assert _answer(q, variant, p) == variant.replace("[S1]", "[00:21]")
+
+
+def test_negative_cube_uses_separate_magnitude_and_sign_evidence() -> None:
+    q = "How does the cube root algorithm handle a negative input?"
+    p = _excerpt(
+        20,
+        "This is the introduction.",
+        "Use the absolute value because we might want to find the cube root of a negative number.",
+        "If the cube was less than zero, the cube root is negative.",
+        slide="for guess in range(abs(cube)+1):\nif cube < 0:\n    guess = -guess",
+    )
+    answer = (
+        "Use `for guess in range(abs(cube)+1):` [S2] [S1].\n"
+        "`if cube < 0:` [S1]\n`    guess = -guess` [S1]"
+    )
+    fixed = _answer(q, answer, p)
+    assert "[00:20]" not in fixed
+    assert fixed.count("[00:21]") == 1
+    assert fixed.count("[00:22]") == 2
+    assert "[00:20]" in _answer(q, answer, p.model_copy(update={"slide": None}))
+    assert "[00:20]" in _answer(q, answer, _excerpt(20, p.sentences[0].text, slide="if cube < 0:"))
+    assert "[00:20]" in _answer(q, answer.replace("guess = -guess", "guess = guess"), p)
+    assert "[00:20]" in _answer("What are loops?", answer, p)
+
+
+def test_small_input_warning_cites_the_timing_argument() -> None:
+    q = "Why is measuring running time a poor way to compare algorithms?"
+    p = _excerpt(
+        20,
+        "Timing also depends on the computer.",
+        "What I measure on small inputs doesn't necessarily predict what happens",
+        "when I test large problems.",
+    )
+    reply = "Running time is not predictable based on small inputs [S1]."
+    assert _answer(q, reply, p) == reply.replace("[S1]", "[00:21]")
+    assert "[00:20]" in _answer(q, reply, _excerpt(20, *[s.text for s in p.sentences[:2]]))
+    assert "[00:20]" in _answer("What is a small input?", reply, p)
+    assert "[00:20]" in _answer(q, "It's wrong to say " + reply, p)
+
+
+def test_interruption_confirmation_requires_an_explicit_followup() -> None:
+    q = "What made the lecturer stop the run with Ctrl+C?"
+    utterance = "I just hit Control -C because I feel like I've entered an infinite loop."
+    reply = "The lecturer pressed Ctrl+C because they suspected an infinite loop [S1]."
+    confirmed = _excerpt(50, utterance, "And in fact, I have.")
+    assert _answer(q, reply, confirmed) == (
+        reply.replace("[S1]", "[00:50]") + " The lecturer confirmed the loop [00:51]."
+    )
+    for second in ("And in fact, I have not.", "Let's start over."):
+        assert "confirmed" not in _answer(q, reply, _excerpt(50, utterance, second))
+    assert "confirmed" not in _answer(q, reply.replace("[S1]", "[S2]"), confirmed)
+    assert "confirmed" not in _answer(q, reply, _excerpt(50, utterance))

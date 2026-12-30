@@ -16,29 +16,31 @@ behind.
 """
 
 import contextlib
+import hashlib
 import html
 import statistics
+import tempfile
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
-from lecture_core.notes import StudyNotes, format_timestamp
-from lecture_core.qa import Outline
-from lecture_core.timeline import SlideReading
-from lecture_evals.client import ask, delete_thread, find_lecture, get
+from lecture_core.notes import format_timestamp
+from lecture_evals.client import ask, delete_thread, find_lecture
 from lecture_evals.golden import GoldenQuestion, GoldenSet
 from lecture_evals.performance import percentiles
 from lecture_evals.runs import SuiteResult, file_sha256
-from lecture_llm.agents import Prompt, Usage, attr, render_slide
-from lecture_llm.qa import render_outline
+from lecture_llm.agents import Prompt, Usage
+from lecture_llm.pricing import text_cost_usd
+from lecture_llm.qa import FittedEvidence
 
 DEFAULT_DATASET = Path("evals/datasets/golden-qa/mit-6.0001-lecture-10.json")
 JUDGE_PROMPTS = Path("prompts/evals")
@@ -59,6 +61,7 @@ class CitationSeen(BaseModel):
     label: str
     at_s: float
     valid: bool
+    issued: bool | None = None
 
 
 class AnswerCheck(BaseModel):
@@ -77,6 +80,11 @@ class AnswerCheck(BaseModel):
     client_first_text_ms: float | None = None
     client_total_ms: float | None = None
     estimated_cost_usd: float | None = None
+    answer_usage: Usage | None = None
+    judge_usage: Usage | None = None
+    judge_cost_usd: float | None = None
+    evidence_sha256: str | None = None
+    revisions: dict[str, str] | None = None
 
 
 class AnswersReport(BaseModel):
@@ -87,6 +95,7 @@ class AnswersReport(BaseModel):
     answer_model: str | None
     judge_model: str
     results: list[AnswerCheck]
+    dataset_status: str | None = None
 
 
 class Judge:
@@ -96,7 +105,13 @@ class Judge:
         self._agent = Agent(model, output_type=Judgement, instructions=self.prompt.text)
 
     def grade(
-        self, question: str, reference: str | None, passages: str, answer: str
+        self,
+        question: str,
+        reference: str | None,
+        passages: str,
+        answer: str,
+        *,
+        usage: Usage | None = None,
     ) -> tuple[Judgement, Usage]:
         prompt = "\n\n".join(
             [
@@ -106,35 +121,72 @@ class Judge:
                 f"<answer>{html.escape(answer)}</answer>",
             ]
         )
-        result = self._agent.run_sync(prompt)
-        usage = Usage()
-        usage.add(result.usage)
-        return result.output, usage
+        usage = usage or Usage()
+        observed = RunUsage()
+        try:
+            result = self._agent.run_sync(prompt, usage=observed)
+            return result.output, usage
+        finally:
+            usage.add(observed)
 
 
-def render_evidence(
-    sources: Sequence[dict[str, Any]],
-    transcript: Sequence[dict[str, Any]],
-    slides: Mapping[str, SlideReading] | None = None,
-) -> str:
-    """The passages an answer was given, rebuilt from its sources, the lecture's transcript and
-    the slide on screen in each segment (`slides`, by segment id), as the answer model saw
-    them. Without the slides, a claim read off a slide looks unsupported."""
-    blocks = []
-    for source in sources:
-        span = f"{format_timestamp(source['start_s'])}-{format_timestamp(source['end_s'])}"
-        slide = f" slide={attr(source['slide_title'])}" if source.get("slide_title") else ""
-        lines = [f'<passage time="{span}"{slide}>']
-        reading = (slides or {}).get(source.get("segment_id", ""))
-        if reading is not None and (rendered := render_slide(reading)):
-            lines.append(f"<slide>\n{rendered}\n</slide>")
-        lines += [
-            f"[{format_timestamp(line['start_s'])}] {html.escape(line['text'])}"
-            for line in transcript
-            if source["start_s"] - 0.5 <= line["start_s"] < source["end_s"]
-        ]
-        blocks.append("\n".join([*lines, "</passage>"]))
-    return "<passages>\n" + "\n".join(blocks) + "\n</passages>"
+class AnswerFixture(BaseModel):
+    """Explicit local capture for offline replays. The report stores only the digest."""
+
+    lecture_id: uuid.UUID
+    question_id: str
+    question: str
+    answer: str
+    answer_model: str | None
+    evidence: FittedEvidence
+    raw_deltas: list[str]
+
+
+def _snapshot(events: Sequence[dict[str, Any]], lecture_id: uuid.UUID) -> FittedEvidence:
+    snapshots = [event.get("evidence") for event in events if event["type"] == "evidence"]
+    if len(snapshots) != 1:
+        raise LookupError("The API must send one fitted evidence snapshot per answer")
+    try:
+        snapshot = FittedEvidence.model_validate(snapshots[0])
+    except ValidationError:
+        raise LookupError("Malformed fitted evidence") from None
+    if any(p.lecture_id != lecture_id for p in snapshot.passages) or (
+        snapshot.outline and snapshot.outline.lecture_id != lecture_id
+    ):
+        raise LookupError("Fitted evidence belongs to another lecture")
+    if snapshot.passages and (not snapshot.blocks or not snapshot.refs):
+        raise LookupError("Missing fitted evidence blocks or reference markers")
+    return snapshot
+
+
+def _save_fixture(
+    folder: Path,
+    question: GoldenQuestion,
+    events: Sequence[dict[str, Any]],
+    snapshot: FittedEvidence,
+    lecture_id: uuid.UUID,
+) -> None:
+    captures = [event.get("raw_deltas") for event in events if event["type"] == "fixture"]
+    if len(captures) != 1:
+        raise LookupError("The API must send one raw delta capture per fixture")
+    answer = events[-1]["answer"]
+    try:
+        fixture = AnswerFixture(
+            lecture_id=lecture_id,
+            question_id=question.id,
+            question=question.question,
+            answer=answer["content"],
+            answer_model=answer.get("model"),
+            evidence=snapshot,
+            raw_deltas=captures[0],
+        )
+    except ValidationError:
+        raise LookupError("Malformed raw deltas") from None
+    # Use exclusive, owner-only files. Never use a dataset-supplied ID as a path.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=folder, suffix=".json", delete=False
+    ) as out:
+        out.write(fixture.model_dump_json(indent=2))
 
 
 def on_target(question: GoldenQuestion, citations: Sequence[CitationSeen]) -> bool:
@@ -152,55 +204,39 @@ def evaluate(
     lecture_id: uuid.UUID | None = None,
     dataset: str = "",
     pause_s: float = 0.0,
+    fixtures_dir: Path | None = None,
+    report_path: Path | None = None,
 ) -> AnswersReport:
-    started_at = datetime.now(UTC)
     lecture_id = lecture_id or find_lecture(client, golden.lecture)
-    transcript: list[dict[str, Any]] = get(client, f"/v1/lectures/{lecture_id}/transcript")
-    # What the API gives the answer model besides the speech, rendered the same way: each
-    # segment's slide, and the lecture's outline.
-    readings = {
-        s["slide_id"]: SlideReading(
-            slide_id=s["slide_id"],
-            title=s["title"],
-            text=s["text"],
-            figure_description=s["figure_description"],
-            latex=s["latex"],
-            code=s["code"],
-        )
-        for s in get(client, f"/v1/lectures/{lecture_id}/slides")
-    }
-    slides = {
-        segment["segment_id"]: readings[segment["slide_id"]]
-        for segment in get(client, f"/v1/lectures/{lecture_id}/timeline")
-        if segment["slide_id"] in readings
-    }
-    notes = StudyNotes.model_validate(get(client, f"/v1/lectures/{lecture_id}/notes")["notes"])
-    outline = render_outline(
-        Outline(lecture_id=lecture_id, summary=notes.tldr, chapters=notes.chapters)
+    report = AnswersReport(
+        dataset=dataset,
+        dataset_status=golden.status,
+        api_url=str(client.base_url),
+        lecture_id=lecture_id,
+        started_at=datetime.now(UTC),
+        answer_model=None,
+        judge_model=judge.model_name,
+        results=[],
     )
-    results = []
-    answer_model = None
-    for question in golden.questions:
-        response = ask(client, lecture_id, question.question)
-        events = response.events
-        last = events[-1]
-        answer = last.get("answer") or {}
-        answer_model = answer.get("model") or answer_model
-        citations = [
-            CitationSeen(label=c["label"], at_s=c["at_s"], valid=c["valid"])
-            for c in answer.get("citations") or []
-        ]
-        error = last.get("detail") if last["type"] == "error" else None
-        judgement = None
-        if error is None:
-            evidence = render_evidence(answer.get("sources") or [], transcript, slides)
-            evidence += "\n\n" + outline
-            judgement, _ = judge.grade(
-                question.question, question.answer, evidence, answer["content"]
-            )
-        usage = answer.get("usage") or {}
-        results.append(
-            AnswerCheck(
+    if fixtures_dir:
+        fixtures_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        for question in golden.questions:
+            response = ask(client, lecture_id, question.question, fixture=fixtures_dir is not None)
+            events = response.events
+            last = events[-1]
+            answer = last.get("answer") or {}
+            report.answer_model = answer.get("model") or report.answer_model
+            if events[0]["type"] == "start":
+                with contextlib.suppress(httpx.HTTPError):
+                    delete_thread(client, events[0]["thread_id"])
+            error = last.get("detail") if last["type"] == "error" else None
+            citations = [
+                CitationSeen(label=c["label"], at_s=c["at_s"], valid=c["valid"])
+                for c in answer.get("citations") or []
+            ]
+            usage = Usage.model_validate(answer["usage"]) if answer.get("usage") else None
+            check = AnswerCheck(
                 id=question.id,
                 kind=question.kind,
                 question=question.question,
@@ -208,31 +244,60 @@ def evaluate(
                 error=error,
                 citations=citations,
                 on_target=on_target(question, citations) if question.answerable else None,
-                judgement=judgement,
+                judgement=None,
                 first_token_ms=answer.get("first_token_ms"),
                 total_ms=answer.get("total_ms"),
                 client_first_text_ms=response.first_text_ms,
                 client_total_ms=response.elapsed_ms,
                 estimated_cost_usd=answer.get("cost_usd"),
-                tokens=usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
-                if usage
-                else None,
+                tokens=usage.input_tokens + usage.output_tokens if usage else None,
+                answer_usage=usage,
             )
+            report.results.append(check)
+            if error is None:
+                _grade(check, question, events, lecture_id, judge, fixtures_dir)
+            time.sleep(pause_s)
+    finally:
+        if report_path is not None:
+            report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    return report
+
+
+def _grade(
+    check: AnswerCheck,
+    question: GoldenQuestion,
+    events: Sequence[dict[str, Any]],
+    lecture_id: uuid.UUID,
+    judge: Judge,
+    fixtures_dir: Path | None,
+) -> None:
+    # Record generation first. Preserve known usage if a missing snapshot or interrupted
+    # judge stops the suite, and propagate the error so the gate cannot pass.
+    check.error = "Grading incomplete"
+    snapshot = _snapshot(events, lecture_id)
+    if fixtures_dir:
+        _save_fixture(fixtures_dir, question, events, snapshot, lecture_id)
+    check.evidence_sha256 = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
+    check.revisions = snapshot.revisions
+    issued = set((snapshot.refs or {}).values())
+    for citation in check.citations:
+        citation.issued = format_timestamp(citation.at_s) in issued
+    usage = Usage()
+    check.judge_usage = usage
+    try:
+        check.judgement, _ = judge.grade(
+            question.question,
+            question.answer,
+            "\n\n".join(snapshot.blocks),
+            check.answer,
+            usage=usage,
         )
-        # Leaving a thread behind isn't worth failing the run over.
-        if events[0]["type"] == "start":
-            with contextlib.suppress(httpx.HTTPError):
-                delete_thread(client, events[0]["thread_id"])
-        time.sleep(pause_s)
-    return AnswersReport(
-        dataset=dataset,
-        api_url=str(client.base_url),
-        lecture_id=lecture_id,
-        started_at=started_at,
-        answer_model=answer_model,
-        judge_model=judge.model_name,
-        results=results,
-    )
+        check.error = None
+    finally:
+        if usage.requests:
+            check.judge_cost_usd = text_cost_usd(
+                judge.model_name, usage.input_tokens, usage.output_tokens
+            )
 
 
 def metrics(report: AnswersReport) -> dict[str, float]:
@@ -277,6 +342,11 @@ def metrics(report: AnswersReport) -> dict[str, float]:
         else 0.0,
         "errors": float(sum(r.error is not None for r in results)),
     }
+    # Historical reports have no proof of which markers were shown.
+    if all(c.issued is not None for c in citations) and any(r.evidence_sha256 for r in results):
+        values["citations_issued"] = (
+            statistics.fmean(bool(c.issued) for c in citations) if citations else 1.0
+        )
     timings: dict[str, Sequence[float]] = {
         "first_token": first_tokens,
         "total": totals,
@@ -290,25 +360,56 @@ def metrics(report: AnswersReport) -> dict[str, float]:
     costs = [r.estimated_cost_usd for r in results if r.estimated_cost_usd is not None]
     if costs:
         values["estimated_usd_per_answer"] = statistics.fmean(costs)
+        values["estimated_usd_generation"] = sum(costs)
+    values["generation_unknown"] = sum(
+        r.estimated_cost_usd is None or (r.error is not None and r.error != "Grading incomplete")
+        for r in results
+    )
+    grading = [r for r in results if r.judgement is not None or r.judge_usage is not None]
+    judge_costs = [r.judge_cost_usd for r in grading if r.judge_cost_usd is not None]
+    if judge_costs:
+        values["estimated_usd_grading"] = sum(judge_costs)
+    values["grading_unknown"] = sum(
+        r.judge_cost_usd is None or r.judgement is None for r in grading
+    )
+    if any(r.answer_usage for r in results):
+        values["generation_requests"] = sum(
+            r.answer_usage.requests for r in results if r.answer_usage
+        )
+    if any(r.judge_usage for r in grading):
+        values["grading_requests"] = sum(r.judge_usage.requests for r in grading if r.judge_usage)
     if tokens:
         values["tokens_per_answer"] = statistics.fmean(tokens)
     return values
 
 
 def run(
-    client: httpx.Client, dataset: Path, judge: Judge, out_dir: Path, pause_s: float = 0.0
+    client: httpx.Client,
+    dataset: Path,
+    judge: Judge,
+    out_dir: Path,
+    pause_s: float = 0.0,
+    fixtures_dir: Path | None = None,
 ) -> tuple[SuiteResult, AnswersReport]:
-    report = evaluate(client, GoldenSet.load(dataset), judge, dataset=str(dataset), pause_s=pause_s)
     folder = out_dir / "answers"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{dataset.stem}-{report.started_at.strftime('%Y%m%dT%H%M%SZ')}.json"
-    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    path = folder / f"{dataset.stem}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
+    report = evaluate(
+        client,
+        GoldenSet.load(dataset),
+        judge,
+        dataset=str(dataset),
+        pause_s=pause_s,
+        fixtures_dir=fixtures_dir,
+        report_path=path,
+    )
     result = SuiteResult(
         suite="answers",
         dataset=str(dataset),
         dataset_sha256=file_sha256(dataset),
         lecture_id=report.lecture_id,
         config={
+            "dataset_status": report.dataset_status,
             "answer_model": report.answer_model,
             "judge_model": report.judge_model,
             "judge_prompt": judge.prompt.fingerprint,
@@ -325,6 +426,7 @@ def to_markdown(report: AnswersReport) -> str:
     lines = [
         f"{len(report.results)} questions, answered by {report.answer_model}, judged by "
         f"{report.judge_model} (not yet calibrated against hand grades).",
+        f"Dataset status `{report.dataset_status or 'unknown'}`.",
         "",
         "| Metric | Value |",
         "|---|---|",
@@ -353,8 +455,10 @@ def _label(r: AnswerCheck) -> str:
 
 
 def _show(name: str, value: float) -> str:
-    if name == "estimated_usd_per_answer":
+    if name.startswith("estimated_usd_"):
         return f"${value:.6f}"
+    if name.endswith(("_requests", "_unknown")):
+        return f"{value:.0f}"
     if name.endswith("_ms"):
         return f"{value / 1000:.1f} s"
     if name in {

@@ -201,7 +201,14 @@ def _attached_files(entry: ArtifactEnvelope) -> Iterator[str]:
             yield slide.image_key
 
 
-def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5) -> list[str]:
+def load(
+    api: Api,
+    storage: Store,
+    timeout_s: float = 30 * 60,
+    poll_s: float = 5,
+    *,
+    allow_paid_processing: bool = False,
+) -> list[str]:
     """Makes the manifest's courses and lectures, processes the lectures and waits for them,
     picking up where an earlier attempt stopped: a lecture that's ready is left alone, one whose
     video never arrived gets it, one that failed is processed again, and one still processing
@@ -241,7 +248,8 @@ def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5
             storage.copy(f"demo/{entry.video}", key)
             json_body(api.post(f"/v1/lectures/{lecture['id']}/complete-upload"))
         if lecture["status"] != "processing":
-            json_body(api.post(f"/v1/lectures/{lecture['id']}/process"))
+            suffix = "" if allow_paid_processing else "?cache_only=true"
+            json_body(api.post(f"/v1/lectures/{lecture['id']}/process{suffix}"))
         pending[lecture["id"]] = entry.title
         print(f"Processing {entry.title}", flush=True)
     made = list(pending.values())
@@ -250,7 +258,8 @@ def load(api: Api, storage: Store, timeout_s: float = 30 * 60, poll_s: float = 5
         for lecture_id, title in list(pending.items()):
             status = json_body(api.get(f"/v1/lectures/{lecture_id}"))["status"]
             if status == "failed":
-                raise RuntimeError(f"{title} failed to process: see its runs")
+                runs = json_body(api.get(f"/v1/lectures/{lecture_id}/runs"))
+                raise RuntimeError(f"{title} failed to process: {runs[0]['error']}")
             if status == "ready":
                 print(f"Ready: {title}", flush=True)
                 del pending[lecture_id]
@@ -285,6 +294,7 @@ def main(argv: list[str] | None = None) -> None:
     export_command.add_argument("out", type=Path, help="new or empty directory for this export")
     load_command = commands.add_parser("load", help="make the demo lectures through the API")
     load_command.add_argument("--timeout", type=float, default=30 * 60, help="seconds")
+    load_command.add_argument("--allow-paid-processing", action="store_true")
     args = parser.parse_args(argv)
 
     storage = ObjectStorage(Settings())
@@ -293,7 +303,9 @@ def main(argv: list[str] | None = None) -> None:
             manifest = export(client, storage, args.out, client)
             print(f"Exported {len(manifest.lectures)} lectures to {args.out}")
         else:
-            made = load(client, storage, args.timeout)
+            made = load(
+                client, storage, args.timeout, allow_paid_processing=args.allow_paid_processing
+            )
             print(f"Loaded {len(made)} lectures")
 
 

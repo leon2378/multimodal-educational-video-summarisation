@@ -54,6 +54,36 @@ def test_infix_syntax_uses_the_expression_even_when_speech_reverses_the_terms() 
     assert "operator, operand, operator" in _answer(q, reply.replace("S1", "S2"), p)
 
 
+def test_infix_preserves_literal_quotes_and_checks_all_cited_lines() -> None:
+    q = "What does adding a word to a number show about syntax and static semantics?"
+    p = _excerpt(
+        20,
+        "The expression has the form operator, operand, operator.",
+        "Syntax is OK because you have operator, operand, operator.",
+        "There is no meaning to this operation.",
+        slide='2 * 5 is syntactically valid\n5 + "AB" is a static semantic error',
+    )
+    reply = (
+        '* Syntax: An expression such as `5 + "AB"` follows the correct syntactic form of '
+        "operator, operand, operator [S1], [S2]."
+    )
+    assert _answer(q, reply, p) == (
+        '* Syntax: An expression such as `5 + "AB"` places the operator between two operands '
+        "[00:20], [00:21]."
+    )
+    pattern = reply.replace(
+        "the correct syntactic form of operator, operand, operator",
+        "an `operator, operand, operator` pattern",
+    )
+    assert _answer(q, pattern, p) == _answer(q, reply, p)
+    for original in (
+        reply.replace("[S2]", "[S3]"),
+        reply.replace("An expression", "The lecturer said an expression"),
+        reply.replace("follows", "never follows"),
+    ):
+        assert "operator, operand, operator" in _answer(q, original, p)
+
+
 _TAPE = _excerpt(
     45,
     "And the six primitives are",
@@ -163,6 +193,38 @@ def test_headerless_list_distinguishes_a_possible_split_from_the_spoken_count() 
         assert _answer(_ACTIONS, different, related) == different.replace(
             "[S2]", "[00:46]"
         ).replace("[S1]", "[00:45]")
+
+
+def test_split_action_with_spoken_note_preserves_uncertainty() -> None:
+    reply = (
+        "The lecturer attributes the following six primitive operations to the tape example:\n"
+        "- Move left [S2]\n- Move right [S2]\n- Read [S2]\n"
+        '- "right" (the possible reading of the spoken "read right" split) [S2]\n'
+        "- Scan [S2]\n- Do nothing [S2]"
+    )
+    related = _excerpt(45, *(s.text for s in _TAPE.sentences), "You can write a program.")
+    result = _answer(_ACTIONS, reply, related)
+    assert "“read right” is ambiguous [00:46]" in result
+    assert "uncertain" in result
+    assert "- read [00:46]\n- write [00:46]" in result
+    assert '- "right"' not in result
+    assert result.endswith("- do nothing [00:46]")
+    assert "write" not in _answer(_ACTIONS, reply, _TAPE)
+    assert "write" not in _answer(_ACTIONS, reply, _TAPE, _excerpt(70, "Write a program."))
+    annotation = ' (the possible reading of the spoken "read right" split)'
+    assert "write" in _answer(_ACTIONS, reply.replace(annotation, ""), related)
+    assert "write" in _answer(
+        _ACTIONS, reply.replace(annotation, ' (uncertain split of "read right")'), related
+    )
+    for other in (
+        reply.replace('"read right" split', '"read a cell" split'),
+        reply.replace("- Read [S2]", "- Read [S1]"),
+        reply.replace("- Read [S2]", "- Read [S2] first"),
+        reply.replace('- "right"', '- "left"'),
+    ):
+        assert _answer(_ACTIONS, other, related) == other.replace("[S2]", "[00:46]").replace(
+            "[S1]", "[00:45]"
+        )
 
 
 def test_only_standalone_refusals_can_be_recovered_from_fitted_speech() -> None:
@@ -462,6 +524,14 @@ def test_rebinding_includes_independently_supported_suffix_and_original() -> Non
     assert "original `hello` stays unchanged [01:33]" in fixed
     new = 'It is bound to a new string object, `"yello"` [S3].'
     assert "`ello` [01:30]" in _answer(_BINDING, new, p)
+    postscript = "It binds to the new object `yello`. [S3]"
+    corrected = _answer(_BINDING, postscript, p)
+    assert "`yello` [01:31] [01:32]." in corrected
+    assert "`ello` [01:30]" in corrected
+    assert "original `hello` stays unchanged [01:33]." in corrected
+    assert "stays unchanged" not in _answer(_BINDING, postscript.replace("S3", "S2"), p)
+    alternative = postscript + " That is a separate observation."
+    assert "That is a separate observation." in _answer(_BINDING, alternative, p)
     other = _excerpt(10, "Strings are immutable.")
     unrelated = _excerpt(20, "This makes y, e, l, l, o.", "Bind it to yellow.", slide=_STRINGS)
     assert "unchanged" not in _answer(_BINDING, "The result is `yellow` [S3].", other, unrelated)

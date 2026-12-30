@@ -1,7 +1,7 @@
 """Temporal activities: thin wrappers that call the stage functions (ADR 0002).
 
-Compute activities are plain functions run on the worker's thread pool; the two that write to
-Postgres are async. Every stage goes through the stage cache in object storage, so a retried
+Compute activities run on the worker's thread pool. LLM calls post ledger writes to the
+worker's database loop. Every stage goes through the stage cache in object storage, so a retried
 activity, or a re-run with one prompt changed, reuses everything already computed.
 """
 
@@ -10,14 +10,15 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -40,6 +41,7 @@ from lecture_core.processing import ProcessInput, StageInfo
 from lecture_core.storage import ObjectStorage
 from lecture_core.timeline import SlideDeck, Timeline, Transcript
 from lecture_llm.agents import LectureLLM, Usage
+from lecture_llm.ledger import UsageLedger
 from lecture_llm.pricing import text_cost_usd
 from lecture_perception import fetch, media
 from lecture_perception.asr import Transcriber
@@ -47,7 +49,7 @@ from lecture_perception.media import MediaError, MediaInfo
 from lecture_perception.ocr import DeckOcr, RoutingConfig, SlideOCR
 from lecture_perception.slides import DetectorConfig
 from lecture_pipeline import stages
-from lecture_pipeline.cache import StageCache, StageResult
+from lecture_pipeline.cache import CacheMiss, StageCache, StageResult
 from lecture_pipeline.fuse import split_sentences
 from lecture_pipeline.media_cache import VideoCache
 from lecture_pipeline.temporal.contracts import (
@@ -110,6 +112,7 @@ class Resources:
     fetch: FetchSettings = field(default_factory=FetchSettings)
     overlap_words: int = 0
     detailed_slides: bool = False
+    ledger_loop: asyncio.AbstractEventLoop | None = None
 
 
 # What a fetched video is stored as, by the extension yt-dlp gave it.
@@ -130,10 +133,12 @@ class PipelineActivities:
         self._local = threading.local()
 
     def _context(self, request: StageInput) -> stages.Context:
-        if not request.revision:
+        if not request.revision and not request.cache_only:
             return self.ctx
         store = self.resources.storage
-        return stages.Context(StageCache(store, request.revision), store)
+        return stages.Context(
+            StageCache(store, request.revision, cache_only=request.cache_only), store
+        )
 
     # CPU queue
 
@@ -187,8 +192,9 @@ class PipelineActivities:
     @activity.defn(name="ingest")
     def ingest(self, request: ProcessInput) -> IngestOutcome:
         video, sha = self._video(request.source_key, expected_sha256=None)
-        probe, probe_info = _timed("probe", lambda: stages.probe(self.ctx, video, sha))
-        audio, audio_info = _timed("audio", lambda: stages.audio(self.ctx, video, sha))
+        ctx = self._context(StageInput(cache_only=request.cache_only))
+        probe, probe_info = _timed("probe", lambda: stages.probe(ctx, video, sha))
+        audio, audio_info = _timed("audio", lambda: stages.audio(ctx, video, sha))
         return IngestOutcome(
             video_sha256=sha,
             probe=StageRef(stage="probe", key=probe.key),
@@ -264,7 +270,7 @@ class PipelineActivities:
 
     @activity.defn(name="persist_results")
     async def persist_results(self, request: PersistInput) -> None:
-        """Publish all study material atomically. A retry must not duplicate the charge."""
+        """Publish study material atomically, including the full reference usage."""
         loaded = await asyncio.to_thread(self._load_for_persist, request)
         async with self._sessionmaker()() as session, session.begin():
             run = await session.get(PipelineRun, request.run_id, with_for_update=True)
@@ -280,7 +286,8 @@ class PipelineActivities:
             lecture.duration_s = loaded.info.duration_s
             run.stages = [info.model_dump() for info in request.stages]
             run.llm_usage = loaded.usage
-            if loaded.spent_usd:
+            # Only histories started before per-operation accounting settle at publication.
+            if not request.metered and loaded.spent_usd:
                 session.add(
                     UsageEvent(
                         user_id=lecture.owner_id, kind=UsageKind.LLM, cost_usd=loaded.spent_usd
@@ -370,34 +377,35 @@ class PipelineActivities:
         texts = self._load(request.ocr, DeckOcr)
         mode = self.resources.slide_reader
         routing = RoutingConfig(check_symbols=self.resources.detailed_slides)
+        llm = self._llms(request)()
         return _outcome(
             "read_slides",
-            lambda: stages.read_slides(
-                self._context(request), deck, self._llm(), texts, mode, routing
-            ),
+            lambda: stages.read_slides(self._context(request), deck, llm, texts, mode, routing),
         )
 
     @activity.defn(name="plan_chapters")
     def plan_chapters(self, timeline: StageRef) -> StageOutcome:
         timeline_result = self._load(timeline, Timeline)
+        llm = self._llms(timeline)()
         return _outcome(
             "chapters",
-            lambda: stages.chapters(self._context(timeline), timeline_result, self._llm()),
+            lambda: stages.chapters(self._context(timeline), timeline_result, llm),
         )
 
     @activity.defn(name="draft_notes")
     def draft_notes(self, request: DraftInput) -> StageOutcome:
         timeline = self._load(request.timeline, Timeline)
         plan = self._load(request.chapters, stages.ChapterPlan)
+        llms = self._llms(request)
         return _outcome(
             "draft_notes",
             lambda: stages.draft_notes(
                 self._context(request),
                 timeline,
                 plan,
-                self._llm(),
+                llms(),
                 pool=self.resources.chapter_pool,
-                thread_llm=self._llm,
+                thread_llm=llms,
             ),
         )
 
@@ -422,6 +430,44 @@ class PipelineActivities:
 
     def _load[T: BaseModel](self, ref: StageRef, output_type: type[T]) -> StageResult[T]:
         return self.ctx.cache.load(ref.stage, ref.key, output_type)
+
+    def _llms(self, request: StageInput) -> Callable[[], LectureLLM]:
+        """Capture the attempt here. Chapter threads have no Temporal activity context."""
+        run_id = request.run_id
+        if run_id is None:
+            return self._llm
+        loop = self.resources.ledger_loop
+        if loop is None:
+            raise ApplicationError("this worker has no ledger loop", non_retryable=True)
+        attempt = activity.info().attempt
+        maker = self._sessionmaker()
+
+        async def start(model: str, purpose: str) -> tuple[UsageLedger, uuid.UUID]:
+            async with maker() as session:
+                user_id = await session.scalar(
+                    select(Lecture.owner_id).join(PipelineRun).where(PipelineRun.id == run_id)
+                )
+            ledger = UsageLedger(maker, run_id, user_id, model, attempt)
+            return ledger, await ledger.start(purpose)
+
+        @contextmanager
+        def meter(model: str, purpose: str) -> Iterator[Usage]:
+            # Delay thread cancellation until this call is accounted for. Chapter threads
+            # aren't cancellable by Temporal. A provider failure leaves the row pending.
+            shield = (
+                activity.shield_thread_cancel_exception()
+                if activity.in_activity()
+                else nullcontext()
+            )
+            with shield:
+                ledger, operation = asyncio.run_coroutine_threadsafe(
+                    start(model, purpose), loop
+                ).result()
+                usage = Usage()
+                yield usage
+                asyncio.run_coroutine_threadsafe(ledger.settle(operation, usage), loop).result()
+
+        return lambda: self._llm().with_meter(meter)
 
     def _llm(self) -> LectureLLM:
         """One per activity thread. Each thread drives its own event loop for the agents' calls,
@@ -580,8 +626,8 @@ def _timed[T: BaseModel](
     started = time.monotonic()
     try:
         result = step()
-    except MediaError as error:
-        raise ApplicationError(str(error), type="MediaError", non_retryable=True) from error
+    except (MediaError, CacheMiss) as error:
+        raise ApplicationError(str(error), type=type(error).__name__, non_retryable=True) from error
     info = StageInfo(stage=stage, seconds=time.monotonic() - started, cached=result.cached)
     return result, _measured(info)
 

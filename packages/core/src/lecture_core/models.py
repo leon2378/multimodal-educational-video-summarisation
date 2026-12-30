@@ -117,6 +117,7 @@ class Lecture(Base):
         default=LectureStatus.AWAITING_UPLOAD,
     )
     source_key: Mapped[str] = mapped_column(String(512))
+    deleting: Mapped[bool] = mapped_column(server_default=text("false"))
     # A lecture given as a link: processing downloads it to source_key first.
     source_url: Mapped[str | None] = mapped_column(String(2048))
     source_filename: Mapped[str] = mapped_column(String(255))
@@ -161,6 +162,9 @@ class PipelineRun(Base):
         ForeignKey("lectures.id", ondelete="CASCADE"), index=True
     )
     workflow_id: Mapped[str] = mapped_column(String(100))
+    # Persist the immutable request before contacting Temporal. Older runs have no request.
+    dispatch_input: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[RunStatus] = mapped_column(
         Enum(RunStatus, native_enum=False, length=16, values_callable=_enum_values),
         default=RunStatus.RUNNING,
@@ -352,6 +356,14 @@ class UsageEvent(Base):
         Enum(UsageKind, native_enum=False, length=16, values_callable=_enum_values)
     )
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"))
+    # A run or question can be deleted without losing its charges. The event ID identifies
+    # one actual operation. A missing usage payload means its outcome is still unknown.
+    scope_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    purpose: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(100))
+    attempt: Mapped[int | None]
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    cost_known: Mapped[bool | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -69,6 +69,7 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev libfreetype-dev
       - run: uv sync --locked
       - run: uv run ruff check --output-format=github .
       - run: uv run ruff format --diff .
@@ -92,6 +93,7 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev libfreetype-dev
       - run: uv sync --locked
       # Integration tests start Postgres and SeaweedFS with testcontainers. CI=true makes them
       # fail rather than skip if Docker is unavailable.
@@ -113,9 +115,8 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
-      # Every workspace package with every extra: the GPU image ships faster-whisper and CUDA.
-      - run: uv export --locked --all-packages --all-extras --no-emit-workspace --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
-      - run: uv run --locked pip-audit --disable-pip --requirement "$RUNNER_TEMP/requirements.txt"
+      # The PEP 751 export keeps the version of Pillow's source archive for the strict OSV audit.
+      - run: make audit
 
   web:
     name: Web app

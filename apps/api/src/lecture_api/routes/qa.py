@@ -17,11 +17,13 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
+import anyio
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -31,6 +33,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Send
 
 from lecture_api import quotas
 from lecture_api.access import (
@@ -76,7 +79,8 @@ from lecture_core.qa import ChatTurn, Outline, Passage, Sentence, find_citations
 from lecture_core.settings import Settings
 from lecture_core.timeline import SlideReading
 from lecture_llm.agents import Usage
-from lecture_llm.qa import AnswerLLM, fit_passages
+from lecture_llm.ledger import UsageLedger
+from lecture_llm.qa import AnswerLLM, FittedEvidence, fit_passages, fitted_evidence
 from lecture_llm.telemetry import record_usage
 from lecture_rag.index import Hit
 from lecture_rag.search import Searcher, SearchMode
@@ -288,6 +292,8 @@ async def _ask(
 
     events = _answer(
         question=question,
+        user_id=viewer.user_id,
+        evaluation=request.headers.get("X-Lecture-Eval"),
         history=history,
         scope=scope,
         sessionmaker=request.app.state.sessionmaker,
@@ -295,11 +301,34 @@ async def _ask(
         answerer=answerer,
         settings=settings,
     )
-    return StreamingResponse(
+    return _AnswerStream(
         events,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+class _AnswerStream(StreamingResponse):
+    """Close a suspended generator even when sending the last chunk failed."""
+
+    body_iterator: AsyncGenerator[str, None]
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
+class _EvidenceEvent(BaseModel):
+    type: Literal["evidence"] = "evidence"
+    evidence: FittedEvidence
+
+
+class _FixtureEvent(BaseModel):
+    type: Literal["fixture"] = "fixture"
+    raw_deltas: list[str]
 
 
 async def _threads(session: AsyncSession, *where: ColumnElement[bool]) -> list[ThreadOut]:
@@ -318,7 +347,9 @@ async def _answer(
     searcher: Searcher,
     answerer: AnswerLLM,
     settings: Settings,
-) -> AsyncIterator[str]:
+    user_id: uuid.UUID | None = None,
+    evaluation: str | None = None,
+) -> AsyncGenerator[str, None]:
     """The answer's events. The stream always ends with done or error, and the answer is saved
     either way."""
     started = time.monotonic()
@@ -330,6 +361,8 @@ async def _answer(
         model=answerer.model_name,
     )
     usage = Usage()
+    ledger = UsageLedger(sessionmaker, question.id, user_id, answerer.model_name)
+    raw_deltas: list[str] | None = [] if evaluation == "fixture" else None
     parts: list[str] = []
     passages: list[Passage] = []
     outline: Outline | None = None
@@ -337,7 +370,7 @@ async def _answer(
     # Both search and the model can raise the same HTTP client errors.
     stage = "rewrite"
     try:
-        query, used = await answerer.rewrite(question.content, history)
+        query, used = await answerer.rewrite(question.content, history, ledger=ledger)
         usage = usage + used
         answer.search_query = query
         stage = "search"
@@ -353,6 +386,8 @@ async def _answer(
             mode=SearchMode(settings.search_mode),
         )
         stage = "passages"
+        ranked = {(h.lecture_id, h.segment_id) for h in hits}
+        revisions: dict[str, str] = {}
         async with sessionmaker() as session:
             if scope.lecture_id is not None:
                 outline = await _outline(session, scope.lecture_id)
@@ -363,6 +398,14 @@ async def _answer(
                 # Keep sources, citation validation and the judge aligned with the prompt.
                 passages = fit_passages(passages, settings.qa_passage_chars)
                 hits = hits[: len(passages)]
+            if evaluation in {"evidence", "fixture"} and passages:
+                rows = await session.execute(
+                    select(SummaryRow.lecture_id, SummaryRow.run_id).where(
+                        SummaryRow.lecture_id.in_({p.lecture_id for p in passages}),
+                        SummaryRow.kind == "study_notes",
+                    )
+                )
+                revisions = {str(lid): str(run_id) for lid, run_id in rows if run_id}
         if scope.course_id is not None:
             passages = label_lectures(passages, scope.titles, scope.numbers)
         labels = {passage.lecture_id: passage.label for passage in passages}
@@ -372,24 +415,39 @@ async def _answer(
         ]
         answer.sources = [source.model_dump(mode="json") for source in sources]
         yield _sse(AskSources(search_query=query, sources=sources))
+        fitted = fitted_evidence(passages, outline, ranked=ranked, revisions=revisions)
+        if evaluation in {"evidence", "fixture"}:
+            yield _sse(_EvidenceEvent(evidence=fitted))
         # The answer gets the question as it reads on its own, as search did: with the
         # conversation alone, the model took a follow-up's "summarise it" for the whole lecture.
         stage = "answer"
         deltas = (
-            answerer.stream_answer(query, passages, history, usage, outline)
+            answerer.stream_answer(
+                query,
+                passages,
+                history,
+                usage,
+                outline,
+                ledger=ledger,
+                fitted=fitted,
+                raw_deltas=raw_deltas,
+            )
             if passages
             else _just(scope.nothing_found)
         )
-        async for delta in deltas:
-            if answer.first_token_ms is None:
-                answer.first_token_ms = _ms_since(started)
-            parts.append(delta)
-            yield _sse(AskDelta(text=delta))
+        async with aclosing(deltas):
+            async for delta in deltas:
+                if answer.first_token_ms is None:
+                    answer.first_token_ms = _ms_since(started)
+                parts.append(delta)
+                yield _sse(AskDelta(text=delta))
         if settings.qa_verify_claims and passages and parts:
             warning = ""
             try:
                 async with asyncio.timeout(20):
-                    supported = await answerer.verify("".join(parts), passages, outline, usage)
+                    supported = await answerer.verify(
+                        "".join(parts), passages, outline, usage, ledger=ledger
+                    )
                 if not supported:
                     warning = "Some claims could not be verified against their citations."
             except Exception:
@@ -422,11 +480,11 @@ async def _answer(
         thread = await session.get(QAThread, question.thread_id)
         if thread is not None:
             thread.updated_at = datetime.now(UTC)
-        if cost := quotas.answer_cost(answer.model, answer.usage):
-            quotas.record(session, UsageKind.LLM, thread.user_id if thread else None, cost)
         await session.flush()
     metrics.qa_duration.record(_ms_since(started), outcome)
     saved = MessageOut.model_validate(answer)
+    if raw_deltas is not None and failure is None:
+        yield _sse(_FixtureEvent(raw_deltas=raw_deltas))
     yield _sse(AskError(detail=failure, answer=saved) if failure else AskDone(answer=saved))
 
 
@@ -588,5 +646,5 @@ def _sse(event: BaseModel) -> str:
     return f"data: {event.model_dump_json()}\n\n"
 
 
-async def _just(text: str) -> AsyncIterator[str]:
+async def _just(text: str) -> AsyncGenerator[str, None]:
     yield text

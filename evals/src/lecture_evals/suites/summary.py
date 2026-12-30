@@ -10,7 +10,7 @@ import httpx
 from pydantic import BaseModel, Field, StrictInt, StringConstraints, computed_field, field_validator
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from lecture_core.notes import StudyNotes, format_timestamp
 from lecture_evals.captions import Cue
@@ -18,6 +18,7 @@ from lecture_evals.client import find_lecture, get
 from lecture_evals.runs import SuiteResult, file_sha256
 from lecture_evals.suites.asr import CaptionsSet
 from lecture_llm.agents import Prompt, Usage, attr
+from lecture_llm.pricing import text_cost_usd
 
 TOPICS = 6
 _SCORES = {"correct": 1.0, "partial": 0.5, "wrong": 0.0, "absent": 0.0}
@@ -51,17 +52,22 @@ class SummaryReport(BaseModel):
     judge_prompt: str
     usage: Usage
     topics: list[str]
-    judgement: Judgement
+    judgement: Judgement | None
+    judge_cost_usd: float | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def counts(self) -> dict[str, int]:
+        if self.judgement is None:
+            return {}
         grades: list[str] = [g.grade for g in self.judgement.grades]
         return {name: grades.count(name) for name in _SCORES}
 
     @computed_field  # type: ignore[prop-decorator]
     @property
-    def score(self) -> float:
+    def score(self) -> float | None:
+        if self.judgement is None:
+            return None
         return sum(_SCORES[g.grade] for g in self.judgement.grades) / TOPICS
 
 
@@ -101,9 +107,6 @@ def run(
     notes = StudyNotes.model_validate(stored["notes"])
     prompt = Prompt.load(Path("prompts/evals"), "judge-summary.v1")
     judge = Agent(model, output_type=Judgement, instructions=prompt.text, retries=0)
-    result = judge.run_sync(render(topics, cues, notes), usage_limits=UsageLimits(request_limit=1))
-    usage = Usage()
-    usage.add(result.usage)
     report = SummaryReport(
         dataset=str(dataset),
         lecture_id=lecture_id,
@@ -111,14 +114,28 @@ def run(
         model=stored["model"],
         judge_model=f"{model.system}:{model.model_name}",
         judge_prompt=prompt.fingerprint,
-        usage=usage,
+        usage=Usage(),
         topics=topics,
-        judgement=result.output,
+        judgement=None,
     )
     folder = out_dir / "summary"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{dataset.stem}-{started_at.strftime('%Y%m%dT%H%M%SZ')}.json"
-    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    observed = RunUsage()
+    try:
+        result = judge.run_sync(
+            render(topics, cues, notes), usage_limits=UsageLimits(request_limit=1), usage=observed
+        )
+        report.judgement = result.output
+    finally:
+        report.usage.add(observed)
+        if report.usage.requests:
+            report.judge_cost_usd = text_cost_usd(
+                report.judge_model, report.usage.input_tokens, report.usage.output_tokens
+            )
+        path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if report.score is None:
+        raise RuntimeError("Missing summary judgement")
     suite = SuiteResult(
         suite="summary",
         dataset=str(dataset),
@@ -134,17 +151,25 @@ def run(
             "score": report.score,
             "topics": TOPICS,
             **report.counts,
-            "unsupported_claims": len(report.judgement.unsupported_claims),
+            "unsupported_claims": len(result.output.unsupported_claims),
+            "grading_requests": report.usage.requests,
+            "grading_unknown": int(report.judge_cost_usd is None),
         },
         report=str(path),
     )
+    if report.judge_cost_usd is not None:
+        suite.metrics["estimated_usd_grading"] = report.judge_cost_usd
     return suite, report
 
 
 def to_markdown(report: SummaryReport) -> str:
+    if report.judgement is None or report.score is None:
+        return "Summary grading interrupted. Model usage may be incomplete."
     counts = ", ".join(f"{count} {grade}" for grade, count in report.counts.items())
+    cost = f"${report.judge_cost_usd:.6f}" if report.judge_cost_usd is not None else "unknown"
     return (
         f"The model judge scored summary coverage at {report.score:.1%} across {TOPICS} topics "
         f"({counts}). It flagged {len(report.judgement.unsupported_claims)} claims "
-        "for review against the captions."
+        f"for review against the captions. Estimated grading cost {cost} "
+        f"across {report.usage.requests} model requests."
     )

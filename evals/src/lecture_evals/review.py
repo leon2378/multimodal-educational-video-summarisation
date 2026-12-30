@@ -36,7 +36,9 @@ def export(report: AnswersReport, sha: str) -> Sheet:
     )
 
 
-def compare(report: AnswersReport, sha: str, sheet: Sheet) -> dict[str, float]:
+def compare(
+    report: AnswersReport, sha: str, sheet: Sheet, *, verdict_only: bool = False
+) -> dict[str, float]:
     expected = export(report, sha)
     if not sheet.ratings or sheet.report_sha256 != sha:
         raise ValueError("Empty review or wrong report")
@@ -49,12 +51,19 @@ def compare(report: AnswersReport, sha: str, sheet: Sheet) -> dict[str, float]:
     support = 0
     for rating in sheet.ratings:
         judge = judges[rating.id]
-        if rating.verdict is None or rating.supported is None or judge is None:
+        if (
+            rating.verdict is None
+            or judge is None
+            or (rating.supported is None and not verdict_only)
+        ):
             raise ValueError(f"Missing grade for {rating.id}")
         verdicts += rating.verdict == ("declined" if judge.declined else judge.verdict)
         support += rating.supported == judge.supported
     n = len(sheet.ratings)
-    return {"graded": n, "verdict_agreement": verdicts / n, "support_agreement": support / n}
+    metrics: dict[str, float] = {"graded": n, "verdict_agreement": verdicts / n}
+    if not verdict_only:
+        metrics["support_agreement"] = support / n
+    return metrics
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -62,6 +71,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("action", choices=["export", "compare"])
     parser.add_argument("report", type=Path)
     parser.add_argument("sheet", type=Path)
+    parser.add_argument(
+        "--verdict-only",
+        action="store_true",
+        help="compare correctness alone when the original evidence is unavailable",
+    )
     args = parser.parse_args(argv)
     report = AnswersReport.model_validate_json(args.report.read_bytes())
     sha = file_sha256(args.report)
@@ -70,7 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out.write(export(report, sha).model_dump_json(indent=2) + "\n")
     else:
         sheet = Sheet.model_validate_json(args.sheet.read_bytes())
-        print(json.dumps(compare(report, sha, sheet), indent=2))
+        print(json.dumps(compare(report, sha, sheet, verdict_only=args.verdict_only), indent=2))
     return 0
 
 

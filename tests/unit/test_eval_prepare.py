@@ -28,6 +28,7 @@ LECTURE = GoldenLecture(
     attribution="Someone",
 )
 LECTURE_ID = uuid.UUID("00000000-0000-4000-8000-00000000000c")
+RUN_ID = uuid.UUID("00000000-0000-4000-8000-00000000000d")
 
 
 def test_missing_media_is_downloaded_once_and_always_checked(tmp_path: Path) -> None:
@@ -57,7 +58,10 @@ def test_missing_media_is_downloaded_once_and_always_checked(tmp_path: Path) -> 
 
 
 def _api(
-    statuses: list[str], lectures: list[dict[str, Any]], error: str | None = None
+    statuses: list[str],
+    lectures: list[dict[str, Any]],
+    error: str | None = None,
+    spend: dict[str, Any] | None = None,
 ) -> tuple[httpx.Client, list[str]]:
     """The API and storage, as far as preparing uses them, and the calls they saw."""
     calls: list[str] = []
@@ -81,9 +85,17 @@ def _api(
             return httpx.Response(200)
         if path == f"/v1/lectures/{LECTURE_ID}":
             return httpx.Response(200, json={"status": statuses.pop(0)})
+        if path == f"/v1/lectures/{LECTURE_ID}/process":
+            return httpx.Response(202, json={"id": str(RUN_ID)})
         if path == f"/v1/lectures/{LECTURE_ID}/runs":
             stages = [{"stage": "asr", "seconds": 41.0, "cached": False}]
-            return httpx.Response(200, json=[{"error": error, "stages": stages}])
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": str(uuid.uuid4()), "spend": None},
+                    {"id": str(RUN_ID), "error": error, "stages": stages, "spend": spend},
+                ],
+            )
         return httpx.Response(202)  # complete-upload, process
 
     return httpx.Client(base_url="http://api", transport=httpx.MockTransport(respond)), calls
@@ -91,9 +103,24 @@ def _api(
 
 def test_a_new_lecture_is_uploaded_processed_and_waited_for(tmp_path: Path) -> None:
     (tmp_path / "v.mp4").write_bytes(VIDEO)
-    client, calls = _api(["processing", "processing", "ready"], lectures=[])
+    spend = {
+        "cost_usd": 0.09,
+        "unknown": 1,
+        "requests": 4,
+        "retry_cost_usd": 0.01,
+        "by_purpose": {"chapters": 0.09},
+        "cached_stages": ["read_slides"],
+    }
+    client, calls = _api(["processing", "processing", "ready"], lectures=[], spend=spend)
+    reports: list[prepare.ProcessingReport] = []
 
-    assert prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0) == LECTURE_ID
+    assert (
+        prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0, reports=reports)
+        == LECTURE_ID
+    )
+    assert reports[0].run_id == RUN_ID
+    assert reports[0].status == "ready"
+    assert reports[0].spend == prepare.ProcessingSpend.model_validate(spend)
     assert calls == [
         "GET /v1/lectures",
         "POST /v1/lectures",
@@ -113,8 +140,15 @@ def test_a_processed_lecture_is_used_as_it_is(tmp_path: Path) -> None:
         "updated_at": "2026-09-30T00:00:00Z",
     }
     client, calls = _api([], lectures=[ready])
+    reports: list[prepare.ProcessingReport] = []
 
-    assert prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0) == LECTURE_ID
+    assert (
+        prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0, reports=reports)
+        == LECTURE_ID
+    )
+    assert reports[0].status == "reused"
+    assert reports[0].spend
+    assert reports[0].spend.cost_usd == 0
     assert calls == ["GET /v1/lectures"]
 
 
@@ -134,9 +168,12 @@ def test_prepare_reuses_a_processed_lecture_on_a_later_page(tmp_path: Path) -> N
 def test_failed_processing_says_why(tmp_path: Path) -> None:
     (tmp_path / "v.mp4").write_bytes(VIDEO)
     client, _ = _api(["failed"], lectures=[], error="speech model missing")
+    reports: list[prepare.ProcessingReport] = []
 
     with pytest.raises(RuntimeError, match="speech model missing"):
-        prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0)
+        prepare.process(client, LECTURE, tmp_path / "v.mp4", poll_s=0, reports=reports)
+    assert reports[0].status == "failed"
+    assert reports[0].spend is None
 
 
 def test_bounds_for_search_modes_not_run_are_left_out_of_the_gate() -> None:
@@ -195,6 +232,31 @@ def test_summary_rejects_other_lectures_captions(capsys: pytest.CaptureFixture[s
         )
     assert exc.value.code == 2
     assert "same lecture" in capsys.readouterr().err
+
+
+def test_reviewed_only_rejects_draft_before_preparation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "_run", lambda *args: pytest.fail("should fail before processing"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--prepare", "--suites", "answers", "--reviewed-only"])
+    assert exc.value.code == 2
+    assert "unreviewed" in capsys.readouterr().err
+
+
+def test_private_fixtures_cannot_enter_reports_or_ci(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "_run", lambda *args: pytest.fail("should fail before scoring"))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["--out", str(tmp_path), "--fixtures-dir", str(tmp_path / "private")])
+    assert "outside report directories" in capsys.readouterr().err
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["--fixtures-dir", str(tmp_path)])
+    assert "local only" in capsys.readouterr().err
 
 
 def test_summary_is_opt_in_and_exports_unrounded_metrics(

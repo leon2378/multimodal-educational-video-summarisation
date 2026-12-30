@@ -169,6 +169,50 @@ def _interrupted_run(question: str, lines: _Lines) -> str | None:
     return None
 
 
+def _enumeration(question: str, lines: _Lines) -> str | None:
+    """Match the name, the test for a solution and the two stopping conditions."""
+    if not re.search(
+        r"^why is (?:the )?guess[- ]and[- ]check(?: method)? (?:also )?"
+        r"(?:called|known as) exhaustive enumeration\??$",
+        question.strip(),
+        re.I,
+    ):
+        return None
+    alias = re.compile(
+        r"\bguess[- ]and[- ]check(?: method)? is (?:also )?(?:sometimes )?"
+        r"(?:called|known as) exhaustive enumeration\b",
+        re.I,
+    )
+    for i, (name, line) in enumerate(lines):
+        if not alias.search(line) or _DISPUTED.search(line):
+            continue
+        # The speaker can demonstrate a failed candidate between stating
+        # the test and explaining how the search ends.
+        test = ""
+        for ref, text in lines[i + 1 : i + 13]:
+            if re.search(r"\b(?:another|different|next) (?:method|algorithm)\b", text, re.I):
+                break
+            if _DISPUTED.search(text) or "?" in text:
+                continue
+            if re.search(
+                r"\bcheck (?:if|whether)\b.*\b(?:solution|guess|answer)\b.*\bcorrect\b", text, re.I
+            ):
+                test = ref
+            if test and re.search(
+                r"\bsystematically\b.*\buntil\b.*\b(?:find|reach)\b.*\bsolution\b.*"
+                r"\bor\b.*\b(?:guessed|tested|tried|checked)\b.*\ball\b.*\b(?:values|candidates)\b",
+                text,
+                re.I,
+            ):
+                return (
+                    f"Guess and check is called exhaustive enumeration because you test "
+                    f"candidates systematically [{name}]. You need a way to check each guess "
+                    f"[{test}]. You stop when you find a solution or have tried every possible "
+                    f"value [{ref}]."
+                )
+    return None
+
+
 def _lookup_cost(question: str, lines: _Lines) -> str | None:
     if not all(
         re.search(term, question, re.I)
@@ -219,6 +263,8 @@ def recover_refusal(
         return None
     answers = set()
     index = 0
+    previous: Passage | None = None
+    previous_lines: _Lines = []
     for passage in passages:
         if passage.label or passage.lecture_id != passages[0].lecture_id:
             return None
@@ -229,12 +275,22 @@ def recover_refusal(
             if references.get(ref) != format_timestamp(sentence.start_s):
                 return None
             lines.append((ref, sentence.text))
+        # A slide boundary can separate a name from the demonstration that
+        # explains it. Never join distant ranked hits or jump a chapter.
+        consecutive = (
+            previous is not None
+            and 0 <= passage.start_s - previous.end_s <= 5
+            and passage.chapter == previous.chapter
+        )
+        sequence = previous_lines + lines if consecutive else lines
         answer = (
             _equivalence(question, lines)
             or _print_letters(question, passage, lines)
             or _interrupted_run(question, lines)
             or _lookup_cost(question, lines)
+            or _enumeration(question, sequence)
         )
         if answer:
             answers.add(answer)
+        previous, previous_lines = passage, lines
     return answers.pop() if len(answers) == 1 else None

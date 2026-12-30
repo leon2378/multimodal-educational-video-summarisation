@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from lecture_core.db import create_engine, create_sessionmaker
 from lecture_core.models import TimelineSegmentRow
 from lecture_core.settings import Settings
+from lecture_llm.qa import FittedEvidence
 from tests.integration.helpers import ask as ask_at
 from tests.integration.helpers import upload_lecture
 from tests.unit.fakes import FakeQA
@@ -80,6 +81,21 @@ def test_ask_adds_neighbours_from_the_same_lecture(
     # The fake model cites the first sentence, now in the preceding passage.
     citation = answer["citations"][0]
     assert (citation["valid"], citation["segment_id"], citation["at_s"]) == (True, "s001", 2)
+    assert not any(event["type"] in {"fixture", "evidence"} for event in events)
+    evaluated = ask_at(
+        client, f"/v1/lectures/{processed_lecture}/ask", "big O notation", evaluation="evidence"
+    )
+    snapshot = FittedEvidence.model_validate(evaluated[2]["evidence"])
+    assert [p.segment_id for p in snapshot.passages] == ["s001", "s002", "s003"]
+    assert snapshot.selection == ["context", "ranked", "context"]
+    assert "\n\n".join(snapshot.blocks) in fake_qa.prompts[-1]
+    assert snapshot.refs is not None
+    assert snapshot.refs["S1"] == "00:02"
+    assert (
+        snapshot.revisions[processed_lecture]
+        == client.get(f"/v1/lectures/{processed_lecture}/notes").json()["run_id"]
+    )
+    assert not any(event["type"] == "fixture" for event in evaluated)
 
 
 def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
@@ -118,6 +134,16 @@ def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
     saved = thread["messages"][-1]
     assert saved["content"] == expected
     assert saved["citations"] == answer["citations"]
+    captured = ask_at(
+        processing_client,
+        f"/v1/lectures/{processed_lecture}/ask",
+        "big O notation",
+        evaluation="fixture",
+    )
+    assert captured[-2]["type"] == "fixture"
+    assert "[1] [S1]" in "".join(captured[-2]["raw_deltas"])
+    assert captured[-1]["answer"]["content"] == expected
+    assert "raw_deltas" not in captured[-1]["answer"]
 
 
 def test_quoted_evidence_for_one_claim_is_playable_in_the_stream_and_saved_thread(

@@ -7,6 +7,7 @@ in parallel with writing the notes.
 """
 
 import asyncio
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -49,7 +50,7 @@ with workflow.unsafe.imports_passed_through():
 
 # Bad input (not a video, no audio, a link that can't be downloaded) fails the run at once
 # instead of retrying.
-NON_RETRYABLE = ["MediaError", "FetchError"]
+NON_RETRYABLE = ["MediaError", "FetchError", "CacheMiss"]
 
 
 class _Stopped(Exception):
@@ -63,6 +64,8 @@ class ProcessLecture:
         self._stops: set[str] = set()
         self._run_id = ""
         self._revisions: dict[str, str] = {}
+        self._cache_only = False
+        self._metered_run: uuid.UUID | None = None
 
     @workflow.signal(name=CANCEL_SIGNAL)
     def cancel_run(self, run_id: str) -> None:
@@ -77,6 +80,10 @@ class ProcessLecture:
     async def run(self, request: ProcessInput) -> Progress:
         self._run_id = str(request.run_id)
         self._revisions = request.revisions
+        self._cache_only = request.cache_only
+        # The entire run uses one accounting boundary, including on replay.
+        if workflow.patched("meter-model-operations-v1"):
+            self._metered_run = request.run_id
         try:
             await self._pipeline(request)
         except (ActivityError, _Stopped) as error:
@@ -99,7 +106,7 @@ class ProcessLecture:
         return self._progress
 
     async def _pipeline(self, request: ProcessInput) -> None:
-        if request.source_url is not None:
+        if request.source_url is not None and not request.cache_only:
             # A lecture given as a link: into storage first, as if it had been uploaded.
             self._progress.done.append(
                 await self._step(
@@ -155,6 +162,7 @@ class ProcessLecture:
                 notes=notes,
                 stages=self._progress.done,
                 preview=early,
+                metered=self._metered_run is not None,
             )
             if early:
                 started = workflow.now()
@@ -254,6 +262,10 @@ class ProcessLecture:
     ) -> StageRef:
         if label in self._revisions:
             arg = arg.model_copy(update={"revision": self._revisions[label]})
+        if self._cache_only:
+            arg = arg.model_copy(update={"cache_only": True})
+        if queue == QUEUE_LLM and self._metered_run is not None:
+            arg = arg.model_copy(update={"run_id": self._metered_run})
         outcome = None
         if label == "asr" and workflow.patched("asr-cache-lookup-v1"):
             outcome = await self._cached_transcript(arg)

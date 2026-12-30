@@ -7,10 +7,9 @@ dependencies = [
     "av>=18.1",
     "lecture-core",
     "numpy>=2.5",
-    # OpenCV without its GUI: rapidocr asks for opencv-python, dropped in the root pyproject.
     "opencv-python-headless>=5.0",
-    "pillow>=12.3",
-    "rapidocr>=3.9.2",
+    "pillow>=13.1.0.dev0",
+    "rapidocr>=3.10.1",
     # Lectures from a link (lecture_perception.fetch): direct video links and the sites yt-dlp
     # supports. YouTube needs yt-dlp-ejs (in "default") and a JavaScript runtime ("deno").
     # Not "curl-cffi": its own networking would bypass the check on every connection.

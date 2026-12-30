@@ -69,11 +69,12 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
     worker = WorkerSettings()
     resources = Resources(storage=ObjectStorage(settings), media_dir=worker.worker_media_dir)
     resources.detailed_slides = worker.detailed_slides
-    if QUEUE_CPU in queues:
+    if QUEUE_CPU in queues or QUEUE_LLM in queues:
         engine = create_engine(settings)
         if traced:
             telemetry.trace_queries(engine.sync_engine)
         resources.sessionmaker = create_sessionmaker(engine)
+    if QUEUE_CPU in queues:
         resources.overlap_words = worker.chunk_overlap_words
         search = SearchServices.from_settings(settings)
         resources.search = SearchResources(search.index, search.dense, search.sparse)
@@ -98,21 +99,24 @@ def build_resources(queues: Sequence[str], traced: bool = False) -> Resources:
             make_model(llm_settings), prompts, llm_settings.slides_per_request
         )
     if QUEUE_GPU in queues:
-        pipeline = PipelineSettings()
-        config = WhisperConfig(
-            model_path=pipeline.whisper_model_path,
-            model_id=pipeline.whisper_model_id,
-            device=pipeline.whisper_device,
-            compute_type=pipeline.whisper_compute_type,
-            batch_size=pipeline.whisper_batch_size,
-            language=pipeline.whisper_language,
-        )
-        resources.transcriber = (
-            ModalTranscriber(config, pipeline.modal_asr_app)
-            if pipeline.transcriber == "modal"
-            else FasterWhisperTranscriber(config, keep_loaded=pipeline.whisper_keep_loaded)
-        )
+        resources.transcriber = build_transcriber(PipelineSettings())
     return resources
+
+
+def build_transcriber(pipeline: PipelineSettings) -> FasterWhisperTranscriber | ModalTranscriber:
+    config = WhisperConfig(
+        model_path=pipeline.whisper_model_path,
+        model_id=pipeline.whisper_model_id,
+        device=pipeline.whisper_device,
+        compute_type=pipeline.whisper_compute_type,
+        batch_size=pipeline.whisper_batch_size,
+        language=pipeline.whisper_language,
+    )
+    return (
+        ModalTranscriber(config, pipeline.modal_asr_app)
+        if pipeline.transcriber == "modal"
+        else FasterWhisperTranscriber(config, keep_loaded=pipeline.whisper_keep_loaded)
+    )
 
 
 def _decoded(cookies_b64: str) -> str | None:
@@ -175,6 +179,7 @@ def build_workers(
             )
         )
     if QUEUE_LLM in queues:
+        activities.resources.ledger_loop = asyncio.get_running_loop()
         workers.append(
             Worker(
                 client,
@@ -252,7 +257,8 @@ async def run(queues: Sequence[str]) -> None:
         if resources.transcriber is not None:
             resources.transcriber.close()
         if resources.chapter_pool is not None:
-            resources.chapter_pool.shutdown(wait=True, cancel_futures=True)
+            # The chapter threads may still be waiting for ledger writes on this loop.
+            await asyncio.to_thread(resources.chapter_pool.shutdown, wait=True, cancel_futures=True)
         observed.shutdown()
 
 

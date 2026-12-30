@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
@@ -35,6 +35,7 @@ async def _events(
     rewrite_error: Exception | None = None,
     search_error: Exception | None = None,
     stream_error: Exception | None = None,
+    stop_at: str | None = None,
 ) -> list[dict[str, Any]]:
     class ScriptedQA(FakeQA):
         def _rewrite(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -93,20 +94,41 @@ async def _events(
     session.add.side_effect = save
     stream = qa._answer(
         question=question,
-        history=[previous] if rewrite_error else [],
+        history=[previous] if rewrite_error or stop_at else [],
         scope=scope,
         sessionmaker=Mock(return_value=session),
         searcher=searcher,
         answerer=answerer,
         settings=Settings(qa_verify_claims=True),
     )
-    events = [json.loads(line.removeprefix("data: ")) async for line in stream]
+    events = []
+    async for line in stream:
+        event = json.loads(line.removeprefix("data: "))
+        events.append(event)
+        if stop_at == event["type"]:
+            await stream.aclose()
+            session.add.assert_not_called()
+            return events
     session.add.assert_called_once()
     saved = session.add.call_args.args[0]
     assert saved.content == "".join(e["text"] for e in events if e["type"] == "delta")
     assert events[-1]["answer"]["content"] == saved.content
     assert events[-1]["answer"]["error"] == saved.error
     return events
+
+
+@pytest.mark.parametrize("stop", ["sources", "delta"])
+def test_stop_records_completed_rewrite_and_leaves_incomplete_call_pending(stop: str) -> None:
+    ledger = Mock()
+    ledger.start = AsyncMock(side_effect=[uuid.uuid4(), uuid.uuid4()])
+    ledger.settle = AsyncMock()
+    with patch.object(qa, "UsageLedger", return_value=ledger):
+        events = asyncio.run(_events("First words. ", stop_at=stop))
+    assert events[-1]["type"] == stop
+    expected = ["rewrite", "answer"] if stop == "delta" else ["rewrite"]
+    assert [call.args[0] for call in ledger.start.await_args_list] == expected
+    ledger.settle.assert_awaited_once()
+    assert ledger.settle.await_args.args[1].requests == 1
 
 
 @pytest.mark.parametrize(

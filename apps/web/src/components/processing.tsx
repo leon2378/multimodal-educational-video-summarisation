@@ -160,6 +160,16 @@ export function ProcessingPanel({ lecture, event }: { lecture: Lecture; event: P
           )}
         </div>
         {!failed && <Progress value={Math.max(run.percent, 3)} className="mt-4 h-1.5" />}
+        {!failed && progress?.waiting_seconds != null && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            Waiting for a worker for {formatDuration(progress.waiting_seconds)}
+          </p>
+        )}
+        {!failed && Boolean(progress?.missing_pollers?.length) && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            No workers are polling {progress?.missing_pollers.join(", ")}.
+          </p>
+        )}
         {failed && (
           <Callout tone="error" className="mt-4">
             {progress?.error ?? latest?.error ?? "The run stopped without saying why."}

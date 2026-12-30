@@ -8,9 +8,10 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
+from pydantic import BaseModel
 
 from lecture_core.artifacts import file_sha256
 from lecture_evals.client import find_lecture, get
@@ -22,6 +23,22 @@ class MediaFile:
     path: Path
     sha256: str
     url: str | None
+
+
+class ProcessingSpend(BaseModel):
+    cost_usd: float
+    unknown: int
+    requests: int
+    retry_cost_usd: float
+    by_purpose: dict[str, float]
+    cached_stages: list[str]
+
+
+class ProcessingReport(BaseModel):
+    lecture_id: uuid.UUID
+    run_id: uuid.UUID | None
+    status: Literal["reused", "ready", "failed", "unknown"]
+    spend: ProcessingSpend | None
 
 
 def fetch(files: Iterable[MediaFile], client: httpx.Client) -> None:
@@ -56,12 +73,33 @@ def process(
     video: Path,
     timeout_s: float = 7200,
     poll_s: float = 15,
+    *,
+    cache_only: bool = False,
+    reports: list[ProcessingReport] | None = None,
 ) -> uuid.UUID:
     """The dataset's lecture, processed: found if it already is, else uploaded and processed."""
     try:
-        return find_lecture(client, lecture)
+        lecture_id = find_lecture(client, lecture)
     except LookupError:
         pass
+    else:
+        if reports is not None:
+            reports.append(
+                ProcessingReport(
+                    lecture_id=lecture_id,
+                    run_id=None,
+                    status="reused",
+                    spend=ProcessingSpend(
+                        cost_usd=0,
+                        unknown=0,
+                        requests=0,
+                        retry_cost_usd=0,
+                        by_purpose={},
+                        cached_stages=[],
+                    ),
+                )
+            )
+        return lecture_id
     created = client.post(
         "/v1/lectures",
         json={
@@ -80,7 +118,12 @@ def process(
     with video.open("rb") as stream:
         client.put(upload["url"], content=stream, headers=upload["headers"]).raise_for_status()
     client.post(f"/v1/lectures/{lecture_id}/complete-upload").raise_for_status()
-    client.post(f"/v1/lectures/{lecture_id}/process").raise_for_status()
+    suffix = "?cache_only=true" if cache_only else ""
+    submitted = client.post(f"/v1/lectures/{lecture_id}/process{suffix}").raise_for_status()
+    run_id = submitted.json()["id"] if submitted.content else None
+    report = ProcessingReport(lecture_id=lecture_id, run_id=run_id, status="unknown", spend=None)
+    if reports is not None:
+        reports.append(report)
     print(f"Processing {lecture.title} ({lecture_id})", flush=True)
 
     started = time.monotonic()
@@ -88,12 +131,25 @@ def process(
         status = get(client, f"/v1/lectures/{lecture_id}")["status"]
         if status in ("ready", "failed"):
             runs: list[dict[str, Any]] = get(client, f"/v1/lectures/{lecture_id}/runs")
-            run = runs[0] if runs else {}
+            # A later refresh may already be first in the list. Never attribute it to this eval.
+            run = next((r for r in runs if run_id is not None and r.get("id") == run_id), {})
+            report.status = status
+            if spend := run.get("spend"):
+                report.spend = ProcessingSpend.model_validate(spend)
             stages = ", ".join(
                 f"{s['stage']} {s['seconds']:.0f} s{' (cached)' if s['cached'] else ''}"
                 for s in run.get("stages", [])
             )
             print(f"{status} after {time.monotonic() - started:.0f} s: {stages}", flush=True)
+            if report.spend is None:
+                print("Processing spend unknown.", flush=True)
+            else:
+                print(
+                    f"Processing cost ${report.spend.cost_usd:.6f} including "
+                    f"${report.spend.retry_cost_usd:.6f} in retries. "
+                    f"{report.spend.unknown} unknown operations.",
+                    flush=True,
+                )
             if status == "failed":
                 raise RuntimeError(f"processing {lecture.title} failed: {run.get('error')}")
             return lecture_id

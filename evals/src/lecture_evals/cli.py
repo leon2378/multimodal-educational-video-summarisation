@@ -15,6 +15,7 @@ as an `eval_runs` row unless --no-save.
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -66,9 +67,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="first download the datasets' missing media and process their lecture (as CI does)",
     )
+    parser.add_argument(
+        "--cache-only",
+        action="store_true",
+        default=os.getenv("EVAL_CACHE_ONLY") == "true",
+        help="require cached processing stages during --prepare (scoring still calls models)",
+    )
     parser.add_argument("--judge-model", help="provider:model for the LLM judges (LLM_MODEL)")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds between questions")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
+    parser.add_argument(
+        "--fixtures-dir",
+        type=Path,
+        help="save private Q&A evidence and raw model deltas locally outside report directories",
+    )
+    parser.add_argument(
+        "--reviewed-only",
+        action="store_true",
+        help="require status 'reviewed' on all Q&A datasets before preparation or scoring",
+    )
     parser.add_argument("--metrics-json", action="store_true", help="write metrics.json in --out")
     parser.add_argument("--no-save", action="store_true", help="don't record eval_runs rows")
     parser.add_argument("--gate", action="store_true", help=f"exit 1 past {THRESHOLDS}")
@@ -79,6 +96,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     if unknown := [m for m in modes if m not in retrieval.MODES]:
         parser.error(f"unknown search mode(s): {', '.join(unknown)}")
+    if args.fixtures_dir:
+        if "answers" not in suites:
+            parser.error("--fixtures-dir requires the answers suite")
+        if os.getenv("CI") or os.getenv("GITHUB_ACTIONS"):
+            parser.error("Q&A fixtures are local only")
+        folder = args.fixtures_dir.resolve()
+        if any(folder.is_relative_to(root.resolve()) for root in (args.out, DEFAULT_OUT)):
+            parser.error("Keep private fixtures outside report directories")
+        args.fixtures_dir = folder
+
+    def check_golden(path: Path) -> None:
+        golden = GoldenSet.load(path)
+        if not golden.questions:
+            parser.error(f"No questions in {path}")
+        if args.reviewed_only and golden.status != "reviewed":
+            parser.error(f"{path} is unreviewed. --reviewed-only requires status 'reviewed'.")
 
     if args.golden.is_dir():
         if not suites or set(suites) - {"retrieval", "answers"}:
@@ -88,8 +121,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("No golden datasets found")
         # Validate every file before starting downloads or paid model requests.
         for path in datasets:
-            if not GoldenSet.load(path).questions:
-                parser.error(f"No questions in {path}")
+            check_golden(path)
         root = args.out
         failures_by_lecture = []
         for path in datasets:
@@ -98,6 +130,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures_by_lecture.append(_run(args, suites, modes))
         return max(failures_by_lecture)
 
+    if {"answers", "retrieval"} & set(suites):
+        check_golden(args.golden)
     if "summary" in suites:
         if args.notes_file:
             parser.error("The summary suite requires notes from the running stack")
@@ -131,7 +165,14 @@ def _run(args: argparse.Namespace, suites: list[str], modes: list[str]) -> int:
             slides.run(client, args.slides, args.pdf_dir, args.out), slides.to_markdown
         ),
         "answers": lambda client: _with_text(
-            answers.run(client, args.golden, _judge(args.judge_model), args.out, args.pause),
+            answers.run(
+                client,
+                args.golden,
+                _judge(args.judge_model),
+                args.out,
+                args.pause,
+                args.fixtures_dir,
+            ),
             answers.to_markdown,
         ),
     }
@@ -141,11 +182,19 @@ def _run(args: argparse.Namespace, suites: list[str], modes: list[str]) -> int:
     gate_failed = False
     with httpx.Client(base_url=args.api_url, timeout=300) as client:
         if args.prepare:
+            processing: list[prepare.ProcessingReport] = []
             try:
-                _prepare(client, suites, args)
+                _prepare(client, suites, args, processing)
             except (httpx.HTTPError, LookupError, RuntimeError, TimeoutError) as error:
                 print(f"Couldn't prepare: {error}", file=sys.stderr)
                 return 1
+            finally:
+                if processing:
+                    args.out.mkdir(parents=True, exist_ok=True)
+                    (args.out / "processing.json").write_text(
+                        json.dumps([r.model_dump(mode="json") for r in processing], indent=2),
+                        encoding="utf-8",
+                    )
         for suite in suites:
             print(f"\n## {suite}\n")
             try:
@@ -188,7 +237,12 @@ def _unmeasured(thresholds: dict[str, dict[str, Bound]], modes: Sequence[str]) -
     return unmeasured
 
 
-def _prepare(client: httpx.Client, suites: Sequence[str], args: argparse.Namespace) -> None:
+def _prepare(
+    client: httpx.Client,
+    suites: Sequence[str],
+    args: argparse.Namespace,
+    reports: list[prepare.ProcessingReport],
+) -> None:
     """The chosen suites' media, downloaded where missing, then their lectures processed."""
     lectures: dict[str, GoldenLecture] = {}
     files: list[prepare.MediaFile] = []
@@ -211,7 +265,13 @@ def _prepare(client: httpx.Client, suites: Sequence[str], args: argparse.Namespa
     with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(60, read=300)) as downloads:
         prepare.fetch(files, downloads)
     for lecture in lectures.values():
-        prepare.process(client, lecture, args.video_dir / lecture.video)
+        prepare.process(
+            client,
+            lecture,
+            args.video_dir / lecture.video,
+            cache_only=args.cache_only,
+            reports=reports,
+        )
 
 
 def _with_text[R](

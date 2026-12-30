@@ -2,18 +2,37 @@
 
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from temporalio.api.workflowservice.v1 import DescribeTaskQueueResponse
 
 from lecture_api.deps import get_temporal
 from lecture_api.routes import processing
 from lecture_api.schemas import ProgressEvent
-from lecture_core.models import LectureStatus
-from lecture_core.processing import Progress
+from lecture_core.models import LectureStatus, PipelineRun
+from lecture_core.processing import QUEUE_CPU, Progress
+
+
+def test_waiting_without_pollers_stays_running() -> None:
+    temporal = MagicMock()
+    temporal.namespace = "default"
+    temporal.workflow_service.describe_task_queue = AsyncMock(
+        return_value=DescribeTaskQueueResponse()
+    )
+    run = PipelineRun(started_at=datetime.now(UTC) - timedelta(seconds=15))
+    progress = Progress()
+
+    asyncio.run(processing._queue_status(temporal, run, progress))
+
+    assert progress.status == "running"
+    assert progress.waiting_seconds is not None
+    assert progress.waiting_seconds >= 15
+    assert progress.missing_pollers == [QUEUE_CPU]
 
 
 @pytest.mark.parametrize("allowed", [True, False])

@@ -72,7 +72,9 @@ def _list_answer(
         return answer
     if any(answer[a.end() : b.start()].strip() for a, b in pairwise(bullets)):
         return answer
-    unclear = groups[items.repeated]
+    index = items.repeated
+    unclear = groups[index]
+    first, last = unclear.lower().rsplit(" ", 1)
     phrases = []
     for bullet in bullets:
         phrase = bullet[1].replace(source, "").strip(" .")
@@ -82,10 +84,20 @@ def _list_answer(
         phrase = " ".join(phrase.strip(" `*.").lower().split())
         # The model can give the first word as a bullet and quote the entire
         # transcribed phrase in parentheses, with both links to the same line.
-        first = unclear.rsplit(" ", 1)[0].lower()
         if phrase.replace(" )", ")") == f'{first} ("{unclear.lower()}")':
             phrase = unclear.lower()
         phrases.append(phrase)
+    # The model can also split the repeated ending into its own bullet. Fold
+    # only that pair back together, preserving any other explanation.
+    if len(phrases) == len(groups) + 1 and phrases[index] == first:
+        split = re.fullmatch(
+            rf"""["“]?{re.escape(last)}["”]?"""
+            r"""(?: \((?:(?:the )?possible reading of (?:the spoken )?|uncertain split of )"""
+            rf"""["“']{re.escape(unclear.lower())}["”'](?: split)?\))?""",
+            phrases[index + 1],
+        )
+        if split:
+            phrases[index : index + 2] = [unclear.lower()]
     if (
         unclear.lower() not in phrases
         or " ".join(phrases).replace(" and ", " ") != " ".join(groups).lower()
@@ -96,7 +108,7 @@ def _list_answer(
     after = answer[bullets[-1].end() :]
     # The right number of *transcribed groups* can still be introduced as
     # the full requested count. Keep a tentative interpretation, if given.
-    if len(bullets) == len(groups):
+    if len(phrases) == len(groups):
         # The model can start directly with the bullets and omit a count heading.
         if before.strip() and not re.fullmatch(
             r"(?i)the (?:lecturer (?:attributes|lists|names) the following |"
@@ -107,6 +119,8 @@ def _list_answer(
         if slide := _slide_list(items, passages, refs):
             return f"The list on the slide reads “{slide}” {source}." + after
         body = answer[bullets[0].start() : bullets[-1].end()]
+        if len(bullets) != len(phrases):
+            body = "\n".join(f"- {item} {source}" for item in groups)
         explanation = "It may contain two separate actions."
         if unclear.lower() == "read right" and any(
             any(
@@ -118,7 +132,6 @@ def _list_answer(
         ):
             # Keep the quote above the tentative list so the sound-alike is visible.
             explanation = "The split into “read” and “write” is uncertain. One possible list is"
-            index = items.repeated
             possible = [*groups[:index], "read", "write", *groups[index + 1 :]]
             body = "\n".join(f"- {item} {source}" for item in possible)
         heading = (
@@ -341,17 +354,17 @@ def _literal_check(
     claim = re.compile(
         rf"(new (?:string )?object,?|result is|becomes|bound to) "
         rf"(?:`(?:{wrong}|{word}|\"{word}\"|'{word}')`|"
-        rf"\(`{word}`\s*/\s*`?{wrong}`?\))({_LINKS})"
+        rf"\(`{word}`\s*/\s*`?{wrong}`?\))(?P<period>\.?)({_LINKS})"
     )
 
     def replace(match: re.Match[str]) -> str:
-        if f"[{spoken_at}]" not in match[2]:
+        if f"[{spoken_at}]" not in match[3]:
             return match[0]
         # A direct assignment earlier in the demo may spell the same literal.
         # Anchor this expression to the spelling and the actual rebinding.
         retained = [
             link
-            for link in re.findall(_TIME, match[2])
+            for link in re.findall(_TIME, match[3])
             if link[1:-1] not in assignments or link[1:-1] == spoken_at
         ]
         links = " ".join(dict.fromkeys([f"[{at}]", *retained]))
@@ -360,7 +373,7 @@ def _literal_check(
             len(suffix_times) == len(immutable) == 1
             and suffix
             and suffix != word
-            and match.string[match.end() :].strip() == "."
+            and (match.string[match.end() :].strip() or match["period"]) == "."
             and not re.search(rf"\b{suffix}\b|immutable|unchanged", match.string)
         ):
             fixed += (
@@ -368,7 +381,7 @@ def _literal_check(
                 f"Strings are immutable, so the original `{inputs[1]}` stays unchanged "
                 f"[{next(iter(immutable))}]"
             )
-        return fixed
+        return fixed + match["period"]
 
     return lambda answer: claim.sub(replace, answer)
 
@@ -435,22 +448,28 @@ def _infix_check(question: str, passages: Sequence[Passage]) -> _Check | None:
     def correct(text: str) -> str:
         # A quotation can legitimately preserve the words in the transcript.
         match = re.search(
-            rf"\bfollows the `operator, operand, operator` pattern (?P<link>{_TIME})",
+            r"\bfollows (?:the |an? )(?:`?operator, operand, operator`? pattern|"
+            r"(?:correct )?syntactic form of operator, operand, operator) "
+            rf"(?P<links>{_TIME}(?:,? +{_TIME})*)",
             text,
             re.I,
         )
-        if not match or match["link"] not in sources or _NEGATED.search(text[: match.start()]):
+        if not match or set(re.findall(_TIME, match["links"])) - sources:
+            return text
+        # Quotes inside the arithmetic expression delimit a string literal.
+        before = re.sub(r"""`\d+\s*\+\s*['"]\w+['"]`""", "", text[: match.start()])
+        if _NEGATED.search(before):
             return text
         if re.search(
             r"""["“”]|\b(?:quot\w*|transcript|says?|said|if|would|could)\b""",
-            text[: match.start()],
+            before,
             re.I,
         ):
             return text
         return (
             text[: match.start()]
             + "places the operator between two operands "
-            + text[match.start("link") :]
+            + text[match.start("links") :]
         )
 
     return correct
@@ -500,6 +519,7 @@ async def validate_answer(
     bounds = asks_for_setup(question) and re.search(r"\bcube root\b", question, re.I)
     helper = re.search(r"\bbisection helper\b", question, re.I)
     feedback = re.search(r"\bcube root\b.*\bfeedback\b", question, re.I)
+    timing = re.search(r"\bmeasur\w*\b.*\bcompare algorithms\b", question, re.I)
 
     def validate(part: str) -> str:
         if infix and "](" not in part:
@@ -526,7 +546,11 @@ async def validate_answer(
             claim = re.sub(r"\b(?:not greater than|nothing left to search|False)\b", "", claim)
         if feedback:
             claim = claim.replace("not a perfect cube", "a non-cube")
+        if timing:
+            claim = re.sub(r"\bnot predictable\b", "unpredictable", claim, flags=re.I)
         guarded = re.sub(r'`"[\w]+"`', "", part)
+        if strings:
+            guarded = re.sub(r'`\w+\s*=\s*"[a-zA-Z]+"`', "", guarded)
         if strings and '"an a"' in guarded:
             # Treat just the two quoted article outputs as literals in this comparison.
             guarded = re.sub(r'"an(?: a)?"', "", guarded)
@@ -555,6 +579,14 @@ async def validate_answer(
                 part = pending[offset : boundary.start()]
                 if boundary[0] != "\n" and re.fullmatch(r"[ \t]*\d{1,2}\.", part):
                     continue  # Keep a numbered item with its content and citation.
+                if (
+                    checks.spelling
+                    and boundary[0] != "\n"
+                    and part.endswith(f"`{checks.spelling.value}`.")
+                ):
+                    # A citation can follow the period after the result literal.
+                    # Keep the short claim together until the next boundary.
+                    continue
                 if len(part) > _MAX_ANSWER or _protected(part):
                     bypass = True
                     break

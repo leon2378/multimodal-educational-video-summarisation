@@ -35,13 +35,18 @@ class TimedAnswer:
     elapsed_ms: float
 
 
-def ask(client: httpx.Client, lecture_id: uuid.UUID, question: str) -> TimedAnswer:
+def ask(
+    client: httpx.Client, lecture_id: uuid.UUID, question: str, *, fixture: bool = False
+) -> TimedAnswer:
     """Time the entire HTTP request, including the initial database work and stream."""
     events: list[dict[str, Any]] = []
     first = None
     started = time.perf_counter()
     with client.stream(
-        "POST", f"/v1/lectures/{lecture_id}/ask", json={"question": question}
+        "POST",
+        f"/v1/lectures/{lecture_id}/ask",
+        json={"question": question},
+        headers={"X-Lecture-Eval": "fixture" if fixture else "evidence"},
     ) as response:
         response.raise_for_status()
         for line in response.iter_lines():

@@ -30,6 +30,14 @@ on:
     - cron: "23 4 * * 1"  # Mondays: catches drift in the hosted LLM
   workflow_dispatch:
     inputs:
+      preflight:
+        description: Inspect all five restored caches without processing or scoring
+        type: boolean
+        default: false
+      allow_paid_processing:
+        description: Allow missing processing stages to call Gemini
+        type: boolean
+        default: false
       five:
         description: Benchmark all five lectures (paid processing, Q&A and summary grading)
         type: boolean
@@ -55,10 +63,72 @@ env:
   S3_ENDPOINT: http://localhost:8333
 
 jobs:
+  preflight:
+    name: Cache preflight Lecture ${{ matrix.lecture }}
+    if: >-
+      inputs.preflight == true ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body,
+      format('[x] Preflight commit {0}', github.event.pull_request.head.sha)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        lecture: ["10", "01", "03", "06", "12"]
+    env:
+      NUMBER: ${{ matrix.lecture }}
+      STAGE_KEY: ${{ matrix.lecture == '10' && 'eval-stage-cache' || format('benchmark-stage-{0}', matrix.lecture) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.12.19"
+          enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev libfreetype-dev
+      - run: uv sync --locked
+      - name: Restore the stage cache for inspection
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .eval/stage-cache
+          key: ${{ env.STAGE_KEY }}-${{ github.run_id }}
+          restore-keys: ${{ env.STAGE_KEY }}-
+      - name: Inspect the restored cache without model calls
+        shell: bash
+        env:
+          RESTORED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          sha=$(jq -er '.lecture.video_sha256' "evals/datasets/golden-qa/mit-6.0001-lecture-$NUMBER.json")
+          model=$(docker compose -f infra/compose.yaml config --format json | jq -er '
+            .services.embeddings.command as $args |
+            $args[($args | index("--model-id")) + 1] + "@" +
+            $args[($args | index("--revision")) + 1][:7]')
+          echo "Lecture $NUMBER, restored key ${RESTORED_KEY:-none}, embedding model $model" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Cache version includes the path. Keep the scoring job's path and expose its
+          # contents under the artifacts/ prefix used by the worker.
+          mkdir -p .eval/stage-cache
+          ln -s stage-cache .eval/artifacts
+          uv run --locked python -m lecture_pipeline.preflight "$sha" --archive .eval \
+            --embedding-model "$model" | tee "preflight-$NUMBER.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cache-preflight-${{ matrix.lecture }}
+          path: preflight-${{ matrix.lecture }}.json
+          if-no-files-found: error
+
   eval:
     name: ${{ matrix.lecture == '10' && 'Eval gate' || format('Benchmark Lecture {0}', matrix.lecture) }}
     # Pull requests from forks don't get the secret.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      inputs.preflight != true &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.body,
+      format('[x] Preflight commit {0}', github.event.pull_request.head.sha))))
     # An opt-in on opening covers only that run. A follow-up must name its exact commit.
     strategy:
       fail-fast: false
@@ -77,6 +147,10 @@ jobs:
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       STAGE_KEY: ${{ matrix.lecture == '10' && 'eval-stage-cache' || format('benchmark-stage-{0}', matrix.lecture) }}
+      ALLOW_PAID_PROCESSING: >-
+        ${{ inputs.allow_paid_processing == true || vars.ALLOW_PAID_PROCESSING == 'true' ||
+        (github.event.action == 'synchronize' && contains(github.event.pull_request.body,
+        format('[x] Allow paid processing {0}', github.event.pull_request.head.sha))) }}
     steps:
       - name: Check for the Gemini key
         if: env.GEMINI_API_KEY == ''
@@ -90,6 +164,7 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev libfreetype-dev
       - run: uv sync --locked
       - name: Check Python before spending the evaluation budget
         if: github.event_name == 'pull_request'
@@ -181,6 +256,19 @@ jobs:
         run: |
           aws configure set default.s3.addressing_style path  # SeaweedFS, not AWS
           aws s3 sync .eval/stage-cache s3://lectures/artifacts --endpoint-url "$S3_ENDPOINT" --only-show-errors
+
+      - name: Check the restored cache before any model calls
+        env:
+          NUMBER: ${{ matrix.lecture }}
+        run: |
+          sha=$(jq -er '.lecture.video_sha256' "evals/datasets/golden-qa/mit-6.0001-lecture-$NUMBER.json")
+          flags=()
+          if [[ "$ALLOW_PAID_PROCESSING" == true ]]; then
+            flags+=(--allow-paid-processing)
+          else
+            echo 'EVAL_CACHE_ONLY=true' >> "$GITHUB_ENV"
+          fi
+          $COMPOSE exec -T cpu-worker python -m lecture_pipeline.preflight "$sha" --worker "${flags[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Process Lecture 10 and run the gate
         if: strategy.job-total == 1

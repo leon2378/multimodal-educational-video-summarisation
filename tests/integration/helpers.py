@@ -37,12 +37,18 @@ def wait_for(client: TestClient, lecture_id: str, timeout_s: float = 120) -> dic
 
 
 def ask(
-    client: TestClient, path: str, question: str, thread_id: str | None = None
+    client: TestClient,
+    path: str,
+    question: str,
+    thread_id: str | None = None,
+    *,
+    evaluation: str | None = None,
 ) -> list[dict[str, Any]]:
     """POST a question to `path` (a lecture's or course's /ask) and collect the events."""
     body = {"question": question} | ({"thread_id": thread_id} if thread_id else {})
     events = []
-    with client.stream("POST", path, json=body) as response:
+    headers = {"X-Lecture-Eval": evaluation} if evaluation else {}
+    with client.stream("POST", path, json=body, headers=headers) as response:
         assert response.status_code == 200, response.read()
         assert response.headers["content-type"].startswith("text/event-stream")
         for line in response.iter_lines():

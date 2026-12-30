@@ -13,22 +13,116 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import httpx
 import httpx2
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient, models
+from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
 
+from lecture_api.routes import processing
+from lecture_core.models import PipelineRun
+from lecture_core.processing import ProcessInput, workflow_id
 from lecture_core.settings import Settings
 from lecture_core.storage import ObjectStorage, source_key
 from lecture_pipeline import stages as pipeline_stages
+from lecture_rag.index import SearchIndex
 from tests.integration.helpers import ask, upload_lecture, wait_for
 from tests.unit.fakes import FakeTranscriber
 from tests.unit.fakes import _segment as fake_segment
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize("accepted", [False, True], ids=["before-start", "lost-ack"])
+def test_dispatch_recovers_the_same_request(
+    processing_client: TestClient,
+    processing_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    accepted: bool,
+) -> None:
+    client = processing_client
+    state = cast(FastAPI, client.app).state
+    lecture = upload_lecture(client, b"video", "Recoverable")
+    url = f"/v1/lectures/{lecture}"
+    # Hold the execution on an unserved queue so no worker can race the retry.
+    start = Client.start_workflow
+    attempts: list[tuple[str, ProcessInput]] = []
+
+    async def interrupt(temporal: Client, name: str, request: ProcessInput, **kwargs: Any) -> None:
+        attempts.append((kwargs["id"], request))
+        if accepted or len(attempts) > 1:
+            await start(temporal, name, request, **kwargs)
+        if len(attempts) == 1:
+            raise RPCError("interrupted", RPCStatusCode.UNAVAILABLE, b"")
+
+    monkeypatch.setattr(processing, "QUEUE_CPU", f"unserved-{lecture}")
+    monkeypatch.setattr(Client, "start_workflow", interrupt)
+    response = client.post(f"{url}/process?refresh=ocr&cache_only=true")
+    assert response.status_code == 503
+    (pending,) = client.get(f"{url}/runs").json()
+    run_id = uuid.UUID(pending["id"])
+    assert pending["status"] == "running"
+    assert client.delete(url).status_code == 409
+    expected = ProcessInput(
+        lecture_id=uuid.UUID(lecture),
+        run_id=run_id,
+        source_key=source_key(uuid.UUID(lecture), "lecture.mp4"),
+        max_bytes=processing_settings.max_upload_bytes,
+        revisions={"ocr": str(run_id)},
+        cache_only=True,
+    )
+
+    async def reconcile() -> None:
+        async with state.sessionmaker() as session:
+            run = await session.get(PipelineRun, run_id)
+            assert run is not None
+        await processing.reconcile_run(state.sessionmaker, state.temporal, run)
+
+    assert client.portal is not None
+    if accepted:
+        # A different refresh on retry cannot replace the committed input.
+        retry = client.post(f"{url}/process?refresh=embed")
+        assert retry.status_code == 202
+        assert retry.json()["id"] == str(run_id)
+    else:
+        client.portal.call(reconcile)
+    assert attempts == [(workflow_id(run_id), expected)] * 2
+    assert client.post(f"{url}/process").json()["id"] == str(run_id)
+    assert len(attempts) == 2
+
+    # An execution terminated outside the worker must also release the lecture for retry.
+    handle = state.temporal.get_workflow_handle(workflow_id(run_id))
+    client.portal.call(handle.terminate)
+    client.portal.call(reconcile)
+    (failed,) = client.get(f"{url}/runs").json()
+    assert failed["status"] == "failed"
+    assert "TERMINATED" in failed["error"]
+    assert client.get(url).json()["status"] == "failed"
+
+
+def test_deletion_claim_blocks_processing_until_cleanup_retries(
+    processing_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = processing_client
+    lecture = upload_lecture(client, b"video", "Delete")
+    url = f"/v1/lectures/{lecture}"
+
+    def unavailable(index: SearchIndex, lecture_id: uuid.UUID) -> None:
+        raise httpx.ConnectError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SearchIndex, "delete_lecture", unavailable)
+        assert client.delete(url).status_code == 503
+    assert client.post(f"{url}/process").status_code == 409
+    assert client.get(f"{url}/runs").json() == []
+    assert client.delete(url).status_code == 204
 
 
 def test_upload_process_and_read_results(
@@ -37,10 +131,11 @@ def test_upload_process_and_read_results(
     client = processing_client
     lecture_id = upload_lecture(client, synthetic_video.read_bytes(), "Synthetic lecture")
 
-    started = client.post(f"/v1/lectures/{lecture_id}/process")
-    again = client.post(f"/v1/lectures/{lecture_id}/process")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        started, again = pool.map(client.post, [f"/v1/lectures/{lecture_id}/process"] * 2)
 
     assert started.status_code == 202, started.text
+    assert again.status_code == 202, again.text
     assert again.json()["id"] == started.json()["id"]  # idempotent while running
     lecture = wait_for(client, lecture_id)
     assert lecture["status"] == "ready"
@@ -260,7 +355,8 @@ def test_stage_refresh_is_scoped_and_reused(
     for suffix in ("", "?refresh=embed", ""):
         assert client.post(f"{url}/process{suffix}").status_code == 202
         assert wait_for(client, lecture)["status"] == "ready"
-    latest, refreshed, _ = client.get(f"{url}/runs").json()
+    latest, refreshed, first = client.get(f"{url}/runs").json()
+    assert len({latest["id"], refreshed["id"], first["id"]}) == 3
     cached = {stage["stage"]: stage["cached"] for stage in refreshed["stages"]}
     assert cached["asr"]
     assert cached["draft_notes"]

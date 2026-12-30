@@ -15,6 +15,7 @@ describe("summarise", () => {
         { stage: "slides", seconds: 20, cached: false },
       ],
       error: null,
+      missing_pollers: [],
     });
     expect(run.done).toBe(3);
     expect(run.total).toBe(total);
@@ -26,7 +27,7 @@ describe("summarise", () => {
   });
 
   it("calls a succeeded run complete, save included", () => {
-    const run = summarise({ status: "succeeded", running: [], done: [], error: null });
+    const run = summarise({ status: "succeeded", running: [], done: [], error: null, missing_pollers: [] });
     expect(run.percent).toBe(100);
     expect(run.state("save")).toBe("done");
   });
@@ -43,6 +44,7 @@ describe("summarise", () => {
       running: [],
       done: [{ stage: "detector", seconds: 1, cached: false }],
       error: null,
+      missing_pollers: [],
     });
     expect(run.done).toBe(0);
   });
@@ -53,6 +55,7 @@ describe("summarise", () => {
       running: ["probe"],
       done: [{ stage: "fetch", seconds: 30, cached: false }],
       error: null,
+      missing_pollers: [],
     };
     expect(summarise(progress).done).toBe(0);
     const run = summarise(progress, true);

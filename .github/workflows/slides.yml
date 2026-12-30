@@ -29,6 +29,7 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev libfreetype-dev
       - run: uv sync --locked
       - name: Compare default and detailed slide detection on five verified recordings
         run: uv run python scripts/benchmark_slides.py --download

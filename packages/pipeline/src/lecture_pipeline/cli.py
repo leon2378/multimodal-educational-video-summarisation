@@ -183,9 +183,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("video", type=Path)
     parser.add_argument("--title", help="lecture title (default: the file name)")
+    parser.add_argument("--preflight", action="store_true", help="inspect cache only, no inference")
     args = parser.parse_args(argv)
     if not args.video.is_file():
         parser.error(f"no such file: {args.video}")
+    if args.preflight:
+        from lecture_pipeline.preflight import main as preflight
+
+        return preflight([stages.file_sha256(args.video)])
 
     settings = PipelineSettings()
     llm_settings = LLMSettings()

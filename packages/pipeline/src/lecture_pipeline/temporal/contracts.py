@@ -13,6 +13,9 @@ from lecture_core.processing import StageInfo
 
 class StageInput(BaseModel):
     revision: str | None = None
+    cache_only: bool = False
+    # Only LLM stages need the run identity. Legacy workflows omit it.
+    run_id: uuid.UUID | None = None
 
 
 class StageRef(StageInput):
@@ -96,6 +99,7 @@ class PersistInput(BaseModel):
     notes: StageRef
     stages: list[StageInfo]
     preview: bool = False
+    metered: bool = False
 
 
 class FinishInput(BaseModel):

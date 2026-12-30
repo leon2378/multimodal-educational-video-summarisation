@@ -97,6 +97,40 @@ def test_interruption_recovery_requires_the_same_demonstration() -> None:
     assert _recover(_STOP, _excerpt(10, *_RUN[:3]), _excerpt(100, *_RUN[3:])) is None
 
 
+_ENUMERATION = "Why is guess and check also called exhaustive enumeration?"
+_NAME = _excerpt(
+    10,
+    "The guess and check method is also sometimes called exhaustive enumeration.",
+    "Let's start with a candidate.",
+)
+_DEMO = (
+    "This works if you can check whether your solution is correct.",
+    "If it isn't, guess another value.",
+    "Do it systematically until you find the solution or you've guessed all of the values.",
+)
+
+
+def test_recover_enumeration_across_adjacent_passages() -> None:
+    demo = _excerpt(15, *_DEMO)
+    expected = (
+        "Guess and check is called exhaustive enumeration because you test candidates "
+        "systematically [S1]. You need a way to check each guess [S3]. You stop when you "
+        "find a solution or have tried every possible value [S5]."
+    )
+    assert _recover(_ENUMERATION, _NAME, demo) == expected
+    combined = _excerpt(10, *(s.text for s in _NAME.sentences), *_DEMO)
+    assert _recover(_ENUMERATION, combined) == expected
+    assert _recover(_ENUMERATION, _NAME, _excerpt(90, *_DEMO)) is None
+    assert _recover(_ENUMERATION, _NAME, demo.model_copy(update={"chapter": "Next"})) is None
+    assert _recover(_ENUMERATION, _NAME) is None
+    assert _recover(_ENUMERATION, demo) is None
+    assert _recover(_ENUMERATION, _NAME, _excerpt(15, *_DEMO[:-1])) is None
+    assert _recover(_ENUMERATION, _NAME, _excerpt(15, *_DEMO[1:])) is None
+    assert _recover(_ENUMERATION, _NAME, _excerpt(15, "A different method.", *_DEMO)) is None
+    assert _recover(_ENUMERATION.replace("guess and check", "bisection"), _NAME, demo) is None
+    assert _recover(_ENUMERATION, _NAME, _excerpt(15, *_DEMO[:2], "Try random values.")) is None
+
+
 @pytest.mark.parametrize(
     ("question", "passage", "expected"),
     [

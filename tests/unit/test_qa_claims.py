@@ -220,6 +220,25 @@ def test_explicit_ordered_positions_before_a_pointing_recap() -> None:
     assert "[00:22]" in _answer("What does he point at?", reply, p)
 
 
+def test_separate_position_bullets_use_the_explicit_pass_explanation() -> None:
+    q = "Which positions are guaranteed after two passes of a sort?"
+    p = _excerpt(
+        20,
+        "After the first one the largest element is at the end.",
+        "After the second one the largest thing left is in the next place.",
+        "After the first pass the biggest thing is here.",
+        "After the second pass the second biggest thing is there.",
+    )
+    reply = (
+        "- The largest element is at the end of the list [S3].\n"
+        "- The second biggest thing is in the second-from-the-end position [S4]."
+    )
+    assert _answer(q, reply, p) == reply.replace("[S3]", "[00:20]").replace("[S4]", "[00:21]")
+    assert "[00:22]" in _answer(q, reply.replace("end of the list", "start of the list"), p)
+    assert "[00:23]" in _answer(q, reply.replace("second biggest", "smallest"), p)
+    assert "[00:22]" in _answer(q, reply, _excerpt(20, *(s.text for s in p.sentences[1:])))
+
+
 def test_successive_claims_do_not_duplicate_the_next_value() -> None:
     q = "By how much does the output change as the input increases tenfold?"
     reply = "The time doubles [S2]. The next increase gives another 50% [S3]."
@@ -433,6 +452,48 @@ def test_cube_root_explanation_is_limited_to_the_worked_input() -> None:
     assert "cube root of 0.25 is greater than the upper bound of 0.25" in result
     assert "numbers less than" in _answer(_BOUNDS, claim, _EXAMPLE)
     assert "numbers less than" in _answer(_BOUNDS, claim.replace("S4", "S1"), _SETUP, _EXAMPLE)
+
+
+def test_inline_math_bounds_and_repeated_interval_use_the_same_input() -> None:
+    reply = (
+        "The initial boundaries are set with `low` at $0$ and `high` at $1$ [S3]. "
+        "The cube root of `0.25` lies outside those boundaries [S4]. "
+        "Because the actual cube root for numbers less than $1$ is outside that boundary, "
+        "repeatedly halving the interval between $0$ and $1$ will never reach the answer [S4]."
+    )
+    result = _answer(_BOUNDS, reply, _SETUP, _EXAMPLE)
+    assert "`high` at $0.25$ [00:20]" in result
+    assert "between $0$ and $0.25$" in result
+    assert "$1$" not in result
+    assert "numbers less than" not in result
+    assert "cube root of 0.25 is greater than the upper bound of 0.25" in result
+    assert "never reach the answer [00:42]" in result
+    assert _answer(_BOUNDS, result, _SETUP, _EXAMPLE) == result
+    assert "$1$" in _answer(_BOUNDS, reply, _EXAMPLE)
+    assert "$1$" in _answer(_BOUNDS, reply, _SETUP, _EXAMPLE.model_copy(update={"sentences": []}))
+
+
+def test_math_interval_keeps_its_delimiters_and_the_setup_citation() -> None:
+    reply = "The original interval is $[0, 1]$ [S3]."
+    assert _answer(_BOUNDS, reply, _SETUP, _EXAMPLE) == (
+        "The original interval is $[0, 0.25]$ [00:20]."
+    )
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The diagram shows an interval between $0$ and $1$ [S3].",
+        "For a cube root of $0.75$, the high boundary is $1$ [S3].",
+        "If the initial high boundary were $1$ [S3], the root would be inside.",
+        "Halving the interval between $0$ and $1$ will never reach the answer [S5].",
+        "Halving the interval between $0$ and $1$ will never reach the answer [S4] [S5].",
+        "An alternative interval between $0$ and $1$ is being considered [S4].",
+    ],
+)
+def test_do_not_rewrite_other_ranges_or_unsupported_intervals(claim: str) -> None:
+    result = _answer(_BOUNDS, claim, _SETUP, _EXAMPLE, _excerpt(50, "A separate demonstration."))
+    assert "$1$" in result
 
 
 @pytest.mark.parametrize("ranked", [True, False])

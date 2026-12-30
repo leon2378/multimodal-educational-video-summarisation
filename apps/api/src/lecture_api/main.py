@@ -59,10 +59,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:
                 # A transient download failure should not disable the rest of the API.
                 logger.warning("Could not preload BM25. The next sparse search will retry.")
-        yield
-        search_services.close()
-        await engine.dispose()
-        observed.shutdown()
+        recovery = asyncio.create_task(processing.reconcile_runs(app.state))
+        try:
+            yield
+        finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
+            search_services.close()
+            await engine.dispose()
+            observed.shutdown()
 
     app = FastAPI(title="Lecture Summariser API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings

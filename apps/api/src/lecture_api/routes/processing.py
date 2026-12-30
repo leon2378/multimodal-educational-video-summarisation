@@ -7,32 +7,39 @@ GET  /v1/lectures/{id}/events    progress as server-sent events, until the run e
 
 import asyncio
 import contextlib
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from temporalio.client import Client
+from starlette.datastructures import State
+from temporalio.api.enums.v1 import TaskQueueType
+from temporalio.api.taskqueue.v1 import TaskQueue
+from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.service import RPCError
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
 
 from lecture_api import quotas
 from lecture_api.access import lecture_or_404, own_lecture
 from lecture_api.auth import SignedInDep, ViewerDep
-from lecture_api.deps import SessionDep, SettingsDep, TemporalDep
-from lecture_api.schemas import ProgressEvent, RunOut
-from lecture_core.models import Lecture, LectureStatus, PipelineRun, RunStatus
+from lecture_api.deps import SessionDep, SettingsDep, TemporalDep, connect_temporal
+from lecture_api.schemas import ProgressEvent, RunOut, RunSpend
+from lecture_core.models import Lecture, LectureStatus, PipelineRun, RunStatus, UsageEvent
 from lecture_core.processing import (
     CANCEL_SIGNAL,
     PROGRESS_QUERY,
     QUEUE_CPU,
+    QUEUE_GPU,
+    QUEUE_LLM,
     WORKFLOW,
     ProcessInput,
     Progress,
@@ -41,6 +48,8 @@ from lecture_core.processing import (
     workflow_id,
 )
 
+logger = logging.getLogger(__name__)
+_RPC_TIMEOUT = timedelta(seconds=5)
 router = APIRouter(prefix="/lectures", tags=["processing"])
 
 _PROCESSABLE = {LectureStatus.UPLOADED, LectureStatus.READY, LectureStatus.FAILED}
@@ -54,11 +63,16 @@ async def process(
     temporal: TemporalDep,
     settings: SettingsDep,
     refresh: RefreshStage | None = None,
+    cache_only: bool = False,
 ) -> RunOut:
     """Idempotent: while a run is in progress, asking again returns that run. Only the
     lecture's owner (or an admin) can start one."""
-    lecture = await own_lecture(session, lecture_id, viewer)
+    lecture = await own_lecture(session, lecture_id, viewer, lock=True)
     if (running := await _running_run(session, lecture_id)) is not None:
+        if cache_only and not (running.dispatch_input or {}).get("cache_only"):
+            raise HTTPException(status.HTTP_409_CONFLICT, "A regular run is already active.")
+        await session.commit()
+        await start_workflow(session, temporal, running)
         return RunOut.model_validate(running)
     await quotas.check_processing(session, viewer, settings)
     if lecture.status not in _PROCESSABLE:
@@ -73,68 +87,149 @@ async def process(
         .limit(1)
     )
     revisions = {s["stage"]: s["revision"] for s in stages or [] if s.get("revision")}
-    previous_status = lecture.status
-    run = PipelineRun(lecture_id=lecture_id, workflow_id=workflow_id(lecture_id), stages=[])
-    session.add(run)
-    lecture.status = LectureStatus.PROCESSING
-    try:
-        await session.commit()
-    except IntegrityError:
-        # Another request started a run between our check and this insert.
-        await session.rollback()
-        if (running := await _running_run(session, lecture_id)) is not None:
-            return RunOut.model_validate(running)
-        raise
-
-    max_bytes = quotas.upload_limit(viewer, settings)
-    if refresh:
-        revisions[refresh] = str(run.id)
-    await start_workflow(
-        session, temporal, lecture, run, previous_status, max_bytes=max_bytes, revisions=revisions
+    run = new_run(
+        lecture,
+        max_bytes=quotas.upload_limit(viewer, settings),
+        revisions=revisions,
+        refresh=refresh,
+        cache_only=cache_only,
     )
-    await session.refresh(run)
+    session.add(run)
+    await session.commit()
+    await start_workflow(session, temporal, run)
     return RunOut.model_validate(run)
 
 
-async def start_workflow(
-    session: AsyncSession,
-    temporal: Client,
+def new_run(
     lecture: Lecture,
-    run: PipelineRun,
-    status_before: LectureStatus,
     *,
     max_bytes: int,
     title_from_source: bool = False,
     revisions: dict[str, str] | None = None,
-) -> None:
-    """Start the workflow for a run already saved, the lecture marked processing. A lecture
-    given as a link is downloaded first, up to `max_bytes`. If Temporal can't be reached, the
-    run fails, the lecture goes back to `status_before`, and the caller hears 503."""
+    refresh: RefreshStage | None = None,
+    cache_only: bool = False,
+) -> PipelineRun:
+    """Save the dispatch intent in the same transaction as the lecture state."""
+    run_id = uuid.uuid4()
+    selected = dict(revisions or {})
+    if refresh:
+        selected[refresh] = str(run_id)
     request = ProcessInput(
         lecture_id=lecture.id,
-        run_id=run.id,
+        run_id=run_id,
         source_key=lecture.source_key,
         source_url=lecture.source_url,
         max_bytes=max_bytes,
         title_from_source=title_from_source,
-        revisions=revisions or {},
+        revisions=selected,
+        cache_only=cache_only,
     )
+    lecture.status = LectureStatus.PROCESSING
+    return PipelineRun(
+        id=run_id,
+        lecture_id=lecture.id,
+        workflow_id=workflow_id(run_id),
+        dispatch_input=request.model_dump(mode="json"),
+        stages=[],
+    )
+
+
+async def start_workflow(session: AsyncSession, temporal: Client, run: PipelineRun) -> None:
+    """An uncertain start stays recoverable. Temporal deduplicates even closed executions."""
+    if run.dispatch_input is None or run.dispatched_at is not None:
+        return
+    request = ProcessInput.model_validate(run.dispatch_input)
     try:
         await temporal.start_workflow(
             WORKFLOW,
             request,
             id=run.workflow_id,
             task_queue=QUEUE_CPU,
-            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
-            id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+            id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            rpc_timeout=_RPC_TIMEOUT,
         )
+    except WorkflowAlreadyStartedError:
+        pass  # The previous start succeeded but its acknowledgement was lost.
     except RPCError as error:
-        run.status, run.error = RunStatus.FAILED, f"couldn't start processing: {error}"
-        lecture.status = status_before
-        await session.commit()
         raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Processing is unavailable right now."
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Processing start is pending. Retry this lecture."
         ) from error
+    await session.execute(
+        update(PipelineRun)
+        .where(PipelineRun.id == run.id, PipelineRun.dispatched_at.is_(None))
+        .values(dispatched_at=datetime.now(UTC))
+    )
+    await session.commit()
+    await session.refresh(run)
+
+
+async def reconcile_runs(state: State) -> None:
+    """Recover after API restarts, even when nobody is watching progress."""
+    maker: async_sessionmaker[AsyncSession] = state.sessionmaker
+    while True:
+        try:
+            async with maker() as session:
+                runs = (
+                    await session.scalars(
+                        select(PipelineRun).where(PipelineRun.status == RunStatus.RUNNING)
+                    )
+                ).all()
+            if runs:
+                temporal = await connect_temporal(state)
+                for run in runs:
+                    try:
+                        await reconcile_run(maker, temporal, run)
+                    except Exception:
+                        logger.exception("Could not reconcile processing run %s", run.id)
+        except Exception:
+            logger.warning("Processing recovery temporarily unavailable")
+        await asyncio.sleep(30)
+
+
+async def reconcile_run(
+    maker: async_sessionmaker[AsyncSession], temporal: Client, run: PipelineRun
+) -> None:
+    if run.dispatch_input is not None and run.dispatched_at is None:
+        async with maker() as session:
+            pending = await session.get(PipelineRun, run.id)
+            if pending is None or pending.status != RunStatus.RUNNING:
+                return
+            await session.commit()
+            await start_workflow(session, temporal, pending)
+    handle = temporal.get_workflow_handle(run.workflow_id)
+    try:
+        execution = await handle.describe(rpc_timeout=_RPC_TIMEOUT)
+        matches = True
+        if run.dispatch_input is None:
+            # Older runs shared an ID. The last workflow for that lecture may be a different run.
+            history = handle.fetch_history_events(page_size=1, rpc_timeout=_RPC_TIMEOUT)
+            first = await anext(history)
+            payloads = first.workflow_execution_started_event_attributes.input.payloads
+            request = (await temporal.data_converter.decode(payloads, [ProcessInput]))[0]
+            matches = request.run_id == run.id
+        if not matches:
+            reason = "No matching execution for this legacy run."
+        elif execution.status == WorkflowExecutionStatus.RUNNING:
+            return
+        else:
+            outcome = execution.status.name if execution.status else "unknown status"
+            reason = f"Workflow ended with {outcome} before saving its outcome."
+    except RPCError as error:
+        if error.status != RPCStatusCode.NOT_FOUND:
+            raise
+        reason = "Processing workflow is missing."
+    # A worker may have published its outcome while the RPC was in flight.
+    async with maker() as session, session.begin():
+        current = await session.get(PipelineRun, run.id, with_for_update=True)
+        if current is None or current.status != RunStatus.RUNNING:
+            return
+        current.status = RunStatus.FAILED
+        current.finished_at = datetime.now(UTC)
+        current.error = f"{reason} Retry processing."
+        lecture = await session.get(Lecture, current.lecture_id)
+        if lecture is not None:
+            lecture.status = LectureStatus.FAILED
 
 
 @router.post("/{lecture_id}/runs/{run_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
@@ -163,13 +258,40 @@ async def cancel_run(
 @router.get("/{lecture_id}/runs")
 async def list_runs(lecture_id: uuid.UUID, session: SessionDep, viewer: ViewerDep) -> list[RunOut]:
     await lecture_or_404(session, lecture_id, viewer)
-    runs = await session.scalars(
-        select(PipelineRun)
-        .where(PipelineRun.lecture_id == lecture_id)
-        .order_by(PipelineRun.started_at.desc())
-        .limit(20)
-    )
-    return [RunOut.model_validate(run) for run in runs]
+    runs = (
+        await session.scalars(
+            select(PipelineRun)
+            .where(PipelineRun.lecture_id == lecture_id)
+            .order_by(PipelineRun.started_at.desc())
+            .limit(20)
+        )
+    ).all()
+    result = [RunOut.model_validate(run) for run in runs]
+    # Historical runs only have the cached reference total. Avoid inventing a zero bill.
+    spend = {
+        item.id: RunSpend(cached_stages=[s.stage for s in item.stages if s.cached])
+        for item, run in zip(result, runs, strict=True)
+        if run.dispatch_input is not None
+    }
+    if spend:
+        events = await session.scalars(select(UsageEvent).where(UsageEvent.scope_id.in_(spend)))
+        for event in events:
+            if event.scope_id is None:
+                continue
+            total = spend[event.scope_id]
+            if event.usage is not None:
+                total.requests += int(event.usage["requests"])
+            if not event.cost_known:
+                total.unknown += 1
+                continue
+            total.cost_usd += event.cost_usd
+            if event.attempt and event.attempt > 1:
+                total.retry_cost_usd += event.cost_usd
+            purpose = event.purpose or "processing"
+            total.by_purpose[purpose] = total.by_purpose.get(purpose, 0.0) + event.cost_usd
+        for item in result:
+            item.spend = spend.get(item.id)
+    return result
 
 
 @dataclass
@@ -287,4 +409,38 @@ async def _progress_event(
             fresh = await _progress_event(sessionmaker, temporal, lecture_id, ask_workflow=False)
             if fresh.progress is not None and fresh.progress.status != "running":
                 return fresh
+        await _queue_status(temporal, run, progress)
     return ProgressEvent(lecture_status=lecture_status, run_id=run.id, progress=progress)
+
+
+async def _queue_status(temporal: Client, run: PipelineRun, progress: Progress) -> None:
+    """Distinguish an idle queue from a slow stage. Missing pollers are advisory."""
+    if progress.status != "running":
+        return
+    if not progress.running and not progress.done:
+        progress.waiting_seconds = max(0, int((datetime.now(UTC) - run.started_at).total_seconds()))
+    queues = {
+        QUEUE_GPU
+        if stage == "asr"
+        else QUEUE_LLM
+        if stage in {"read_slides", "chapters", "draft_notes"}
+        else QUEUE_CPU
+        for stage in progress.running
+    }
+    for queue in sorted(queues or {QUEUE_CPU}):
+        kind = (
+            TaskQueueType.TASK_QUEUE_TYPE_ACTIVITY
+            if progress.running
+            else TaskQueueType.TASK_QUEUE_TYPE_WORKFLOW
+        )
+        with contextlib.suppress(RPCError):
+            info = await temporal.workflow_service.describe_task_queue(
+                DescribeTaskQueueRequest(
+                    namespace=temporal.namespace,
+                    task_queue=TaskQueue(name=queue),
+                    task_queue_type=kind,
+                ),
+                timeout=timedelta(seconds=2),
+            )
+            if not info.pollers:
+                progress.missing_pollers.append(queue)

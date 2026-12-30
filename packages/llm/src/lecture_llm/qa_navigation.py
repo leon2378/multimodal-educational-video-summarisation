@@ -271,6 +271,33 @@ def _transition_check(
     return correct
 
 
+def _overview_labels(outline: Outline, refs: Mapping[str, str]) -> _Check:
+    """Resolve quoted chapter IDs only beside their own title in a lecture outline."""
+    titles = {f"C{i}": chapter.title for i, chapter in enumerate(outline.chapters, 1)}
+    heading = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s+`\[(C\d+)\]`(?=\s|[.:]|$)")
+    transition = re.compile(
+        r"(\b(?:next|following) (?:chapter|section)) `\[S\d+\]` "
+        r"(\[\d+:\d\d(?::\d\d)?\])(?=[.!?]?$)",
+        re.I,
+    )
+    chapter_times = {f"[{refs[key]}]" for key in titles if key in refs}
+
+    def correct(text: str) -> str:
+        if (match := heading.match(text)) and match[2] in refs:
+            key = match[2]
+            if match[1].strip("* ").casefold() == titles.get(key, "").strip().casefold():
+                marker = f"`[{key}]`"
+                text = text.replace(marker, f"[{refs[key]}]", 1)
+                # A second copy at the end of this same point is redundant.
+                if text.rstrip().endswith((marker, marker + ".")):
+                    text = text.replace(" " + marker, "")
+        if (link := transition.search(text)) and link[2] in chapter_times:
+            return text[: link.start()] + f"{link[1]} {link[2]}" + text[link.end() :]
+        return text
+
+    return correct
+
+
 def navigation_cue(
     question: str,
     passages: Sequence[Passage],
@@ -280,6 +307,14 @@ def navigation_cue(
     checks: list[_Check] | None = None,
 ) -> str:
     """Distinguish the section being asked about from earlier examples and recaps."""
+    if (
+        checks is not None
+        and outline
+        and re.search(
+            r"\b(?:summari[sz]e|summary|overview)\b.*\b(?:lecture|class)\b", question, re.I
+        )
+    ):
+        checks.append(_overview_labels(outline, refs))
     final = asks_for_final_introduction(question)
     closing = asks_for_closing_topic(question)
     between = asks_for_interval(question)

@@ -152,8 +152,10 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
 ### Processing (Phase 2b)
 
 1. `POST /v1/lectures/{id}/process` records a `pipeline_runs` row and starts the
-   `ProcessLecture` workflow, with workflow id `process-{lecture_id}`. While a run is in progress,
-   asking again returns that run; a partial unique index keeps it to one running run per lecture.
+   `ProcessLecture` workflow, with workflow id `process-{run_id}`. The transaction stores the
+   exact request, including refresh revisions, link limits and the cache policy. A retry or the
+   API's background reconciler can recover an unacknowledged start with the same workflow ID.
+   Temporal rejects duplicate executions. A partial unique index keeps one active run per lecture.
 2. The workflow runs each stage as an activity on its queue: `cpu` (probe, audio, slides, OCR,
    timeline, notes assembly, embedding and indexing for search, saving), `asr-cache`
    (transcript lookup), `gpu` (speech recognition, one activity at a time with heartbeats)
@@ -163,14 +165,18 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
    timings can pass Temporal's 2 MB limit. Results and files live in the stage cache in object
    storage, so a retried activity, or a re-run with one prompt changed, reuses everything else.
 4. Once the notes finish, one transaction replaces the transcript, slides, timeline and
-   summaries and records processing usage. A completed `save` event enables study while indexing
+   summaries and records reference usage. A completed `save` event enables study while indexing
    continues. Search and Q&A require a ready lecture. A separate transaction marks it ready
    after indexing. Failure or a requested stop leaves a retryable failed run.
 5. `GET /v1/lectures/{id}/events` streams progress as server-sent events: the workflow's
-   `progress` query while it runs, then the stored run.
+   `progress` query while it runs, then the stored run. The API reports initial wait time and
+   missing queue pollers. Deletion claims the lecture before storage and search cleanup so
+   processing and multipart upload cannot race a retry.
 
 Results: `GET /v1/lectures/{id}/transcript`, `/slides` (with presigned image URLs), `/timeline`
-and `/notes`, plus `/runs` for each run's stage timings and LLM usage.
+and `/notes`, plus `/runs` for stage timings, full reference usage and actual run spend. Model
+operations have independent ledger entries. A completed call counts even if publication fails.
+Cached calls cost zero. An interrupted call without final usage is counted as unknown.
 
 The worker serving `gpu` also polls `asr-cache` automatically. Its dedicated lookup thread uses
 the configured transcriber's model ID and resolved parameters, the audio key and any ASR
@@ -458,6 +464,11 @@ notes and summary grading separately.
   embedding 3); with the cache a run takes about 9 minutes, 15 s of it processing and 3 minutes
   the suites, mostly the answers suite's LLM calls. The rest is preparing the runner and
   starting the stack.
+- **Preflight**: the worker checks the restored cache before processing. A potentially paid
+  miss requires explicit permission. Cache-only processing rechecks entries at use time.
+  `lecture-process VIDEO.mp4 --preflight` checks local artifacts. For a running worker,
+  `python -m lecture_pipeline.preflight SHA256 --worker` checks object storage and embedding
+  settings. A hit requires matching provenance and the attached audio or slide files.
 - **The LLM** uses the `GEMINI_API_KEY` repository secret. Gemini generates answers and
   grades them for 39 questions. Rebuilding uncached slides or notes can add calls. Fork PRs
   lack the secret and skip this job. The [search benchmark](performance.md) calls only the

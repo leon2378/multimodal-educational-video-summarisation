@@ -96,6 +96,45 @@ def _article(question: str, passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _index_example(question: str, passages: Sequence[Passage]) -> Check | None:
+    """Check a quoted example against its string, index and existing speech link."""
+    if not re.search(r"\b(?:last|final)\b.*\bcharacters?\b", question, re.I):
+        return None
+    anchors = set()
+    for passage in passages:
+        if not passage.slide:
+            continue
+        slide = f"{passage.slide.text}\n{passage.slide.code}"
+        literals = re.findall(r"""(?m)^\s*(\w+)\s*=\s*['"]([a-zA-Z]{2,64})['"]\s*$""", slide)
+        for line in passage.sentences:
+            if match := re.search(r"\bnegative (1|2)\b", line.text, re.I):
+                for name, value in literals:
+                    anchors.add((name, value, match[1], format_timestamp(line.start_s)))
+    if not anchors:
+        return None
+    example = re.compile(
+        rf"(?P<at>{TIME}) \(`(?P<name>\w+)\[-(?P<index>[12])\]` evaluates to "
+        r"""`['"](?P<letter>[a-zA-Z])['"]` for `(?P=name) = ['"](?P<word>[a-zA-Z]+)['"]`"""
+        r"(?P<extra> on `\[S\d+\]`)\)"
+    )
+
+    def correct(text: str) -> str:
+        if not (claim := example.search(text)):
+            return text
+        index, word = claim["index"], claim["word"]
+        if (claim["name"], word, index, claim["at"][1:-1]) in anchors and word[
+            -int(index)
+        ] == claim["letter"]:
+            return text[: claim.start("extra")] + text[claim.end("extra") :]
+        return text
+
+    return correct
+
+
 def string_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
-    checks = (_reverse(question, passages), _article(question, passages))
+    checks = (
+        _reverse(question, passages),
+        _article(question, passages),
+        _index_example(question, passages),
+    )
     return [check for check in checks if check]
