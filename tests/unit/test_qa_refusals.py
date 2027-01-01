@@ -179,6 +179,45 @@ def test_one_line_comparison_needs_only_its_own_link() -> None:
     )
 
 
+_BISECTION = (
+    "The bisection function shows two recursive calls. "
+    "Why does the work not branch into two searches at each step?"
+)
+_RANGES = (
+    "If the element is bigger than e, call this from the low point to the midpoint.",
+    "Otherwise, call this with the midpoint to high.",
+)
+_RECAP = (
+    "There are the two recursive calls.",
+    "I'm only going to do one because I'm making a decision.",
+    "At each step, I'm cutting down the problem by half.",
+)
+
+
+def test_bisection_recovery_needs_the_comparison_and_the_one_call_explanation() -> None:
+    ranges = _excerpt(10, *_RANGES, "Keep cutting down the size of the list.")
+    recap = _excerpt(14, *_RECAP)
+    expected = (
+        "The comparison with the midpoint selects just one of the two recursive "
+        "calls [S1] [S2] [S5]. Each step searches only one half of the remaining list [S6]."
+    )
+    assert _recover(_BISECTION, ranges, recap) == expected
+    assert _recover(_BISECTION, _excerpt(10, *_RANGES, "One half.", *_RECAP)) == expected
+    assert _recover(_BISECTION, ranges, _excerpt(90, *_RECAP)) is None
+    assert _recover(_BISECTION, recap) is None
+    assert _recover(_BISECTION, ranges, _excerpt(14, *_RECAP[:-1])) is None
+    assert _recover(_BISECTION, ranges, _excerpt(14, _RECAP[0], "We do both.", _RECAP[2])) is None
+    assert _recover(_BISECTION, _excerpt(10, _RANGES[0], "Then call both.", *_RECAP)) is None
+    assert _recover(_BISECTION.replace("bisection", "Fibonacci"), ranges, recap) is None
+    assert _recover(_BISECTION.replace("not branch", "branch"), ranges, recap) is None
+    assert _recover(_BISECTION.replace("shows", "does not show"), ranges, recap) is None
+    assert (
+        _recover("Why does bisection use only one of the two recursive calls?", ranges, recap)
+        == expected
+    )
+    assert _recover("Why do the two recursive calls in bisection differ?", ranges, recap) is None
+
+
 @pytest.mark.parametrize(
     ("question", "passages"),
     [

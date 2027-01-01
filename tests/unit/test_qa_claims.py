@@ -348,6 +348,67 @@ def test_loop_cost_distinguishes_element_visits_and_accumulated_scans() -> None:
     assert "total work" not in _answer(q, reply, p.model_copy(update={"slide": None}))
 
 
+def test_worst_case_scan_distinguishes_one_pass_from_n_repeated_scans() -> None:
+    q = "Does early stopping improve the worst case in sequential search?"
+    p = _excerpt(
+        40,
+        "It's still order n.",
+        "In the worst case we're looking n times through the loop.",
+        slide="for i in range(len(L)):\n    if L[i] > e: return False",
+    )
+    reply = (
+        "In the worst case you still have to look through the list $n$ times "
+        "before you can decide to bail out [S1]."
+    )
+    assert _answer(q, reply, p) == (
+        "In the worst case you still have to inspect all $n$ elements once [00:41] [00:40]."
+    )
+    assert "inspect" not in _answer(q, reply, p.model_copy(update={"slide": None}))
+
+
+def test_shrinking_selection_sort_work_is_a_sum_even_across_sentences() -> None:
+    q = "Why is selection sort quadratic?"
+    p = _excerpt(
+        12,
+        "The remainder has n minus 1, then n minus 2 elements.",
+        "This is still quadratic.",
+        "The n term dominates.",
+        "That is quadratic.",
+        slide="Selection sort\ninner loop executes len(items) - start times",
+    )
+    reply = (
+        "The passes shrink to $n - 1$ [S1]. "
+        "Even though $n$ gets smaller, the $n$ term dominates [S3], "
+        "resulting in an overall quadratic complexity of $O(n^2)$ [S4]."
+    )
+    fixed = _answer(q, reply, p)
+    assert r"$n + (n - 1) + \cdots + 1 = n(n + 1)/2$" in fixed
+    assert "dominates" not in fixed
+    assert "dominates" in _answer(q.replace("selection", "bubble"), reply, p)
+    assert "dominates" in _answer(q, reply.replace("[S3]", "[S5]"), p)
+
+
+def test_addition_rule_supplies_formula_and_worked_example_for_sequential_pieces() -> None:
+    q = "What is the law of addition for orders of growth?"
+    p = _excerpt(
+        10,
+        "For sequential pieces, use the law of addition for orders of growth.",
+        "That is order of n plus order of n squared.",
+        "Consider n plus n squared.",
+        "That's the dominant term.",
+        "It is n squared.",
+    )
+    reply = (
+        "The law of addition says that for sequential pieces the result is the "
+        "combination of the orders of growth [S1]."
+    )
+    fixed = _answer(q, reply, p)
+    assert "$O(f) + O(g) = O(f + g)$ [00:10]" in fixed
+    assert "$O(n) + O(n^2)$ [00:11] gives $O(n + n^2)$ [00:12]" in fixed
+    assert "simplifies to $O(n^2)$ [00:14]" in fixed
+    assert "$O(f)" not in _answer(q, reply, _excerpt(10, p.sentences[0].text))
+
+
 def test_formula_link_needs_the_named_rule_and_matching_math_on_its_slide() -> None:
     a = _excerpt(15, "Here is the law of addition.")
     b = _excerpt(
@@ -452,6 +513,23 @@ def test_cube_root_explanation_is_limited_to_the_worked_input() -> None:
     assert "cube root of 0.25 is greater than the upper bound of 0.25" in result
     assert "numbers less than" in _answer(_BOUNDS, claim, _EXAMPLE)
     assert "numbers less than" in _answer(_BOUNDS, claim.replace("S4", "S1"), _SETUP, _EXAMPLE)
+
+
+def test_correct_bounds_still_need_the_setup_and_an_input_specific_explanation() -> None:
+    reply = (
+        "The initial low boundary is 0 and the high boundary is the cube (0.25), "
+        "but the cube root of a number less than 1 is greater than the number itself, "
+        "placing the root outside those bounds [S3] [S4]."
+    )
+    fixed = _answer(_BOUNDS, reply, _SETUP, _EXAMPLE)
+    assert "(0.25) [00:20]" in fixed
+    assert "cube root of 0.25 is greater than 0.25" in fixed
+    assert "[00:41] [00:42]" in fixed
+    assert _answer(_BOUNDS, fixed, _SETUP, _EXAMPLE) == fixed
+    assert "less than 1" in _answer(
+        _BOUNDS, reply, _SETUP.model_copy(update={"slide": None}), _EXAMPLE
+    )
+    assert "less than 1" in _answer(_BOUNDS, reply.replace("0.25", "0.5"), _SETUP, _EXAMPLE)
 
 
 def test_diagram_scale_and_repeated_halving_use_the_original_assignment() -> None:

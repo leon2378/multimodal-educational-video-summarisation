@@ -90,6 +90,24 @@ def test_recover_an_article_from_code_even_with_console_output_between_lines() -
     )
 
 
+def test_printed_articles_follow_the_letter_set_across_inline_exclamation_marks() -> None:
+    q = "What does the program print for BARS?"
+    slide = (
+        'letters = "ARS"\nEnter a word: BARS\nif ch in letters:\n'
+        'print("Give me an " + ch + "! " + ch)\nelse:\nprint("Give me a " + ch + "! " + ch)'
+    )
+    p = _excerpt(12, "Give me a B, B, give me an A, A.", "Other lines.", slide=slide)
+    reply = "- `Give me a B! B` [S1]\n- `Give me a S! S` [S1]\n- `Give me an B! B` [S1]"
+    assert _answer(q, reply, p) == (
+        "- `Give me a B! B` [00:12]\n- `Give me an S! S` [00:12]\n- `Give me a B! B` [00:12]"
+    )
+    assert "a S!" in _answer(q, reply.replace("S1", "S2"), p)
+    assert "a S!" in _answer(q, reply, _excerpt(12, "Give me a B, B."))
+    assert "a S!" in _answer(q.replace("BARS", "CARS"), reply, p)
+    other = _excerpt(40, "Give me a B, B.", slide=slide.replace("ARS", "AS", 1))
+    assert "a S!" in _answer(q, reply, p, other)
+
+
 def test_keep_quotations_and_other_code_examples_intact() -> None:
     other = _excerpt(12, "First.", "Otherwise use just an a.", slide='print("Give me an " + ch)')
     assert '"an a"' in _answer(_QUESTION, _REPLY, other)

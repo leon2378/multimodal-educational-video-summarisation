@@ -305,7 +305,7 @@ def _addition_rule(question: str, passages: Sequence[Passage]) -> Check | None:
         return None
     add, combine, simplify = worked.pop()
     claim = re.compile(
-        r"(?:The )?law of addition\b.*\bsequential\b.*\bcombination of the order of "
+        r"(?:The )?law of addition\b.*\bsequential\b.*\bcombination of the orders? of "
         r"(?:the )?growth "
         rf"{re.escape(_link(rule))}(?=\.?$)",
         re.I,
@@ -373,6 +373,8 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
         return None
     scans: set[tuple[str, str]] = set()
     shrinking: set[tuple[str, str]] = set()
+    dominance: set[str] = set()
+    named = re.search(r"\b([a-z]+) sort\b", question.lower())
     for p in passages:
         code = _slide(p)
         if (
@@ -390,7 +392,9 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
                     )
                 ):
                     scans.add((_link(a), _link(b)))
-        if re.search(r"\binner loop executes len\(\w+\)\s*-\s*i times", code, re.I):
+        if named and named[1] not in {"this", "the", "a"} and named[1] not in _terms(code):
+            continue
+        if re.search(r"\binner loop executes len\(\w+\)\s*-\s*\w+ times", code, re.I):
             for i, line in enumerate(p.sentences):
                 if not _disputed(line.text) and re.search(
                     r"\bremainder\b.*n minus 1.*n minus 2", line.text, re.I
@@ -402,6 +406,15 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
                             and not _disputed(s.text)
                         ):
                             shrinking.add((_link(line), _link(s)))
+                            dominance.update(
+                                _link(t)
+                                for t in p.sentences[i + 1 :]
+                                if t.start_s - line.start_s <= 35
+                                and re.search(
+                                    r"\bn term\b.*\bdominates\b|\bquadratic\b", t.text, re.I
+                                )
+                                and not _disputed(t.text)
+                            )
     if len(scans) + len(shrinking) != 1:
         return None
 
@@ -416,7 +429,7 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
             if order in text or scan in text:
                 link = "" if scan in text else f" {scan}"
                 return re.sub(
-                    r"look through the list \$?n\$? times\b",
+                    r"look through the list \$?n\$? times(?: before you can decide to bail out)?\b",
                     f"inspect all $n$ elements once{link}",
                     text,
                 )
@@ -424,12 +437,17 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
             counts, result = next(iter(shrinking))
             if counts in text and re.search(r"\bn\s*-\s*1\b", text):
                 saw_counts = True
-            if saw_counts and (counts in text or result in text):
+            if saw_counts and set(re.findall(TIME, text)) <= dominance | {counts, result}:
                 claim = re.compile(
-                    rf"the outer \$?n\$? term dominates(?: the complexity)? {TIME}(?=\.?$)", re.I
+                    rf"(?:Even though \$?n\$? gets smaller, )?the (?:outer )?\$?n\$? term "
+                    rf"dominates(?: the complexity)? {TIME}"
+                    rf"(?:, resulting in an overall quadratic complexity of \$O\(n\^2\)\$ {TIME})?"
+                    r"(?=\.?$)",
+                    re.I,
                 )
                 return claim.sub(
-                    rf"the total work is $n + (n - 1) + \\cdots + 1$, "
+                    rf"{'The' if text.startswith('Even') else 'the'} total work is "
+                    rf"$n + (n - 1) + \\cdots + 1 = n(n + 1)/2$, "
                     f"which is quadratic {counts} {result}",
                     text,
                 )
@@ -649,12 +667,31 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
         r"is outside (?:that|the) (?:boundary|interval|range)\b",
         re.I,
     )
+    # A correct pair of endpoints can still cite only the diagram and
+    # generalize beyond the positive, sub-unit input shown in the example.
+    original = re.compile(
+        rf"\b(?:initial|original) (?:low|lower) bound(?:ary)? is {zero} and "
+        rf"(?:the )?(?:high|upper) bound(?:ary)? is (?:the cube )?"
+        rf"\(?`?{re.escape(value)}`?\)?",
+        re.I,
+    )
+    general = re.compile(
+        r"\bcube root of (?:a number|numbers) less than (?:1|one) "
+        r"is greater than the number itself\b",
+        re.I,
+    )
 
     def correct(text: str) -> str:
         if re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I):
             return text
         if any(n != value for n in re.findall(r"\b(?:of|for) [`$]?(\d+(?:\.\d+)?)\b", text, re.I)):
             return text
+        if (initial := original.search(text)) and re.search(r"\boutside\b", text, re.I):
+            links = set(re.findall(TIME, text))
+            if links & worked and links <= worked | {setup}:
+                if setup not in links:
+                    text = text[: initial.end()] + f" {setup}" + text[initial.end() :]
+                return general.sub(f"cube root of {value} is greater than {value}", text)
         # Restrict a generalization to the actual input. Negative values
         # and zero are also below one, but this argument concerns 0 < x < 1.
         if re.search(r"\bhalv(?:ing|e)\b", text, re.I):

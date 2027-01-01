@@ -54,26 +54,27 @@ def _reverse(question: str, passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+# Console output may appear between successive lines of the two print branches.
+_ARTICLE_BRANCHES = re.compile(
+    r"""(?m)^\s*if (\w+) in (\w+):\s*\n(?:[^\n]*\n)?"""
+    r"""\s*print\(["']([^"'\n]+) an ["']\s*\+\s*\1\b[^\n]*\n"""
+    r"""(?:[^\n]*\n)?\s*else:\s*\n(?:[^\n]*\n)?"""
+    r"""\s*print\(["']\3 a ["']\s*\+\s*\1\b"""
+)
+
+
 def _article(question: str, passages: Sequence[Passage]) -> Check | None:
     """In a membership test, distinguish the output article from a spoken 'an a'."""
     if not re.search(r"\b(?:letter|character)\b", question, re.I) or not all(
         re.search(rf"""['"`]{word}['"`]""", question) for word in ("a", "an")
     ):
         return None
-    # Require both print branches on the same slide. An interleaved console
-    # transcript can put a line of output between each pair of code lines.
-    branches = re.compile(
-        r"""(?m)^\s*if (\w+) in \w+:\s*\n(?:[^\n]*\n)?"""
-        r"""\s*print\(["']([^"'\n]+) an ["']\s*\+\s*\1\b[^\n]*\n"""
-        r"""(?:[^\n]*\n)?\s*else:\s*\n(?:[^\n]*\n)?"""
-        r"""\s*print\(["']\2 a ["']\s*\+\s*\1\b"""
-    )
     anchors = set()
     for passage in passages:
         if not passage.slide:
             continue
         slide = f"{passage.slide.text}\n{passage.slide.code}"
-        if not branches.search(slide):
+        if not _ARTICLE_BRANCHES.search(slide):
             continue
         for line in passage.sentences:
             if re.search(r"\botherwise,? use (?:just )?an a\b", line.text, re.I):
@@ -92,6 +93,44 @@ def _article(question: str, passages: Sequence[Passage]) -> Check | None:
         if re.search(r"\b(?:quoted?|transcript|slide|says?|said|would|could)\b|\?", text, re.I):
             return text
         return text[: match.start("output")] + "`a`" + text[match.end("output") :]
+
+    return correct
+
+
+def _printed_article(question: str, passages: Sequence[Passage]) -> Check | None:
+    """Use the demonstrated membership test for individual printed letters."""
+    words = re.findall(r"\b[A-Z]{2,64}\b", question)
+    if len(words) != 1:
+        return None
+    word = words[0]
+    examples = set()
+    anchors = set()
+    for p in passages:
+        if not p.slide or not (branches := _ARTICLE_BRANCHES.search(_slide(p))):
+            continue
+        slide = p.slide.title + "\n" + _slide(p)
+        if not re.search(rf"\b{word}\b", slide):
+            continue
+        name, prefix = branches[2], branches[3]
+        for letters in re.findall(rf"""\b{name}\s*=\s*['"]([a-zA-Z]+)['"]""", slide):
+            examples.add((prefix, letters))
+            for line in p.sentences:
+                if re.search(rf"\b{re.escape(prefix)} an? [a-z]\b", line.text, re.I):
+                    anchors.add(_link(line))
+    if len(examples) != 1 or not anchors:
+        return None
+    prefix, letters = examples.pop()
+    output = re.compile(
+        rf"(?P<start>\s*(?:[-*+] )?`{re.escape(prefix)} )an? "
+        rf"(?P<letter>[A-Za-z])! (?P=letter)` (?P<at>{TIME})[.]?"
+    )
+
+    def correct(text: str) -> str:
+        match = output.fullmatch(text)
+        if not match or match["letter"] not in word or match["at"] not in anchors:
+            return text
+        article = "an" if match["letter"] in letters else "a"
+        return match["start"] + article + " " + text[match.start("letter") :]
 
     return correct
 
@@ -166,6 +205,7 @@ def string_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
     checks = (
         _reverse(question, passages),
         _article(question, passages),
+        _printed_article(question, passages),
         _index_example(question, passages),
         _lookup_result(question, passages),
     )

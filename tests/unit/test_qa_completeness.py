@@ -480,3 +480,60 @@ def test_interruption_confirmation_requires_an_explicit_followup() -> None:
     assert "confirmed" not in _answer(q, reply, _excerpt(50, utterance))
     repeated = reply + " The lecturer confirmed the loop [S2]."
     assert _answer(q, repeated, confirmed).count("confirmed the loop") == 1
+    suspected = "The lecturer felt like an infinite loop had been entered [S1]."
+    assert _answer(q, suspected, confirmed).endswith("confirmed the loop [00:51].")
+
+
+def test_next_guess_needs_both_updated_bounds_even_with_the_initial_formula() -> None:
+    q = "After a bisection guess is too low or too high, how is the next guess calculated?"
+    code = "low = guess\nelse:\nhigh = guess\nguess = (high + low)/2.0"
+    start = _excerpt(10, "The first guess is halfway between them.", slide=code)
+    loop = _excerpt(
+        20,
+        "If the guess was too low, set the low boundary to the guess.",
+        "Set the high boundary to the guess.",
+        "With these new boundaries, make another guess.",
+        "Go halfway between the new boundary points.",
+        slide=code,
+    )
+    reply = (
+        "The program computes the next guess by taking the midpoint of the high and low "
+        "boundaries [S1] `guess = (high + low)/2.0`."
+    )
+    fixed = _answer(q, reply, start, loop)
+    assert "`low = guess` [00:20]" in fixed
+    assert "`high = guess` [00:21]" in fixed
+    assert "[00:22] [00:23]" in fixed
+    assert "[00:10]" not in fixed
+    assert _answer(q, fixed, start, loop) == fixed
+    for wrong in (code.replace("high = guess", "high = 1"), code.replace("2.0", "3.0")):
+        assert "`low = guess`" not in _answer(
+            q, reply, start, _excerpt(20, *(s.text for s in loop.sentences), slide=wrong)
+        )
+    assert "`low = guess`" not in _answer(q, reply, start)
+    assert "`low = guess`" not in _answer(q, reply.replace("S1", "S2"), start, loop)
+
+
+def test_tolerance_requires_the_spoken_acceptance_condition() -> None:
+    q = "What quantity does the approximation algorithm compare with epsilon?"
+    reply = "The algorithm compares `abs(guess**3 - cube)` with epsilon [S1]."
+    line = "The guess cubed minus the cube is compared with epsilon."
+    p = _excerpt(10, line, "Once it is less than epsilon, we have a good enough solution.")
+    fixed = _answer(q, reply, p)
+    assert "below epsilon [00:11]" in fixed
+    assert "below epsilon" not in _answer(q, reply, _excerpt(10, line))
+    assert "below epsilon" not in _answer(q, reply.replace("abs", "round"), p)
+    assert _answer(q, fixed, p).strip() == fixed
+
+
+def test_first_count_uses_the_slide_showing_the_update() -> None:
+    q = "How does the word frequency dictionary change?"
+    earlier = _excerpt(10, "This is a different example.")
+    code = "if word in d:\n    d[word] += 1\nelse:\n    d[word] = 1\nreturn d"
+    p = _excerpt(
+        20, "Count words.", "The first time we see it, store it into the dictionary.", slide=code
+    )
+    reply = "If the word is not already in the dictionary, store it [S3] with a value of `1` [S1]."
+    assert _answer(q, reply, earlier, p).endswith("[00:21] with a value of `1` [00:20].")
+    assert "[00:10]" in _answer(q, reply, earlier, p.model_copy(update={"slide": None}))
+    assert "[00:10]" in _answer(q, reply.replace("`1`", "`0`"), earlier, p)

@@ -6,6 +6,7 @@ text into the answer. Unsupported, compound and ambiguous requests stay refused.
 
 import re
 from collections.abc import Sequence
+from itertools import pairwise
 
 from lecture_core.notes import format_timestamp
 from lecture_core.qa import Passage
@@ -248,14 +249,60 @@ def _lookup_cost(question: str, lines: _Lines) -> str | None:
     return None
 
 
+def _branch_question(question: str) -> bool:
+    return bool(
+        re.search(r"\bbisection\b", question, re.I)
+        and re.search(r"\btwo recursive calls\b", question, re.I)
+        and re.search(
+            r"\bwhy\b[^?.]*\b(?:not branch into two searches|"
+            r"(?:only|just) one (?:of the two )?recursive calls?|a single branch)\b",
+            question,
+            re.I,
+        )
+    )
+
+
+def _single_branch(lines: _Lines) -> str | None:
+    """Keep the two alternatives and the one-call explanation in the same walkthrough."""
+    for i, (choice, decision) in enumerate(lines[1:-1], start=1):
+        _, calls = lines[i - 1]
+        size, half = lines[i + 1]
+        if not (
+            re.search(r"\btwo recursive calls\b", calls, re.I)
+            and re.search(r"\bonly\b.*\bone\b.*\bbecause\b.*\bdecision\b", decision, re.I)
+            and re.search(r"\b(?:cutting down|reducing)\b.*\bhalf\b", half, re.I)
+        ):
+            continue
+        # The recap alone could refer to a different recursive function. Check
+        # that it immediately follows the two mutually exclusive ranges.
+        for (low, lower), (high, upper) in pairwise(lines[max(0, i - 5) : i - 1]):
+            if (
+                re.search(r"\bbigger than\b.*\blow\b.*\bmidpoint\b", lower, re.I)
+                and re.search(r"\botherwise\b.*\bmidpoint\b.*\bhigh\b", upper, re.I)
+                and not any(_DISPUTED.search(t) for t in (lower, upper, calls, decision, half))
+            ):
+                return (
+                    "The comparison with the midpoint selects just one of the two recursive "
+                    f"calls [{low}] [{high}] [{choice}]. Each step searches only one half "
+                    f"of the remaining list [{size}]."
+                )
+    return None
+
+
 def recover_refusal(
     question: str, passages: Sequence[Passage], references: dict[str, str]
 ) -> str | None:
     """Return a narrowly supported answer with the same raw IDs as the model."""
+    branch = _branch_question(question)
+    # In a question about a single branch, "not branch" describes the behavior
+    # being explained. Other negations still prevent recovery.
+    premise = (
+        re.sub(r"\bnot branch\b", "branch", question, count=1, flags=re.I) if branch else question
+    )
     if (
         not passages
         or question.count("?") > 1
-        or _DISPUTED.search(question)
+        or _DISPUTED.search(premise)
         or re.search(
             r"\band (?:why|how|what|which|when|where|explain|show|describe)\b", question, re.I
         )
@@ -289,6 +336,7 @@ def recover_refusal(
             or _interrupted_run(question, lines)
             or _lookup_cost(question, lines)
             or _enumeration(question, sequence)
+            or (_single_branch(sequence) if branch else None)
         )
         if answer:
             answers.add(answer)

@@ -68,6 +68,24 @@ def _list_answer(
         return answer
     source = f"[{refs[items.ref]}]"
     bullets = list(re.finditer(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(.+)$", answer, re.M))
+    # The model can give the entire enumeration as a quotation and then
+    # speculate about the wrong group. Use the same checks as a bulleted list.
+    if not bullets and items.line.lower() in answer.lower():
+        intro = f"[{refs[items.intro]}]"
+        if (
+            set(re.findall(_TIME, answer)) == {intro, source}
+            and re.search(r"\b(?:groups|phrases)\b", answer, re.I)
+            and re.search(r"\b(?:unclear|ambiguous|uncertain)\b", answer, re.I)
+            and all(
+                re.search(
+                    r"\b(?:count|groups|phrases|unclear|ambiguous|uncertain|split)\b", part, re.I
+                )
+                for part in answer.splitlines()
+                if part.strip() and items.line.lower() not in part.lower()
+            )
+        ):
+            quoted = "\n".join(f"- {group} {source}" for group in groups)
+            return _list_answer(quoted, items, refs, passages)
     if not bullets or abs(len(bullets) - len(groups)) > 1:
         return answer
     if any(answer[a.end() : b.start()].strip() for a, b in pairwise(bullets)):
@@ -499,8 +517,9 @@ def _infix_check(question: str, passages: Sequence[Passage]) -> _Check | None:
     def correct(text: str) -> str:
         # A quotation can legitimately preserve the words in the transcript.
         match = re.search(
-            r"\bfollows (?:the |an? )(?:`?operator, operand, operator`? pattern|"
+            r"\bfollows (?:the |an? )(?:`?operator, operand, operator`? (?:pattern|structure)|"
             r"(?:correct )?syntactic form of operator, operand, operator) "
+            r"(?:\(with the lecturer noting `operator, operand, operator` is okay\) )?"
             rf"(?P<links>{_TIME}(?:,? +{_TIME})*)",
             text,
             re.I,
@@ -571,6 +590,7 @@ async def validate_answer(
     adjacent = re.search(r"\bbubble sort\b.*\badjacent\b", question, re.I)
     bounds = asks_for_setup(question) and re.search(r"\bcube root\b", question, re.I)
     helper = re.search(r"\bbisection helper\b", question, re.I)
+    frequencies = re.search(r"\bword frequenc\w*\b.*\bdictionary\b", question, re.I)
     feedback = re.search(r"\bcube root\b.*\bfeedback\b", question, re.I)
     timing = re.search(r"\bmeasur\w*\b.*\bcompare algorithms\b", question, re.I)
 
@@ -606,6 +626,13 @@ async def validate_answer(
             claim = re.sub(r"\bnever (?:reach|find)\b", "miss", claim, flags=re.I)
         if helper:
             claim = re.sub(r"\b(?:not greater than|nothing left to search|False)\b", "", claim)
+        if frequencies:
+            claim = re.sub(r"\bnot already in the dictionary\b", "new to the dictionary", claim)
+        if whole and items:
+            # The model's uncertainty about a transcribed list is expected.
+            claim = re.sub(
+                r"\bcan['\u2019]t verify the full list\b", "uncertain list", claim, flags=re.I
+            )
         if feedback:
             claim = claim.replace("not a perfect cube", "a non-cube")
             claim = claim.replace("instead of silently failing", "with feedback")
@@ -648,6 +675,8 @@ async def validate_answer(
                 part = pending[offset : boundary.start()]
                 if boundary[0] != "\n" and re.fullmatch(r"[ \t]*\d{1,2}\.", part):
                     continue  # Keep a numbered item with its content and citation.
+                if boundary[0] != "\n" and part.count("`") % 2 and "``" not in part:
+                    continue  # Punctuation inside an inline example is not a sentence break.
                 if (
                     checks.spelling
                     and boundary[0] != "\n"

@@ -54,6 +54,25 @@ def test_infix_syntax_uses_the_expression_even_when_speech_reverses_the_terms() 
     assert "operator, operand, operator" in _answer(q, reply.replace("S1", "S2"), p)
 
 
+def test_infix_replaces_a_repeated_speech_slip_with_the_worked_syntax() -> None:
+    q = "What does adding a number to a word show about syntax and static semantics?"
+    p = _excerpt(
+        20,
+        "Operator, operand, operator is okay.",
+        "Syntax is OK because you have operator, operand, operator.",
+        slide='2 * 5 is syntactically valid\n5 + "AB" is a static semantic error',
+    )
+    reply = (
+        '- `5 + "AB"` has valid syntax [S2] because it follows an `operator, operand, operator` '
+        "structure (with the lecturer noting `operator, operand, operator` is okay) [S1]."
+    )
+    assert _answer(q, reply, p) == (
+        '- `5 + "AB"` has valid syntax [00:21] because it places the operator between two '
+        "operands [00:20]."
+    )
+    assert "operator, operand, operator" in _answer(q, "She says " + reply, p)
+
+
 def test_infix_preserves_literal_quotes_and_checks_all_cited_lines() -> None:
     q = "What does adding a word to a number show about syntax and static semantics?"
     p = _excerpt(
@@ -181,6 +200,7 @@ def test_headerless_list_distinguishes_a_possible_split_from_the_spoken_count() 
         f"- {item} [00:46]"
         for item in ("Move left", "move right", "read", "write", "scan", "do nothing")
     ]
+
     # A mention in a different passage cannot resolve this phrase.
     separate = _answer(_ACTIONS, reply, _TAPE, _excerpt(60, "Write a program."))
     assert "ambiguous" in separate
@@ -193,6 +213,24 @@ def test_headerless_list_distinguishes_a_possible_split_from_the_spoken_count() 
         assert _answer(_ACTIONS, different, related) == different.replace(
             "[S2]", "[00:46]"
         ).replace("[S1]", "[00:45]")
+
+
+def test_quoted_short_list_keeps_the_ambiguity_on_the_repeated_word() -> None:
+    p = _excerpt(45, *(s.text for s in _TAPE.sentences), "You can write a program.")
+    reply = (
+        "The lecturer gives a count of 6 [S1]. I hear five groups [S2].\n\n"
+        f"“{p.sentences[1].text}”\n\n"
+        "The phrase “read right” is unclear, so I can't verify the full list.\n"
+        "The split of “do nothing” is uncertain [S2]."
+    )
+    fixed = _answer(_ACTIONS, reply, p)
+    assert "“read right” is ambiguous" in fixed
+    assert fixed.count("uncertain") == 1
+    assert "- write [00:46]" in fixed
+    assert fixed.endswith("- do nothing [00:46]")
+    assert "write" not in _answer(_ACTIONS, reply, _TAPE)
+    extra = reply + "\nThese commands operate on a tape [S3]."
+    assert "operate on a tape" in _answer(_ACTIONS, extra, p)
 
 
 def test_split_action_with_spoken_note_preserves_uncertainty() -> None:

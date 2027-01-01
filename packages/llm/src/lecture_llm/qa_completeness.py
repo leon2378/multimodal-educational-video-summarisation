@@ -341,6 +341,7 @@ def _nested(passages: Sequence[Passage]) -> Check | None:
 def _next_guess(passages: Sequence[Passage]) -> Check | None:
     """Use the branch assignments and the midpoint of the updated interval."""
     updates = set()
+    setup_links = set()
     for p in passages:
         code = _slide(p)
         if not all(
@@ -352,6 +353,11 @@ def _next_guess(passages: Sequence[Passage]) -> Check | None:
             )
         ):
             continue
+        # The initial midpoint uses the same formula. A citation to that
+        # calculation alone misses the two assignments inside the loop.
+        for line in p.sentences:
+            if re.search(r"\b(?:halfway|midpoint|floating[ -]point division)\b", line.text, re.I):
+                setup_links.add(_link(line))
         for i, low in enumerate(p.sentences):
             if not re.search(r"\btoo low\b.*\bset the low\b.*\bguess\b", low.text, re.I):
                 continue
@@ -368,17 +374,70 @@ def _next_guess(passages: Sequence[Passage]) -> Check | None:
     if len(updates) != 1:
         return None
     low_at, high_at, step_at, midpoint_at = updates.pop()
-    claim = re.compile(
-        rf"^.*\bnext guess\b.*\bhalfway\b.*{re.escape(step_at)} {re.escape(midpoint_at)}, "
-        rf"using the expression `guess = \(high \+ low\)/2\.0` {TIME}(?=\.?$)",
-        re.I,
-    )
-    return lambda text: claim.sub(
-        f"A guess that is too low replaces the lower bound {low_at}. A guess that is too high "
-        f"replaces the upper bound {high_at}. The next guess is the midpoint of the updated "
-        f"interval, `guess = (high + low)/2.0` {step_at} {midpoint_at}",
-        text,
-    )
+    formula = re.compile(r"`guess\s*=\s*\(high\s*\+\s*low\)\s*/\s*2\.0`")
+
+    def correct(text: str) -> str:
+        if not (
+            formula.search(text)
+            and re.search(r"\bnext guess\b", text, re.I)
+            and re.search(r"\b(?:midpoint|halfway)\b", text, re.I)
+        ):
+            return text
+        links = set(re.findall(TIME, text))
+        if not links & setup_links or links & {low_at, high_at}:
+            return text
+        # Keep any extra claims, including a model's explanation of either branch.
+        if re.search(r"\b(?:replace|update|set|move|assign|raise|lower|initial)\w*\b", text, re.I):
+            return text
+        if not re.fullmatch(
+            rf"(?:After (?:a )?bisection guess is too low or too high, )?"
+            rf"(?:the program |it )?(?:computes?|calculates?|finds?) the next guess "
+            rf"by taking the (?:midpoint|halfway point) (?:of|between) (?:the )?"
+            rf"(?:new boundary points|(?:high and low|low and high) (?:bounds|boundaries))"
+            rf"(?: using floating[ -]point division)?{LINKS}"
+            rf"(?:, using the expression)? {formula.pattern}(?:{LINKS})?\.?",
+            text,
+            re.I,
+        ):
+            return text
+        return (
+            f"If the guess is too low, set `low = guess` {low_at}. "
+            f"If it is too high, set `high = guess` {high_at}. "
+            f"The next guess is the midpoint of the updated interval "
+            f"{step_at} {midpoint_at}, `guess = (high + low)/2.0`."
+        )
+
+    return correct
+
+
+def _tolerance(passages: Sequence[Passage]) -> Check | None:
+    """The quantity in the loop guard and the criterion for accepting a guess."""
+    examples = set()
+    for p in passages:
+        for i, line in enumerate(p.sentences):
+            if not re.search(r"\bguess cubed minus the cube\b.*\bepsilon\b", line.text, re.I):
+                continue
+            for end in p.sentences[i + 1 : i + 4]:
+                if end.start_s - line.start_s <= 20 and re.search(
+                    r"\bless than epsilon\b.*\bgood enough solution\b", end.text, re.I
+                ):
+                    examples.add((_link(line), _link(end)))
+    if len(examples) != 1:
+        return None
+    comparison, accepted = examples.pop()
+
+    def complete(text: str) -> str:
+        if (
+            comparison in text
+            and re.search(r"`abs\(guess\*\*3\s*-\s*cube\)`", text)
+            and re.search(r"\bcompar\w*\b.*\bepsilon\b", text, re.I)
+            and not re.search(r"\b(?:less|below|accept\w*|enough)\b|<", text, re.I)
+        ):
+            condition = f"Accept the guess when the error is below epsilon {accepted}."
+            return f"{text.removesuffix('.')}. {condition}"
+        return text
+
+    return complete
 
 
 def _stopping_bound(passages: Sequence[Passage]) -> Check | None:
@@ -418,6 +477,26 @@ def _stopping_bound(passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _frequency_update(passages: Sequence[Passage]) -> Check | None:
+    """The first count is a slide-only value. Keep its link on the same example."""
+    examples = set()
+    for p in passages:
+        code = re.sub(r"\s+", "", _slide(p))
+        if not re.search(r"if(\w+)in(\w+):\2\[\1\]\+=1else:\2\[\1\]=1(?:\b|return)", code):
+            continue
+        for line in p.sentences:
+            if re.search(r"\bfirst time\b.*\bstore it into the dictionary\b", line.text, re.I):
+                examples.add((_link(line), _link(p.sentences[0])))
+    if len(examples) != 1:
+        return None
+    first, slide = examples.pop()
+    value = re.compile(
+        rf"(?P<value>{re.escape(first)} with a (?:value|count) of [`$]?1[`$]?) {TIME}(?=\.?$)",
+        re.I,
+    )
+    return lambda text: value.sub(rf"\g<value> {slide}", text)
+
+
 def _threshold(passages: Sequence[Passage]) -> Check | None:
     """The repeated deletion ends when the highest remaining count fails the test."""
     examples = set()
@@ -442,7 +521,11 @@ def _threshold(passages: Sequence[Passage]) -> Check | None:
     def complete(text: str) -> str:
         if (
             delete in text
-            and re.search(r"\b(?:again|keep doing|keeping on doing)\b", text, re.I)
+            and re.search(
+                r"\b(?:again|keep doing|keeping on doing|next most common|subsequent iterations)\b",
+                text,
+                re.I,
+            )
             and not re.search(r"\b(?:stop|end|return)\w*\b", text, re.I)
         ):
             sentence = f"The loop stops when no remaining count meets the threshold {end}"
@@ -655,13 +738,43 @@ def _amortized_cost(passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _guessing_game(passages: Sequence[Passage]) -> Check | None:
+    """Use the game's explanation of halving, rather than a different worked example."""
+    choices = set()
+    updates = set()
+    for p in passages:
+        for line in p.sentences:
+            if re.search(r"\bguess halfway\b.*\beliminate half\b", line.text, re.I):
+                choices.add(_link(line))
+            if re.search(r"\bhalfway\b.*\bnew boundary points\b", line.text, re.I):
+                updates.add(_link(line))
+    if len(choices) != 1 or not updates:
+        return None
+    rule = choices.pop()
+    claim = re.compile(
+        rf"\bnext guess halfway\b.*?\b(?:points|bounds|interval) (?P<at>{TIME})", re.I
+    )
+
+    def correct(text: str) -> str:
+        if (match := claim.search(text)) and match["at"] in updates:
+            return text[: match.start("at")] + rule + text[match.end("at") :]
+        return text
+
+    return correct
+
+
 def _shuffle_stop(passages: Sequence[Passage]) -> Check | None:
     """Attach a quoted loop guard to the slide that actually displays it."""
     guards = {}
+    worst = set()
     for p in passages:
         if not p.sentences:
             continue
         slide = _slide(p)
+        if re.search(r"\bworst case\b.*\bunbounded\b", slide, re.I):
+            for line in p.sentences:
+                if re.search(r"\bworst case\b.*\brandomly\b.*\bforever\b", line.text, re.I):
+                    worst.add(_link(line))
         rule = re.search(
             r"(?m)^\s*(while not \w+\((\w+)\)):\s*\n\s*(?:random\.)?shuffle\(\2\)", slide
         )
@@ -682,6 +795,8 @@ def _shuffle_stop(passages: Sequence[Passage]) -> Check | None:
     )
 
     def correct(text: str) -> str:
+        if len(worst) == 1 and re.search(r"\brandom\w*\b.*\bunbounded\b.*\bunlucky\b", text, re.I):
+            return re.sub(rf"{TIME}(?=\.?$)", next(iter(worst)), text)
         if (match := claim.search(text)) and match["link"] not in known:
             return text[: match.start("link")] + first + text[match.end("link") :]
         return text
@@ -725,6 +840,11 @@ def _helper_range(passages: Sequence[Passage]) -> Check | None:
     start_at, lower_at, upper_at = examples.pop()
 
     def correct(text: str) -> str:
+        # The bounds may be stated in prose, followed by a second link
+        # from an unrelated example. The spoken direction and the code agree.
+        for direction, at in (("mid - 1", lower_at), ("mid + 1", upper_at)):
+            if "helper" in text and f"`{direction}`" in text:
+                return re.sub(rf"{re.escape(at)} {TIME}(?=\.?$)", at, text)
         # The display supplies the exact predicates, including the empty-range
         # check. Use spoken links for the two directions of the recursive call.
         if re.search(r"`L\[mid\]` equals `e`.*`True`", text):
@@ -882,8 +1002,8 @@ def _loop_confirmation(passages: Sequence[Passage]) -> Check | None:
         return None
     cause_at, confirmation_at = confirmations.pop()
     claim = re.compile(
-        rf"\b(?:pressed|hit) Ctrl\+C because (?:they|she|he) suspected an infinite loop "
-        rf"{re.escape(cause_at)}\.$",
+        rf"\b(?:(?:pressed|hit) Ctrl\+C because (?:they|she|he) suspected|felt like) "
+        rf"an infinite loop(?: had been entered)? {re.escape(cause_at)}\.$",
         re.I,
     )
 
@@ -914,6 +1034,15 @@ async def connect_overview(
     if not all(link in answer for link in links) or not re.search(r"(?m)^\s*[-*+] ", answer):
         return
     if re.search(r"\b(?:reus\w*|recomput\w*|avoid\w* repeat\w*|already computed)\b", answer, re.I):
+        return
+    # A worked comparison can already explain the connection before the chapter list.
+    if (
+        re.search(r"\brecalculat\w* (?:the )?same (?:values?|results?)\b", answer, re.I)
+        and re.search(
+            r"\bstor\w* (?:intermediate|computed|previous) (?:values?|results?)\b", answer, re.I
+        )
+        and re.search(r"\bmemoi[zs]ation\b", answer, re.I)
+    ):
         return
     # The title names the combination. The accompanying explanation must
     # establish both branches before we describe the benefit of memoization.
@@ -965,10 +1094,16 @@ def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Chec
         check = _nested(passages)
     elif asks_for_cases(question) and re.search(r"\blist\b", question, re.I):
         check = _search_cases(passages)
-    elif re.search(r"\b(?:remove|delete)\b.*\b(?:frequency|threshold)\b", question, re.I):
+    elif re.search(r"\b(?:remove|delete)\w*\b.*\b(?:frequency|threshold)\b", question, re.I):
         check = _threshold(passages)
+    elif re.search(r"\bword frequenc\w*\b.*\bdictionary\b", question, re.I):
+        check = _frequency_update(passages)
+    elif re.search(r"\bguessing game\b.*\b(?:higher|lower)\b", question, re.I):
+        check = _guessing_game(passages)
     elif re.search(r"\bbisection\b.*\bguess\b.*\b(?:too low|too high)\b", question, re.I):
         check = _next_guess(passages)
+    elif re.search(r"\bapproximation\b.*\bcompare\w*\b.*\bepsilon\b", question, re.I):
+        check = _tolerance(passages)
     elif re.search(r"\bstopping rule\b.*\bapproximation\b", question, re.I):
         check = _stopping_bound(passages)
     elif re.search(r"\bsorted list\b", question, re.I) and re.search(

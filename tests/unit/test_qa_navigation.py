@@ -68,6 +68,21 @@ def test_connect_earlier_example_and_method_in_a_complete_overview() -> None:
     assert "reuses a stored result when available [04:20]" in result
     assert "stores a new one [04:21]" in result
     assert result == _answer(q, result, p, outline=outline)
+    linked = (
+        "The recursive example recalculates the same values. "
+        "Dictionaries store intermediate values through memoization [S3].\n" + answer
+    )
+    assert "reuses" not in _answer(q, linked, p, outline=outline)
+    explanation = (
+        "The recursive Paths function recalculates the same values [S1]. "
+        "A dictionary stores intermediate values using memoization [S3].\n" + answer
+    )
+    recap = "\n\nThe recursive Paths example [C1] uses a dictionary [C2] to avoid repeating work."
+    followup = " Each call reuses a stored result [S1] or stores a new one [S2]."
+    result = _answer(q, explanation + recap + followup, p, outline=outline)
+    assert "avoid repeating work" not in result
+    assert "Each call reuses a stored result [04:20]" in result
+    assert "avoid repeating work" in _answer(q, answer + recap + followup, p, outline=outline)
     assert "fit together" in _lecture_prompt(q, [p], outline).split("</question>")[1]
     assert "reuses" not in _answer(q, answer, p.model_copy(update={"slide": None}), outline=outline)
     assert "reuses" not in _answer(
@@ -191,6 +206,37 @@ def test_chapter_only_transition_includes_the_example_and_both_rules() -> None:
     assert "sum" not in _answer(q, reply.replace("[S2]", "[S1]"), example, laws, outline=outline)
     different = reply.replace("Combining costs", "Other topic")
     assert "sum" not in _answer(q, different, example, laws, outline=outline)
+
+
+def test_transition_recovers_both_laws_from_a_worked_sum_and_nested_loops() -> None:
+    q = "What does the lecture move on to after explaining growth rates?"
+    outline = _outline("Growth rates", "Combining costs")
+    example = _excerpt(
+        50,
+        "These are the growth rates.",
+        "Now we'll see examples.",
+        "Here's a piece of code.",
+        "Computing a sum, the iterative way.",
+    )
+    work = _excerpt(
+        120,
+        "The combination means I have to do this work and then that work.",
+        "That's order of n plus order of n squared.",
+        "The law of audition gives the total cost.",
+        "The other is called the law of multiplication.",
+        "This applies to nested loops.",
+        "Next we have a set of complexity classes.",
+    )
+    reply = "The next topic is combining complexity classes and applying rules [S7] [S8]."
+    fixed = _answer(q, reply, example, work, outline=outline)
+    assert "law of addition for sequential steps [02:01]" in fixed
+    assert "law of multiplication [02:03] for nested loops [02:04]" in fixed
+    assert "complexity classes [02:05]" in fixed
+    other = work.model_copy(update={"sentences": work.sentences[2:]})
+    assert "law of addition" not in _answer(q, reply, example, other, outline=outline)
+    assert "law of addition" not in _answer(
+        q, reply.replace("[S7]", "[S5]"), example, work, outline=outline
+    )
 
 
 def test_recap_uses_its_own_speech_instead_of_a_chapter_boundary() -> None:
@@ -352,6 +398,42 @@ def test_between_topics_distinguishes_a_problem_and_its_resolution_from_a_previe
     assert "infinite" not in cue
 
 
+def test_interval_keeps_the_original_loop_separate_from_the_later_guard() -> None:
+    q = "What does the teacher cover between exact roots and the guessing game?"
+    outline = _outline("Exact roots", "Approximation", "The guessing game")
+    problem = _excerpt(
+        150,
+        "The guesses get farther away from epsilon.",
+        "That's why I've reached an infinite loop.",
+    )
+    repair = _excerpt(
+        200,
+        "While the error is above epsilon and I'm less than the cube, keep searching.",
+        "Once I've reached the cube, stop searching.",
+        "With 100, I failed to find the root.",
+    )
+    game = _excerpt(230, "Choose a guess halfway between the endpoints.")
+    reply = (
+        "For `cube = 100`, this causes `guess <= cube` to fail while "
+        "`abs(guess**3 - cube) >= epsilon` holds, leading to an infinite loop [S2]. "
+        "The new upper bound stops it [S4]."
+    )
+    fixed = _answer(q, reply, problem, repair, game, outline=outline)
+    assert "For `cube = 100`, the guesses can skip" in fixed
+    assert "error then keeps growing [02:30]" in fixed
+    assert "original loop runs forever [02:31]" in fixed
+    assert "The new upper bound stops it [03:21]" in fixed
+    cue = _lecture_prompt(q, [problem, repair, game], outline).split("</question>")[1]
+    assert "S4" in cue
+    assert "S6" not in cue
+    assert "feedback changes" not in cue
+    assert "to fail" in _answer(q, reply, problem, outline=outline)
+    other = reply.replace("[S2]", "[S1]")
+    assert "to fail" in _answer(q, other, problem, repair, outline=outline)
+    correct = reply.replace("causes", "allows").replace("leading to", "to prevent")
+    assert "to prevent" in _answer(q, correct, problem, repair, outline=outline)
+
+
 def test_interval_needs_two_specific_landmarks_in_order() -> None:
     q = "What does the lecture cover between integer roots and the guessing game?"
     outline = _outline("Arithmetic", "Estimation", "Bisection", "Exercise", "Conclusion")
@@ -437,6 +519,30 @@ def test_compound_method_transition_ends_at_the_follow_up_clause() -> None:
     outline = _outline("Bubble sort", "Selection sort", "Merge sort")
     assert outline.transition_from(q) == 0
     assert context_ids(q, ["1"], _TIMELINE, outline)[0] == "5"
+
+
+def test_sort_demonstration_explains_the_repeated_selection() -> None:
+    q = "Which sorting method comes after bubble sort, and how is it illustrated?"
+    outline = _outline("Bubble sort", "Selection sort", "Merge sort")
+    explanation = _excerpt(120, "Find the smallest element remaining in the list.")
+    demo = _excerpt(
+        130,
+        "At each step, select the shortest person and put them next in line.",
+        "These are students of different heights.",
+        "Now we have students sorted in height order.",
+        "Here is the animation.",
+    )
+    reply = (
+        "The lecturer uses students of different heights [S3], and then shows an animation [S5]."
+    )
+    fixed = _answer(q, reply, explanation, demo, outline=outline)
+    assert "shortest remaining student next in the sorted row [02:10]" in fixed
+    assert "height order [02:12]" in fixed
+    assert "then shows an animation [02:13]" in fixed
+    assert "shortest" not in _answer(q, reply, demo, outline=outline)
+    assert "shortest" not in _answer(
+        q, reply.replace("[S3]", "[S1]"), explanation, demo, outline=outline
+    )
 
 
 def test_closing_revisit_needs_the_name_before_the_last_two_passages() -> None:

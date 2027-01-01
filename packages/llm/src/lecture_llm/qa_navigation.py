@@ -45,6 +45,93 @@ def _anchors(lines: list[_Line], *patterns: str, continuation: bool = False) -> 
     return " Check " + ", ".join(found) + "." if found else ""
 
 
+def _unique(lines: list[_Line], pattern: str) -> _Line | None:
+    matches = [
+        (ref, s)
+        for ref, s in lines
+        if re.search(pattern, s.text, re.I)
+        and not re.search(r"\b(?:not|never|wrong|incorrect|might|perhaps)\b", s.text, re.I)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _loop_check(lines: list[_Line], refs: Mapping[str, str]) -> _Check | None:
+    """The upper bound was introduced after the original tolerance test failed."""
+    problem = _unique(lines, r"\breached an infinite loop\b")
+    gap = _unique(lines, r"\bguesses\b.*\b(?:farther|further) away from epsilon\b")
+    if not problem or not gap or not 0 < problem[1].start_s - gap[1].start_s <= 15:
+        return None
+    followup = [row for row in lines if 0 < row[1].start_s - problem[1].start_s <= 90]
+    repair = _unique(
+        followup, r"\bepsilon\b.*\bless than the (?:actual )?cube\b.*\bkeep searching\b"
+    )
+    stop = _unique(followup, r"\breached the cube\b.*\bstop searching\b")
+    if not repair or not stop or not 0 < stop[1].start_s - repair[1].start_s <= 15:
+        return None
+    issue = f"[{refs[problem[0]]}]"
+    run = _unique(followup, r"\bwith \d[\d ,]*,.*\bfailed\b")
+    number = re.search(r"\bwith ([\d ,]+),", run[1].text, re.I) if run else None
+    guard = re.compile(r"\bcaus\w* (?:the condition )?`guess\s*<=\s*cube` to fail", re.I)
+    tolerance = re.compile(r"`abs\(guess\*\*3\s*-\s*cube\)\s*>=\s*epsilon`", re.I)
+
+    def correct(text: str) -> str:
+        if not (
+            f"infinite loop {issue}" in text.lower()
+            and guard.search(text)
+            and tolerance.search(text)
+            and re.search(r"\b(?:resulting|leading) (?:in|to) an infinite loop\b", text, re.I)
+        ):
+            return text
+        opening = "The guesses"
+        if (
+            number
+            and (value := re.search(r"`cube\s*=\s*(\d+)`", text))
+            and value[1] == re.sub(r"[ ,]", "", number[1])
+        ):
+            opening = f"For `cube = {value[1]}`, the guesses"
+        return (
+            f"{opening} can skip the range where the error is below epsilon. "
+            f"The error then keeps growing [{refs[gap[0]]}], so the original loop "
+            f"runs forever {issue}" + ("." if text.endswith(".") else "")
+        )
+
+    return correct
+
+
+def _demonstration(lines: list[_Line], refs: Mapping[str, str]) -> _Check | None:
+    """Connect the comparison in a people demonstration to the remaining unsorted items."""
+    remaining = _unique(lines, r"\bsmallest element remaining\b")
+    choice = _unique(lines, r"\beach step\b.*\bshortest person\b.*\bnext in line\b")
+    example = _unique(lines, r"\bstudents\b.*\bdifferent heights\b")
+    result = _unique(lines, r"\bstudents sorted in height order\b")
+    if not remaining or not choice or not example or not result:
+        return None
+    if not 0 < choice[1].start_s - remaining[1].start_s <= 90:
+        return None
+    if not 0 < example[1].start_s - choice[1].start_s <= 180:
+        return None
+    if not 0 < result[1].start_s - example[1].start_s <= 60:
+        return None
+    students = re.compile(
+        r"^.*\bstudents of different heights(?: arranged in a line)?(?: \[[\d:]+\])* "
+        rf"\[{re.escape(refs[example[0]])}\](?P<tail>, and then .*|\.?)$",
+        re.I,
+    )
+
+    def correct(text: str) -> str:
+        match = students.fullmatch(text)
+        if not match or re.search(r"\bshortest\b", text, re.I):
+            return text
+        tail = match["tail"].replace(", and then ", ". The lecturer then ")
+        return (
+            "In the demonstration, each step puts the shortest remaining student next in "
+            f"the sorted row [{refs[choice[0]]}]. This builds a line in height order "
+            f"[{refs[result[0]]}]{tail}"
+        )
+
+    return correct
+
+
 def _contrast(question: str, lines: list[_Line]) -> str:
     """Only point to a comparison when the requested subject is nearby."""
     topic = re.split(r"\b(?:after|follows)\s+", question.casefold())
@@ -220,12 +307,12 @@ def _transition_check(
     boundary: str,
     refs: Mapping[str, str],
 ) -> _Check | None:
-    """Expand a bare chapter label only when the example and both rules are explicit."""
+    """Expand a vague transition only when the example and both rules are explicit."""
     (intro, _), (worked, sentence) = example
     subject = re.fullmatch(r"Computing ([a-z ]{1,40}), the iterative way[.]?", sentence.text, re.I)
     if not subject:
         return None
-    addition = []
+    addition: list[tuple[str, str]] = []
     multiplication = []
     nested = None
     for i, (ref, s) in enumerate(lines):
@@ -233,7 +320,14 @@ def _transition_check(
         if re.search(r"\b(?:not|never|wrong|incorrect|might|perhaps)\b", phrase):
             continue
         if "law of addition" in phrase and "sequential" in phrase:
-            addition.append(ref)
+            addition.append((ref, ref))
+        elif "law of audition" in phrase:
+            # A transcription error is only recoverable with the actual worked sum.
+            recent = [row for row in lines[:i] if s.start_s - row[1].start_s <= 30]
+            sequential = _unique(recent, r"\bcombination\b.*\bthis work and then\b")
+            total = _unique(recent, r"\border of \w+ plus order of \w+\b")
+            if sequential and total and sequential[1].start_s < total[1].start_s:
+                addition.append((ref, total[0]))
         if "law of multiplication" not in phrase:
             continue
         multiplication.append(ref)
@@ -247,12 +341,20 @@ def _transition_check(
                 nested = following
     if len(addition) != 1 or len(multiplication) != 1:
         return None
+    name, source = addition[0]
+    order = [ref for ref, _ in lines]
+    if order.index(name) >= order.index(multiplication[0]):
+        return None
     rules = (
-        f"It explains the law of addition for sequential steps [{refs[addition[0]]}] "
+        f"The lecturer explains the law of addition for sequential steps [{refs[source]}] "
         f"and the law of multiplication [{refs[multiplication[0]]}]"
     )
     if nested:
         rules += " for nested loops" + (f" [{refs[nested]}]" if nested != multiplication[0] else "")
+    later = lines[order.index(multiplication[0]) + 1 :]
+    classes = _unique(later, r"\bset of complexity classes\b")
+    if classes:
+        rules += f". The lecturer then introduces the complexity classes [{refs[classes[0]]}]"
     heading = re.compile(
         rf"^(?P<lead>[^.\n\[]*\bexamples?\b[^.\n\[]*) \[{re.escape(refs[intro])}\], "
         rf"which corresponds to the chapter on \[{re.escape(boundary)}\] {re.escape(title)}\.?$",
@@ -260,6 +362,17 @@ def _transition_check(
     )
 
     def correct(text: str) -> str:
+        # The immediate example may already be in the preceding sentence.
+        # Expand a vague description only when it cites both named rules.
+        if (
+            classes
+            and nested
+            and re.search(r"\bcomplexity\b.*\brules\b", text, re.I)
+            and not re.search(r"\b(?:addition|multiplication)\b", text, re.I)
+            and f"[{refs[multiplication[0]]}]" in text
+            and f"[{refs[name]}]" in text
+        ):
+            return f"The next topic is how to combine the costs of parts of a program. {rules}."
         match = heading.fullmatch(text.strip())
         if not match:
             return text
@@ -282,8 +395,29 @@ def _overview_labels(outline: Outline, refs: Mapping[str, str]) -> _Check:
         re.I,
     )
     chapter_times = {f"[{refs[key]}]" for key in titles if key in refs}
+    # Keep the lookup branches in a closing recap even when its opening
+    # sentence repeats a benefit already explained before the chapter list.
+    repeated = re.compile(
+        r"The recursive (\w+) example (\[[\d:]+\]) uses a dictionary (\[[\d:]+\]) "
+        r"to avoid repeating work\.",
+        re.I,
+    )
+    explained: set[str] = set()
+    stores_values = False
 
     def correct(text: str) -> str:
+        nonlocal stores_values
+        if match := re.search(r"\b(\w+) (?:function )?recalculates the same values\b", text, re.I):
+            explained.add(match[1].casefold())
+        if re.search(r"\bstor\w* intermediate values\b.*\bmemoi[zs]ation\b", text, re.I):
+            stores_values = True
+        if (
+            stores_values
+            and (recap := repeated.fullmatch(text))
+            and recap[1].casefold() in explained
+            and {recap[2], recap[3]} <= chapter_times
+        ):
+            return ""
         if (match := heading.match(text)) and match[2] in refs:
             key = match[2]
             if match[1].strip("* ").casefold() == titles.get(key, "").strip().casefold():
@@ -335,11 +469,11 @@ def navigation_cue(
     chapter = outline.chapters[target] if target is not None and outline else None
     section = f" in C{target + 1}" if target is not None and f"C{target + 1}" in refs else ""
     sentences = (s for p in passages for s in p.sentences)
+    supplied = [(ref, s) for i, s in enumerate(sentences, 1) if (ref := f"S{i}") in refs]
     lines = [
         (ref, s)
-        for i, s in enumerate(sentences, 1)
-        if (ref := f"S{i}") in refs
-        and (chapter is None or chapter.start_s <= s.start_s < chapter.end_s)
+        for ref, s in supplied
+        if chapter is None or chapter.start_s <= s.start_s < chapter.end_s
     ]
     if final:
         cue = (
@@ -374,11 +508,19 @@ def navigation_cue(
             "encountered and how it was resolved. Stop before the second topic, including "
             "later applications. Keep setup values separate from the failed run. Skip previews."
         )
+        # The chapter boundary can fall in the middle of the instructor's repair.
+        if chapter:
+            lines = [
+                (ref, s) for ref, s in supplied if chapter.start_s <= s.start_s < chapter.end_s + 20
+            ]
         cue += _anchors(
             lines,
             r"\b(?:infinite loop|went wrong|failed to|doesn't work)\b",
-            r"\b(?:fix|stop searching|add .{0,20}(?:clause|condition))\b",
+            r"\b(?:fix|stop searching|add(?:ed)? .{0,20}(?:clause|condition))\b",
         )
+        if checks is not None and (check := _loop_check(lines, refs)):
+            checks.append(check)
+            cue += " Separate the original test from the later guard that stops the loop."
     elif (
         asks_after_completion(question)
         and chapter
@@ -419,11 +561,16 @@ def navigation_cue(
         if section and target and f"C{target}" in refs:
             cue += f" Check the continuation in C{target} and the transition{section}."
             if outline and chapter:
+                if re.search(r"\bhow\b.*\billustrat\w*\b", question, re.I):
+                    cue += " Explain the action performed at each step of the demonstration."
+                    cue += _anchors(lines, r"\beach step\b", r"\b(?:height order|sorted group)\b")
+                    if checks is not None and (check := _demonstration(lines, refs)):
+                        checks.append(check)
                 previous = outline.chapters[target - 1]
                 earlier = [
                     (ref, s)
-                    for i, s in enumerate((s for p in passages for s in p.sentences), 1)
-                    if (ref := f"S{i}") in refs and previous.start_s <= s.start_s < previous.end_s
+                    for ref, s in supplied
+                    if previous.start_s <= s.start_s < previous.end_s
                 ]
                 if example := _following_example(question, earlier):
                     cue += (

@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
-from lecture_core.qa import Outline, Passage, asks_for_setup
+from lecture_core.qa import Outline, Passage, asks_for_interval, asks_for_setup
 from lecture_llm.qa_navigation import navigation_cue
 from lecture_llm.qa_steps import related_steps
 
@@ -276,6 +276,12 @@ _CONTRASTS = (
         "Show how feedback changes the interval and determines the next value.",
     ),
     (
+        r"\bbisection\b.*\bguess\b.*\b(?:too low|too high)\b",
+        r"\btoo low\b.*\bset the low\b",
+        "Trace both boundary assignments and then the new midpoint inside the loop. "
+        "Cite the updates separately from the initial interval.",
+    ),
+    (
         r"\b(?:find|look up)\b.*\bdefinition\b",
         r"\b(?:scoped by|enclosing)\b.*\b(?:scope|frame)\b",
         "Identify the enclosing scope before tracing where the name is found.",
@@ -313,6 +319,9 @@ def asks_for_cases(question: str) -> bool:
 
 
 def _detail(question: str, blocks: list[_Block]) -> str:
+    # The landmarks of an interval are exclusions, even if they name a worked example.
+    if asks_for_interval(question):
+        return ""
     if asks_for_cases(question):
         for block in blocks:
             cases = [
