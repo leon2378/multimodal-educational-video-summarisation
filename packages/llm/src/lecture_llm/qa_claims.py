@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from itertools import pairwise
 
 from lecture_core.notes import format_timestamp
-from lecture_core.qa import Passage, Sentence, asks_for_setup
+from lecture_core.qa import Passage, Sentence, asks_for_overview, asks_for_setup
 from lecture_llm.qa_focus import requested_count
 
 TIME = r"\[\d{1,3}:\d\d(?::\d\d)?\]"
@@ -307,7 +307,10 @@ def _addition_rule(question: str, passages: Sequence[Passage]) -> Check | None:
     claim = re.compile(
         r"(?:The )?law of addition\b.*\bsequential\b.*\bcombination of the orders? of "
         r"(?:the )?growth "
-        rf"{re.escape(_link(rule))}(?=\.?$)",
+        rf"{re.escape(_link(rule))}(?=\.?$)|"
+        rf"When applied to sequential pieces of code, the combined order of growth is "
+        rf"determined by taking the sum of their individual orders of growth and simplifying "
+        rf"to focus on the dominant term {re.escape(_link(rule))} {re.escape(combine)}(?=\.?$)",
         re.I,
     )
     return lambda text: claim.sub(
@@ -441,10 +444,11 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
                 saw_counts = True
             if saw_counts and set(re.findall(TIME, text)) <= dominance | {counts, result}:
                 claim = re.compile(
-                    r"(?:(?:Even though \$?n\$? gets smaller|Although the inner work gets smaller)"
+                    r"(?:(?:Even though \$?n\$? gets smaller|Although the inner work gets smaller|"
+                    r"Although the unsorted portion gets shorter)"
                     r", )?"
                     r"the (?:(?:outer|leading) )?\$?n\$? term "
-                    rf"dominates(?: the complexity)? {TIME}"
+                    rf"dominates(?: the complexity)? {TIME}(?: {TIME})?"
                     rf"(?:, resulting in an overall quadratic complexity of \$O\(n\^2\)\$ {TIME})?"
                     r"(?=\.?$)",
                     re.I,
@@ -583,13 +587,26 @@ def _step_accuracy(question: str, passages: Sequence[Passage]) -> Check | None:
 
 def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
     """A diagram's scale is distinct from the initial interval set by the code."""
-    if not asks_for_setup(question):
+    overview = asks_for_overview(question)
+    if not overview and not asks_for_setup(question):
         return None
-    inputs = re.findall(r"\bcube root of [`$]?(0\.\d{1,8})\b", question, re.I)
+    example = re.compile(r"\broot of (0\.\d{1,8})\b", re.I)
+    if overview:
+        # The question has no input. Only a single worked value in the fitted
+        # passages can justify interpreting an interval in the overview.
+        inputs = sorted(
+            {
+                value
+                for p in passages
+                for line in p.sentences
+                for value in example.findall(re.sub(r"0\s*\.\s*(\d)", r"0.\1", line.text))
+            }
+        )
+    else:
+        inputs = re.findall(r"\bcube root of [`$]?(0\.\d{1,8})\b", question, re.I)
     if len(inputs) != 1 or not float(inputs[0]):
         return None
     value = inputs[0]
-    example = re.compile(r"\broot of (0\.\d+)\b", re.I)
     assignment = re.compile(
         r"\bcube root\b.*\b(?:low|lower)\b.*\b(?:0(?!\.\d)|zero)\b.*\b(?:high|upper)\b(.*)",
         re.I,
@@ -689,8 +706,9 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
     # A correct pair of endpoints can still cite only the diagram and
     # generalize beyond the positive, sub-unit input shown in the example.
     original = re.compile(
-        rf"\b(?:initial|original) (?:low|lower) bound(?:ary)? is {zero} and "
-        rf"(?:the )?(?:high|upper) bound(?:ary)? is (?:the cube )?"
+        rf"\b(?:initial|original) (?:low|lower) bound(?:ary)? is (?:set to )?{zero} and "
+        rf"(?:the )?(?:high|upper) bound(?:ary)? is (?:set to )?(?:(?:the )?`?cube`? )?"
+        rf"(?:\(which is )?"
         rf"\(?`?{re.escape(value)}`?\)?",
         re.I,
     )
@@ -699,17 +717,69 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
         r"is greater than the number itself\b",
         re.I,
     )
+    # In an overview the unit scale may appear in a single sentence with the
+    # example, its failure and a reference to a later change to the code.
+    summary = re.compile(
+        rf"(?:\bthe demonstrated code only works for positive cubes greater than {one} "
+        rf"(?P<assumption>{TIME}); )?"
+        rf"(?:\bfor (?:positive )?numbers less than {one} \(such as finding the )?"
+        rf"\bcube root of [`$]?{re.escape(value)}[`$]?(?:\), the actual cube root)? "
+        rf"(?:is|lies|falls) outside the initial {endpoints} (?:boundaries|bounds|interval)"
+        rf"(?:, causing the search to fail(?P<change> unless modified)?)?(?P<links>{LINKS})",
+        re.I,
+    )
+    changes = {
+        _link(s)
+        for p in passages
+        for s in p.sentences
+        if re.search(r"\bsmall (?:change|if statement)\b", s.text, re.I) and not _disputed(s.text)
+    }
 
     def correct(text: str) -> str:
-        if re.search(r"\b(?:if|would|could|diagram|axis|scale|alternative)\b", text, re.I):
+        if overview and not re.search(rf"\bcube root of [`$]?{re.escape(value)}\b", text, re.I):
+            return text
+        if re.search(
+            r"\b(?:if|would|could|diagram|axis|scale|alternative|not|incorrect)\b", text, re.I
+        ):
             return text
         if any(n != value for n in re.findall(r"\b(?:of|for) [`$]?(\d+(?:\.\d+)?)\b", text, re.I)):
             return text
-        if (initial := original.search(text)) and re.search(r"\boutside\b", text, re.I):
+        if overview and (example_claim := summary.search(text)):
+            anchors = re.findall(TIME, example_claim["links"])
+            if not worked.intersection(anchors):
+                return text
+            remedy = set(anchors) - worked - {setup}
+            if remedy and (not example_claim["change"] or not remedy <= changes):
+                return text
+            assumption = example_claim["assumption"]
+            if assumption and not any(
+                _link(s) == assumption and re.search(r"\bpositive cubes\b", s.text, re.I)
+                for p in passages
+                for s in p.sentences
+            ):
+                return text
+            evidence = " ".join(dict.fromkeys([setup, *(t for t in anchors if t in worked)]))
+            replacement = (
+                f"For the cube root of `{value}`, the initial interval is `0` to `{value}` "
+                f"{evidence}. The root lies above `{value}`, so halving that interval cannot "
+                "reach it"
+            )
+            if assumption:
+                replacement = f"the code assumes a positive input {assumption}. " + replacement
+            if remedy:
+                replacement += ". A small change to the code fixes this " + " ".join(sorted(remedy))
+            return text[: example_claim.start()] + replacement + text[example_claim.end() :]
+        if (initial := original.search(text)) and (
+            re.search(r"\boutside\b", text, re.I) or re.search(r"\bset to\b", initial[0], re.I)
+        ):
             links = set(re.findall(TIME, text))
             if links & worked and links <= worked | {setup}:
                 if setup not in links:
-                    text = text[: initial.end()] + f" {setup}" + text[initial.end() :]
+                    # A pointer to the diagram cannot establish the original assignment.
+                    tail = text[initial.end() :]
+                    if not re.search(r"\boutside\b", text, re.I):
+                        tail = re.sub(rf"^{LINKS}", "", tail)
+                    text = text[: initial.end()] + f" {setup}" + tail
                 return general.sub(f"cube root of {value} is greater than {value}", text)
         # Restrict a generalization to the actual input. Negative values
         # and zero are also below one, but this argument concerns 0 < x < 1.
@@ -782,6 +852,18 @@ def _midpoint(question: str, passages: Sequence[Passage]) -> Check | None:
     expression, at, division = options.pop()
 
     def correct(text: str) -> str:
+        if (
+            at in text
+            and division not in text
+            and re.search(r"\bfirst guess\b.*\bhalfway\b", text, re.I)
+        ):
+            # The midpoint is described after the setup, alongside the division.
+            formula_claim = re.compile(
+                rf"{re.escape(at)}, calculated as `{re.escape(expression)}` {TIME}(?=\.?$)"
+            )
+            text = formula_claim.sub(
+                f"{at}, using floating-point division `{expression}` {division}", text
+            )
         if len(bounds) == len(exceptions) == 1 and re.search(r"\broot\b", question, re.I):
             high, setup = next(iter(bounds))
             # The original rule and the exception together identify the failed

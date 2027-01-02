@@ -23,6 +23,7 @@ from lecture_llm.qa_focus import (
     ShortList,
     Spelling,
     asks_for_cases,
+    rebinding,
     rebinding_on_slide,
 )
 from lecture_llm.qa_strings import printed_output_check, string_checks
@@ -100,6 +101,21 @@ def _list_answer(
     index = items.repeated
     unclear = groups[index]
     first, last = unclear.lower().rsplit(" ", 1)
+    if unclear.lower() == "read right" and index + 1 < len(groups):
+        # The transcript's repeated ending is already explained in the heading.
+        # Remove only the redundant count note, keeping any other commentary.
+        marker = re.escape(source)
+        count_note = re.compile(
+            rf'\s*Note: The lecturer says ["“]{unclear}, {re.escape(groups[index + 1])}["”] '
+            rf'{marker}, where ["“]{last}["”] could be a separate verb or part of the phrase, '
+            rf"making the count in speech {len(groups)} rather than {len(groups) + 1} {marker}\.",
+            re.I,
+        )
+        tail = answer[bullets[-1].end() :]
+        if count_note.fullmatch(tail.strip()) and (
+            len(bullets) == len(groups) or "split into" in answer[: bullets[0].start()].lower()
+        ):
+            answer = answer[: bullets[-1].end()]
     # Keep a tentative split offered by the model, but give its caveat once.
     # A count alone does not establish that the second word is a different verb.
     if unclear.lower() == "read right" and len(bullets) == len(groups) + 1:
@@ -370,6 +386,13 @@ def _shell_answer(answer: str, examples: dict[str, _Example]) -> str:
             re.I,
         )
         match = prose.search(answer)
+        if not match and f"`{example.value}`" not in answer:
+            passive = re.search(rf"`{re.escape(command)}` is used({_LINKS})(?=\.|$)", answer, re.I)
+            if passive and f"[{example.command_at}]" in passive[1]:
+                answer = (
+                    answer[: passive.start()] + f"`{command}` returns `{example.value}` "
+                    f"[{example.value_at}]" + answer[passive.end() :]
+                )
         if match and f"[{example.command_at}]" in match[2] and f"`{example.value}`" not in answer:
             setup = example.input_links(match[2]) if example.command_at != example.value_at else ""
             correction = (
@@ -387,30 +410,34 @@ def _literal_check(
     at = refs[spelling.ref]
     word = spelling.value
     # Confirm the spelling independently for a prefix plus a suffix of the input.
-    expression = re.search(r"""['"]([A-Za-z]+)['"]\s*\+\s*\w+\[(\d{1,2}):\]""", question)
-    if not expression:
+    if not (expression := rebinding(question)):
         return None
-    inputs = re.findall(r"""['"]([A-Za-z]+)['"]""", question)
-    if len(inputs) != 2 or expression[1] + inputs[1][int(expression[2]) :] != word:
+    _, prefix, start, original = expression
+    suffix = original[int(start) :]
+    if prefix + suffix != word:
         return None
-    suffix = inputs[1][int(expression[2]) :]
     spelled = ", ".join(suffix)
     suffix_times = set()
     assignments = set()
     immutable = set()
     variants: dict[str, set[str]] = {}
+    if spelling.binding_ref:
+        suffix_times.add(refs[spelling.suffix_ref])
+        variants[spelling.variant] = {refs[spelling.binding_ref]}
+    if spelling.immutable_ref:
+        immutable.add(refs[spelling.immutable_ref])
     for p in passages:
-        if not p.slide:
+        if not p.slide or spelling.binding_ref:
             continue
         slide = f"{p.slide.text}\n{p.slide.code}"
         literals = re.findall(r"""['"](\w+)['"]""", slide)
         if word not in literals and not rebinding_on_slide(question, slide, word):
             continue
         for s in p.sentences:
-            if inputs[1] in literals:
+            if original in literals:
                 if re.search(r"\b(?:set|equal) to\b", s.text, re.I) and ", ".join(word) in s.text:
                     assignments.add(format_timestamp(s.start_s))
-                if re.search(rf"\bposition {expression[2]}\b.*\b{spelled}\b", s.text):
+                if re.search(rf"\bposition {start}\b.*\b{spelled}\b", s.text):
                     suffix_times.add(format_timestamp(s.start_s))
                 if re.fullmatch(r"Strings are immutable[.!]?", s.text, re.I):
                     immutable.add(format_timestamp(s.start_s))
@@ -450,7 +477,7 @@ def _literal_check(
         ):
             fixed += (
                 f". The slice supplies `{suffix}` [{next(iter(suffix_times))}]. "
-                f"Strings are immutable, so the original `{inputs[1]}` stays unchanged "
+                f"Strings are immutable, so the original `{original}` stays unchanged "
                 f"[{next(iter(immutable))}]"
             )
         return fixed + match["period"]
@@ -544,7 +571,8 @@ def _infix_check(question: str, passages: Sequence[Passage]) -> _Check | None:
     def correct(text: str) -> str:
         # A quotation can legitimately preserve the words in the transcript.
         match = re.search(
-            r"\bfollows (?:the |an? )(?:`?operator, operand, operator`? (?:pattern|structure)|"
+            r"\bfollows (?:the |an? )(?:`?operator(?:, |-)operand(?:, |-)operator`? "
+            r"(?:pattern|structure)|"
             r"(?:correct )?syntactic form of operator, operand, operator) "
             r"(?:\(with the lecturer noting `operator, operand, operator` is okay\) )?"
             rf"(?P<links>{_TIME}(?:,? +{_TIME})*)",
@@ -656,6 +684,7 @@ async def validate_answer(
             claim = re.sub(r"`while not \w+\(\w+\)`", "", claim)
         if adjacent:
             claim = re.sub(r"\bwrong order\b", "out of order", claim, flags=re.I)
+            claim = re.sub(r"\bsets? the flag to false\b", "clears the flag", claim, flags=re.I)
         if bounds:
             claim = re.sub(r"\bnever (?:reach|find)\b", "miss", claim, flags=re.I)
         if helper:
@@ -679,8 +708,11 @@ async def validate_answer(
         if threshold:
             # A short quotation describing the next pass can precede the exit.
             guarded = re.sub(r'["“]go back around and do this again["”]', "repeat", guarded)
+            claim = re.sub(r"`done` is false\b", "the loop continues", claim, flags=re.I)
         if key_test:
             guarded = re.sub(r"`['\"]\w+['\"]`", "", guarded)
+            claim = re.sub(r"\bkey is not in the dictionary\b", "key is absent", claim, flags=re.I)
+            claim = re.sub(r"returns `False`", "returns a Boolean", claim)
         if strings:
             guarded = re.sub(r'`\w+\s*=\s*"[a-zA-Z]+"`', "", guarded)
         if strings and '"an a"' in guarded:

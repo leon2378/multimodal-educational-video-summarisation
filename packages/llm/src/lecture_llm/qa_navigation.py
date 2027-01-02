@@ -76,7 +76,15 @@ def _loop_check(lines: list[_Line], refs: Mapping[str, str]) -> _Check | None:
     tolerance = re.compile(r"`abs\(guess\*\*3\s*-\s*cube\)\s*>=\s*epsilon`", re.I)
 
     def correct(text: str) -> str:
-        if not (
+        # The error can grow after a step skips the tolerance window. The
+        # later upper bound is a stopping condition, not the cause of the miss.
+        if re.search(r"\b(?:not|never|wrong|incorrect|would|could)\b", text, re.I):
+            return text
+        conflated = (
+            f"infinite loop because the guesses eventually exceed the cube and skip "
+            f"the close enough bound {issue} [{refs[repair[0]]}]"
+        )
+        if conflated not in text and not (
             f"infinite loop {issue}" in text.lower()
             and guard.search(text)
             and tolerance.search(text)
@@ -84,12 +92,11 @@ def _loop_check(lines: list[_Line], refs: Mapping[str, str]) -> _Check | None:
         ):
             return text
         opening = "The guesses"
-        if (
-            number
-            and (value := re.search(r"`cube\s*=\s*(\d+)`", text))
-            and value[1] == re.sub(r"[ ,]", "", number[1])
-        ):
+        value = re.search(r"`cube\s*=\s*(\d+)`", text)
+        if value and number and value[1] == re.sub(r"[ ,]", "", number[1]):
             opening = f"For `cube = {value[1]}`, the guesses"
+        elif conflated in text:
+            return text
         return (
             f"{opening} can skip the range where the error is below epsilon. "
             f"The error then keeps growing [{refs[gap[0]]}], so the original loop "
@@ -386,6 +393,17 @@ def _transition_check(
     return correct
 
 
+def linked_recursion(text: str) -> str:
+    """A worked example can already connect recursion to dictionary storage."""
+    match = re.search(
+        r"\bDictionaries\b.*\brecursive (\w+) implementation\b.*"
+        r"\bstoring intermediate values\b.*\breducing the number of calls\b",
+        text,
+        re.I,
+    )
+    return match[1].casefold() if match else ""
+
+
 def _overview_labels(outline: Outline, refs: Mapping[str, str]) -> _Check:
     """Resolve quoted chapter IDs only beside their own title in a lecture outline."""
     titles = {f"C{i}": chapter.title for i, chapter in enumerate(outline.chapters, 1)}
@@ -410,6 +428,9 @@ def _overview_labels(outline: Outline, refs: Mapping[str, str]) -> _Check:
         nonlocal stores_values
         if match := re.search(r"\b(\w+) (?:function )?recalculates the same values\b", text, re.I):
             explained.add(match[1].casefold())
+        if name := linked_recursion(text):
+            explained.add(name)
+            stores_values = True
         if re.search(r"\bstor\w* intermediate values\b.*\bmemoi[zs]ation\b", text, re.I):
             stores_values = True
         if (
@@ -452,8 +473,12 @@ def _overview_examples(lines: list[_Line], refs: Mapping[str, str]) -> _Check | 
             r"\bapproximate solutions\b.*\bepsilon\b.*\binfinite loops?\b", text, re.I
         ) and not re.search(r"\b(?:miss|skip|overshoot)\w*\b", text, re.I):
             return f"{text.removesuffix('.')}. A fixed step can miss the tolerance window [{gap}]."
-        if re.search(r"\bbisection search\b.*\bhalving\b", text, re.I) and not re.search(
-            r"\b(?:bounds?|outside|contain)\w*\b", text, re.I
+        if (
+            re.search(r"\bbisection search\b.*\bhalving\b", text, re.I)
+            and not re.search(r"\b(?:bounds?|outside|contain)\w*\b", text, re.I)
+            and not re.search(
+                r"\b(?:initial |original )?interval\b.*\b(?:root|outside)\b", text, re.I
+            )
         ):
             return (
                 f"{text.removesuffix('.')}. The final example shows why the initial bounds "

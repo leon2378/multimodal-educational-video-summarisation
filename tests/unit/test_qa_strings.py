@@ -96,6 +96,29 @@ def test_rebinding_can_use_the_assignment_when_the_slide_omits_the_result() -> N
     assert "`yellow`" in _answer(question, reply.replace("binds", "never binds"), p)
 
 
+def test_spoken_slice_and_binding_can_confirm_the_result_across_slides() -> None:
+    q = "What happens to text when text = 's' + text[1:] starting with 'bail'?"
+    earlier = _excerpt(30, "Start from position 1, which is a, i, l.", "This makes s, a, i, l.")
+    later = _excerpt(
+        34, "Bind my string variable text to the new object, sails.", "Strings are immutable."
+    )
+    reply = "The variable binds to the new object `sails` [S3]."
+    fixed = _answer(q, reply, earlier, later)
+    assert "`sail` [00:31] [00:34]" in fixed
+    assert "`ail` [00:30]" in fixed
+    assert "original `bail` stays unchanged [00:35]" in fixed
+    assert _answer(q, fixed, earlier, later) == fixed
+    assert "`sails`" in _answer(q, reply.replace("S3", "S2"), earlier, later)
+    assert "`sails`" in _answer(q.replace("text =", "other ="), reply, earlier, later)
+    assert "`sails`" in _answer(q, reply, earlier, _excerpt(80, later.sentences[0].text))
+    assert "`sails`" in _answer(
+        q, reply, earlier, _excerpt(34, later.sentences[0].text, slide='text = "sails"')
+    )
+    assert "`sails`" in _answer(
+        q, reply, earlier, _excerpt(34, "I might " + later.sentences[0].text)
+    )
+
+
 _QUESTION = "How does the program choose 'a' or 'an' before each letter?"
 _ARTICLE = _excerpt(
     12,
@@ -131,6 +154,12 @@ def test_printed_articles_follow_the_letter_set_across_inline_exclamation_marks(
     assert "a S!" in _answer(q.replace("BARS", "CARS"), reply, p)
     other = _excerpt(40, "Give me a B, B.", slide=slide.replace("ARS", "AS", 1))
     assert "a S!" in _answer(q, reply, p, other)
+    prose = (
+        '* Prints the cheer lines (using "an" for vowels like A, '
+        'and "a" for consonants like B, R, and S) [S1].'
+    )
+    assert "using `an` for A, R, S and `a` for B" in _answer(q, prose, p)
+    assert "consonants" in _answer(q, prose.replace("S1", "S2"), p)
 
 
 def test_quoted_console_output_needs_both_the_print_code_and_the_cited_run() -> None:

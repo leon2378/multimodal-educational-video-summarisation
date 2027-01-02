@@ -67,11 +67,16 @@ def _navigation_positions(
         # A general search for a summary often retrieves only the introduction.
         # Preserve the conclusion and a worked example from the preceding topic.
         positions = [end - 1, max(first, end - 2)]
+        # A longer closing chapter can introduce the rule several slides before
+        # its counterexample. Keep an interior sample as well as the conclusion.
+        if size >= 7:
+            positions.append(first + 2 * size // 3)
         if target > 0:
             previous = bisect_left(starts, outline.chapters[target - 1].start_s)
             if first > previous:
                 middle = previous + (first - previous) // 2
-                positions.extend([middle, min(middle + 1, first - 1)])
+                later = min(middle + 1, first - 1)
+                positions.extend([later, middle] if size >= 7 else [middle, later])
         return [*positions, first, first + size // 2]
     if asks_for_final_introduction(query):
         # The exercise can occupy several passages before the worked application.

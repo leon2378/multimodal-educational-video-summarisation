@@ -547,6 +547,34 @@ def test_bounds_come_from_the_algorithm_and_worked_input() -> None:
     assert "[00:20]" in fixed
 
 
+def test_overview_uses_the_actual_initial_interval_for_the_worked_value() -> None:
+    q = "Summarise the entire lecture."
+    reply = (
+        "For numbers less than 1 (such as finding the cube root of `0.25`), "
+        "the actual cube root lies outside the initial `0` to `1` boundaries, "
+        "causing the search to fail [S2] [S4]."
+    )
+    fixed = _answer(q, reply, _SETUP, _EXAMPLE)
+    assert "initial interval is `0` to `0.25` [00:20] [00:40] [00:42]" in fixed
+    assert "root lies above `0.25`" in fixed
+    assert _answer(q, fixed, _SETUP, _EXAMPLE) == fixed
+    assert "`1`" in _answer(q, reply, _EXAMPLE)
+    assert "`1`" in _answer(q, reply.replace("0.25", "0.5"), _SETUP, _EXAMPLE)
+    assert "`1`" in _answer(q, reply, _SETUP, _EXAMPLE, _excerpt(70, "The cube root of 0.75."))
+    assert "`1`" in _answer(q, reply.replace("[S2] [S4]", "[S1]"), _SETUP, _EXAMPLE)
+
+
+def test_explicit_initial_assignment_needs_its_own_citation() -> None:
+    reply = (
+        "The initial low boundary is set to `0` and the high boundary is set to `cube` "
+        "(which is `0.25`) [S3]."
+    )
+    fixed = _answer(_BOUNDS, reply, _SETUP, _EXAMPLE)
+    assert fixed.endswith("(which is `0.25`) [00:20].")
+    assert _answer(_BOUNDS, fixed, _SETUP, _EXAMPLE) == fixed
+    assert "00:20" not in _answer(_BOUNDS, reply.replace("0.25", "0.5"), _SETUP, _EXAMPLE)
+
+
 def test_cube_root_explanation_is_limited_to_the_worked_input() -> None:
     claim = (
         "Because the actual cube root of numbers less than $1$ is outside that boundary, "

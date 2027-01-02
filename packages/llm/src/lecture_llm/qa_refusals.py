@@ -289,6 +289,37 @@ def _single_branch(lines: _Lines) -> str | None:
     return None
 
 
+def _constant_step(question: str, passage: Passage, lines: _Lines) -> str | None:
+    """Distinguish the cost of one step from the number of steps."""
+    if not re.search(
+        r"\b(?:what keeps|why is|what makes)\b[^?.]*\b(?:work|cost|time)\b"
+        r"[^?.]*\bbisection\b[^?.]*\bstep\b[^?.]*\bconstant\b",
+        question,
+        re.I,
+    ) or re.search(r"\b(?:and|or|versus|compare|total|overall)\b", question, re.I):
+        return None
+    title = passage.slide.title if passage.slide else ""
+    if not re.search(r"\bbisection\b", title, re.I) and not any(
+        re.search(r"\bbisection search\b", text, re.I) and not _DISPUTED.search(text)
+        for _, text in lines
+    ):
+        return None
+    for ref, text in lines:
+        reason = re.search(
+            r"\bconstant (?:amount of )?work because (?:I['\u2019]m |we['\u2019]re )?"
+            r"(?:just )?passing (?:the )?pointers,? (?:and )?"
+            r"(?P<avoid>not (?:actually )?copying the list)[.!]?$",
+            text,
+            re.I,
+        )
+        if reason and not _DISPUTED.search(text[: reason.start("avoid")]):
+            return (
+                "Each bisection step passes pointers into the original list instead of "
+                f"copying it, so the work per step stays constant [{ref}]."
+            )
+    return None
+
+
 def recover_refusal(
     question: str, passages: Sequence[Passage], references: dict[str, str]
 ) -> str | None:
@@ -335,6 +366,7 @@ def recover_refusal(
             or _print_letters(question, passage, lines)
             or _interrupted_run(question, lines)
             or _lookup_cost(question, lines)
+            or _constant_step(question, passage, lines)
             or _enumeration(question, sequence)
             or (_single_branch(sequence) if branch else None)
         )

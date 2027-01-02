@@ -400,6 +400,32 @@ def test_amortized_comparison_replaces_a_repeated_bare_marker_only_with_evidence
     assert "[5]" in _answer(q, different, passage)
 
 
+def test_bubble_swap_preserves_the_flag_and_cites_the_pairwise_demonstration() -> None:
+    q = "What does bubble sort do when two adjacent items are in the wrong order?"
+    demo = _excerpt(
+        10,
+        "Move the larger one over.",
+        "I've bubbled the largest to the end.",
+        slide="Swap elements in a\npair so smaller is first\nLargest unsorted element\nat end",
+    )
+    code = _excerpt(
+        40,
+        "If the previous element is bigger, I flip them.",
+        "Set the flag to false.",
+        slide="if a[i-1] > a[i]:\n    swap = False",
+    )
+    reply = (
+        "It flips them right there [S3], swaps elements in the pair such that the smaller "
+        "is first, and sets the flag to false [S4]."
+    )
+    fixed = _answer(q, reply, demo, code)
+    assert "larger moves toward the end [00:10] [00:40]" in fixed
+    assert "sets the flag to false [00:41]" in fixed
+    assert _answer(q, fixed, demo, code) == fixed
+    assert "moves toward" not in _answer(q, reply.replace("[S3]", "[S4]"), demo, code)
+    assert "moves toward" not in _answer(q, "It never " + reply[3:], demo, code)
+
+
 def test_shuffle_condition_links_to_the_displayed_loop() -> None:
     passage = _excerpt(
         10,
@@ -619,6 +645,9 @@ def test_dictionary_membership_returns_false_only_for_a_missing_key() -> None:
     assert "False" not in _answer(q, reply.replace("A", "B"), p)
     assert "False" not in _answer(q.replace("data", "other"), reply, p)
     assert "False" not in _answer(q, reply, _excerpt(10, *(s.text for s in p.sentences[:2])))
+    repeated = " If the key is not in the dictionary, it returns `False` [S3]."
+    assert _answer(q, reply + repeated, p) == _answer(q, reply, p)
+    assert "not in the dictionary" in _answer(q, reply + repeated.replace("S3", "S2"), p)
 
 
 def test_ties_return_the_words_and_the_count_from_the_same_example() -> None:
@@ -634,6 +663,12 @@ def test_ties_return_the_words_and_the_count_from_the_same_example() -> None:
     assert "common count as a tuple [00:22]" in _answer(q, reply, p)
     assert "tuple" not in _answer(q, reply, p.model_copy(update={"slide": None}))
     assert "tuple" not in _answer(q, reply.replace("S1", "S2"), p)
+    repeated = (
+        " It then returns a tuple containing this collection of words and the frequency "
+        "with which they appeared [S3]."
+    )
+    assert _answer(q, reply + repeated, p) == _answer(q, reply, p)
+    assert "then returns" in _answer(q, reply + repeated.replace("S3", "S2"), p)
 
 
 def test_quoted_repeat_step_does_not_hide_the_frequency_loop_exit() -> None:

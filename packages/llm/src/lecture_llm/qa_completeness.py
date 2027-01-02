@@ -7,6 +7,7 @@ from itertools import pairwise
 from lecture_core.qa import Outline, Passage
 from lecture_llm.qa_claims import LINKS, TIME, Check, _disputed, _link, _slide
 from lecture_llm.qa_focus import asks_for_cases
+from lecture_llm.qa_navigation import linked_recursion
 
 
 def _accumulator(question: str, passages: Sequence[Passage]) -> Check | None:
@@ -139,6 +140,15 @@ def _record_search(passages: Sequence[Passage]) -> Check | None:
             return (
                 f"The lecturer searches the student records {collection} "
                 f"for a particular student to enter their exam grade {purpose_at}."
+            )
+        if collection in text and re.search(
+            rf"\bfind a particular student {re.escape(collection)} {re.escape(purpose_at)}(?=\.?$)",
+            text,
+            re.I,
+        ):
+            return text.replace(
+                f"student {collection} {purpose_at}",
+                f"student {collection} to record their exam grade {purpose_at}",
             )
         return text
 
@@ -562,16 +572,27 @@ def _key_test(question: str, passages: Sequence[Passage]) -> Check | None:
     if len(examples) != 1:
         return None
     test_at, absent_at = examples.pop()
+    result = f"If the key is absent, it returns `False` {absent_at}"
+    supplied = False
 
     def complete(text: str) -> str:
+        nonlocal supplied
+        if supplied and re.fullmatch(
+            rf"If the key is (?:absent|not in the dictionary), it returns `False` "
+            rf"{re.escape(absent_at)}\.?",
+            text,
+            re.I,
+        ):
+            return ""
+        supplied = text.removesuffix(".") == result
         if (
             test_at in text
             and re.search(rf"\b{re.escape(key)}\b", text)
             and re.search(r"\b(?:key|label)s?\b", text, re.I)
             and not re.search(r"\b(?:false|absent|missing|return\w*)\b", text, re.I)
         ):
-            result = f"If the key is absent, it returns `False` {absent_at}."
-            return f"{text.removesuffix('.')}. {result}"
+            supplied = True
+            return f"{text.removesuffix('.')}. {result}."
         return text
 
     return complete
@@ -600,6 +621,7 @@ def _frequency_update(passages: Sequence[Passage]) -> Check | None:
 def _tied_counts(passages: Sequence[Passage]) -> Check | None:
     """A tie preserves all matching words and the maximum in one return value."""
     examples = set()
+    maxima = set()
     for p in passages:
         code = re.sub(r"\s+", "", _slide(p))
         if not re.search(
@@ -610,6 +632,14 @@ def _tied_counts(passages: Sequence[Passage]) -> Check | None:
         for i, add in enumerate(p.sentences):
             if not re.search(r"\bequal to\b.*\badd\b.*\bwords\b", add.text, re.I):
                 continue
+            for line in p.sentences[max(0, i - 4) : i]:
+                if (
+                    add.start_s - line.start_s <= 15
+                    and re.search(r"\buse max on it\b", line.text, re.I)
+                    and not _disputed(line.text)
+                    and re.search(r"values=\w+\.values\(\)best=max\(values\)", code)
+                ):
+                    maxima.add(_link(line))
             for result in p.sentences[i + 1 : i + 3]:
                 if (
                     result.start_s - add.start_s <= 20
@@ -622,17 +652,43 @@ def _tied_counts(passages: Sequence[Passage]) -> Check | None:
     if len(examples) != 1:
         return None
     collect, returned = examples.pop()
+    outcome = f"It returns the list of tied words and their common count as a tuple {returned}"
+    supplied = False
 
     def complete(text: str) -> str:
+        nonlocal supplied
+        if supplied and re.fullmatch(
+            rf"It (?:then )?returns a tuple containing (?:this|the) collection of words "
+            rf"and the frequency with which they appeared {re.escape(returned)}\.?",
+            text,
+            re.I,
+        ):
+            return ""
+        supplied = text.removesuffix(".") == outcome
+        if (
+            len(maxima) == 1
+            and collect in text
+            and re.search(
+                r"\bappending every word whose frequency equals the maximum value\b", text, re.I
+            )
+            and not re.search(r"\b(?:first|finds?|computes?|calculates?)\b|`max\(", text, re.I)
+        ):
+            text = re.sub(
+                r"\biterating through all the entries in the dictionary and appending every "
+                r"word whose frequency equals the maximum value into a list of words\b",
+                f"finding the maximum frequency with `max(values)` {next(iter(maxima))}, "
+                "then collecting every word with that frequency",
+                text,
+                count=1,
+                flags=re.I,
+            )
         if (
             collect in text
             and re.search(r"\b(?:append|collect)\w*\b.*\bwords?\b", text, re.I)
             and not re.search(r"\b(?:tuple|return\w*)\b", text, re.I)
         ):
-            return (
-                f"{text.removesuffix('.')}. It returns the list of tied words and their "
-                f"common count as a tuple {returned}."
-            )
+            supplied = True
+            return f"{text.removesuffix('.')}. {outcome}."
         return text
 
     return complete
@@ -658,8 +714,25 @@ def _threshold(passages: Sequence[Passage]) -> Check | None:
     if len(examples) != 1:
         return None
     delete, end = examples.pop()
+    sentence = f"The loop stops when no remaining count meets the threshold {end}"
+    supplied = False
 
     def complete(text: str) -> str:
+        nonlocal supplied
+        if match := re.fullmatch(
+            rf"(?P<start>The loop continues as long as `done` is false {TIME}), "
+            rf"and it stops by setting the flag to true {re.escape(end)} "
+            rf"when no more words can be found {re.escape(end)}(?P<period>\.?)",
+            text,
+            re.I,
+        ):
+            if supplied:
+                return f"{match['start']}. On exit it sets `done` to true {end}{match['period']}"
+            return (
+                f"{match['start']}. It sets `done` to true when no remaining count meets "
+                f"the threshold {end}{match['period']}"
+            )
+        supplied = text.removesuffix(".") == sentence
         if (
             delete in text
             and re.search(
@@ -669,7 +742,7 @@ def _threshold(passages: Sequence[Passage]) -> Check | None:
             )
             and not re.search(r"\b(?:stop|end|return)\w*\b", text, re.I)
         ):
-            sentence = f"The loop stops when no remaining count meets the threshold {end}"
+            supplied = True
             return f"{text.removesuffix('.')}. {sentence}" + ("." if text.endswith(".") else "")
         return text
 
@@ -759,6 +832,15 @@ def _search(passages: Sequence[Passage]) -> Check | None:
             text,
             re.I,
         ):
+            if re.search(
+                r"\bworst case where the (?:element|item|target) is not in the list\b", text, re.I
+            ):
+                return re.sub(
+                    r"\bwhere the (?:element|item|target) is not in the list\b",
+                    f"where the target is absent and larger than every item {stop}",
+                    text,
+                    flags=re.I,
+                )
             return text
         condition = f"when the target is absent and larger than every item {stop}"
         if match := alternative.search(text):
@@ -781,7 +863,7 @@ def _adjacent_swap(passages: Sequence[Passage]) -> Check | None:
     effects = set()
     swaps: set[str] = set()
     for p in passages:
-        slide = _slide(p)
+        slide = " ".join(_slide(p).split())
         if re.search(r"\bswap\b.*\bpair\b", slide, re.I) and re.search(
             r"\blargest\b[^.]{0,60}\bend\b", slide, re.I
         ):
@@ -808,8 +890,21 @@ def _adjacent_swap(passages: Sequence[Passage]) -> Check | None:
         return None
     effect = effects.pop()
     claim = re.compile(rf"\bswaps? (?:them|the pair|the two items)({LINKS})(?=[.]?$)", re.I)
+    flip = re.compile(
+        rf"\bflips? them(?: right there)?(?P<links>{LINKS}), "
+        r"swaps? elements in the pair such that the smaller is first\b",
+        re.I,
+    )
 
     def complete(text: str) -> str:
+        if (match := flip.search(text)) and swaps.intersection(re.findall(TIME, match["links"])):
+            return (
+                text[: match.start()]
+                + "swaps them so the smaller comes first and the larger moves toward the end "
+                + effect
+                + match["links"]
+                + text[match.end() :]
+            )
         if text.removesuffix(".").endswith(f"moved over {effect}"):
             return text.replace(
                 f"moved over {effect}", f"moved toward the end of the list {effect}"
@@ -1224,10 +1319,14 @@ async def connect_overview(
                     if 0 < s.start_s - second.start_s <= 20
                 )
             ):
-                yield (
-                    f"\n\nThe recursive {topic[1].title()} example {links[examples[0]]} uses "
+                intro = (
+                    f"The recursive {topic[1].title()} example {links[examples[0]]} uses "
                     f"a dictionary {links[tools[0]]} to avoid repeating work. "
-                    f"Each call reuses a stored result when available {_link(first)} "
+                )
+                if linked_recursion(answer) == topic[1].casefold():
+                    intro = ""
+                yield (
+                    f"\n\n{intro}Each call reuses a stored result when available {_link(first)} "
                     f"or computes and stores a new one {_link(second)}."
                 )
                 return

@@ -135,8 +135,28 @@ def printed_output_check(question: str, passages: Sequence[Passage]) -> Check | 
         rf'\s*(?:[-*+] )?Printed the word "(?P<word>{word.lower()})" followed by '
         rf'`"!!!"` \w+ times (?P<at>{TIME})(?: {TIME})*\.?\s*'
     )
+    description = re.compile(
+        r'\(using "an" for [\w/ ]+ like (?P<an>[A-Z](?: and [A-Z])?), '
+        r'and "a" for [\w ]+ like (?P<a>[A-Z](?:, [A-Z])*(?:,? and [A-Z])?)\)'
+    )
 
     def correct(text: str) -> str:
+        if (
+            (group := description.search(text))
+            and anchors.intersection(re.findall(TIME, text))
+            and re.search(r"\bprints? the cheer lines\b", text, re.I)
+            and set(re.findall(r"[A-Z]", group[0])) <= set(word)
+            and not re.search(r"\b(?:not|never|would|could|might|said|says|quoted?)\b", text, re.I)
+        ):
+            unique = list(dict.fromkeys(word))
+            with_an = ", ".join(ch for ch in unique if ch in letters)
+            with_a = ", ".join(ch for ch in unique if ch not in letters)
+            if with_an and with_a:
+                return (
+                    text[: group.start()]
+                    + f"(using `an` for {with_an} and `a` for {with_a})"
+                    + text[group.end() :]
+                )
         if (repeat := repeated.fullmatch(text)) and repeat["at"] in repeats:
             return text[: repeat.start("word")] + word + text[repeat.end("word") :]
         match = output.fullmatch(text)

@@ -143,22 +143,46 @@ SHELL = re.compile(r"\b(?:shell|command|console)\b", re.I)
 class Spelling:
     ref: str
     value: str
+    suffix_ref: str = ""
+    binding_ref: str = ""
+    immutable_ref: str = ""
+    variant: str = ""
 
     def cue(self) -> str:
+        if self.binding_ref:
+            return (
+                f"Check the slice at {self.suffix_ref} and the spelling at {self.ref} "
+                f"before describing the new binding at {self.binding_ref}. "
+                "Preserve the spelled literal even if it sounds like another word."
+            )
         return (
             f"Check the letters spelled at {self.ref} against the slide. "
             "Preserve the literal even if a later line sounds like another word."
         )
 
 
+def rebinding(question: str) -> tuple[str, str, str, str] | None:
+    """Parse a single literal prefix and a suffix of the same variable."""
+    expression = re.search(
+        r"""\b(\w+)\s*=\s*['"]([A-Za-z]+)['"]\s*\+\s*\1\[(\d{1,2}):\]""", question
+    )
+    operands = _LITERAL.findall(question)
+    if (
+        not expression
+        or len(operands) != 2
+        or operands[0] != expression[2]
+        or question.count("[") != 1
+    ):
+        return None
+    name, prefix, start = expression.groups()
+    return name, prefix, start, operands[1]
+
+
 def rebinding_on_slide(question: str, slide: str, word: str) -> bool:
     """A displayed assignment can corroborate a spelling without a separate output line."""
-    expression = re.search(r"""['"]([A-Za-z]+)['"]\s*\+\s*(\w+)\[(\d{1,2}):\]""", question)
-    operands = _LITERAL.findall(question)
-    if not expression or len(operands) != 2 or operands[0] != expression[1]:
+    if not (expression := rebinding(question)):
         return False
-    prefix, name, start = expression.groups()
-    original = operands[1]
+    name, prefix, start, original = expression
     if prefix + original[int(start) :] != word:
         return False
     # Match the same input and suffix on the same slide. Never evaluate arbitrary code.
@@ -170,11 +194,85 @@ def rebinding_on_slide(question: str, slide: str, word: str) -> bool:
     return bool(re.search(setup, slide) and re.search(update, slide))
 
 
+def _spoken_rebinding(
+    question: str, passages: Sequence[Passage], blocks: list[_Block]
+) -> Spelling | None:
+    """Use the spoken walkthrough when the assignment or result slide is missing."""
+    if not (expression := rebinding(question)):
+        return None
+    name, prefix, start, original = expression
+    suffix = original[int(start) :]
+    word = prefix + suffix
+    if not suffix or not word.isalpha() or len(word) > 64:
+        return None
+    lines = [
+        (ref, line, p)
+        for p, block in zip(passages, blocks, strict=True)
+        for (ref, _), line in zip(block, p.sentences, strict=True)
+    ]
+    matches = []
+    for i, (ref, line, p) in enumerate(lines[1:], 1):
+        if (
+            not (spelling := _SPELLING.search(line.text))
+            or re.sub(r",\s*", "", spelling[1]) != word
+        ):
+            continue
+        suffix_ref, prior, source = lines[i - 1]
+        if source.chapter != p.chapter or not re.search(
+            rf"\bposition {start}\b.*\b{', '.join(suffix)}\b", prior.text
+        ):
+            continue
+        for j, (binding_ref, result, other) in enumerate(lines[i + 1 :], i + 1):
+            if result.start_s - prior.start_s > 30 or other.chapter != p.chapter:
+                break
+            if not (
+                binding := re.search(
+                    rf"\bbind (?:my )?(?:string )?(?:variable )?{name} to the new object,? "
+                    rf"({word}[a-z]+)[.!]?$",
+                    result.text,
+                    re.I,
+                )
+            ):
+                continue
+            if any(
+                re.search(r"\b(?:not|never|might|perhaps)\b|n['\u2019]t\b", s.text, re.I)
+                for _, s, _ in lines[i - 1 : j + 1]
+            ):
+                continue
+            # Do not override a competing displayed literal or a different assignment.
+            slides = [
+                f"{part.slide.text}\n{part.slide.code}" for part in (source, p, other) if part.slide
+            ]
+            if any(
+                binding[1] in _LITERAL.findall(slide)
+                or (
+                    re.search(r"(?m)^\s*\w+\s*=", slide)
+                    and not rebinding_on_slide(question, slide, word)
+                )
+                for slide in slides
+            ):
+                continue
+            immutable = next(
+                (
+                    key
+                    for key, s, part in lines[j + 1 :]
+                    if s.start_s - result.start_s <= 25
+                    and part.chapter == p.chapter
+                    and re.fullmatch(r"Strings are immutable[.!]?", s.text, re.I)
+                ),
+                "",
+            )
+            matches.append(Spelling(ref, word, suffix_ref, binding_ref, immutable, binding[1]))
+    return matches[0] if len(matches) == 1 else None
+
+
 def _code(question: str, passages: Sequence[Passage], blocks: list[_Block]) -> str | Spelling:
     shell = SHELL.search(question)
     operands = _LITERAL.findall(question.lower())
     if not shell and not (operands and re.search(r"\[[^]]*:|\b(?:string|slice)\b", question, re.I)):
         return ""
+    if spoken := _spoken_rebinding(question, passages, blocks):
+        return spoken
     for p, block in zip(passages, blocks, strict=True):
         if not p.slide:
             continue

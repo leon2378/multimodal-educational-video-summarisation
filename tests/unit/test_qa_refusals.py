@@ -218,6 +218,22 @@ def test_bisection_recovery_needs_the_comparison_and_the_one_call_explanation() 
     assert _recover("Why do the two recursive calls in bisection differ?", ranges, recap) is None
 
 
+def test_constant_work_requires_the_bisection_explanation_without_copying() -> None:
+    q = "What keeps the work per bisection step constant in the version presented?"
+    reason = "It's constant work because I'm just passing the pointers, not copying the list."
+    context = "With bisection search we can do it in log time."
+    p = _excerpt(40, reason, context)
+    assert _recover(q, p) == (
+        "Each bisection step passes pointers into the original list instead of copying it, "
+        "so the work per step stays constant [S1]."
+    )
+    assert _recover(q, _excerpt(40, reason)) is None
+    assert _recover(q, _excerpt(40, reason.replace("not copying", "copying"), context)) is None
+    assert _recover(q, _excerpt(40, "Perhaps " + reason, context)) is None
+    assert _recover(q.replace("bisection", "linear search"), p) is None
+    assert _recover(q[:-1] + " and how many steps are needed?", p) is None
+
+
 @pytest.mark.parametrize(
     ("question", "passages"),
     [

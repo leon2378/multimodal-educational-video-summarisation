@@ -68,6 +68,14 @@ def test_whole_lecture_overview_includes_the_closing_example_and_earlier_limit()
     assert _answer(q, fixed, p, end, outline=outline) == fixed
 
 
+def test_long_closing_chapter_keeps_the_setup_and_counterexample() -> None:
+    q = "Can you summarise the entire lecture?"
+    outline = _outline("Strings", "Approximation", "Bisection")
+    timeline = [(str(i), i * 10.0) for i in range(30)]
+    assert context_ids(q, ["0"], timeline, outline) == ["29", "28", "26", "16"]
+    assert context_ids(q, ["0", "29"], timeline, outline) == ["28", "26", "16", "15"]
+
+
 def test_connect_earlier_example_and_method_in_a_complete_overview() -> None:
     q = "What are the main ideas of the lecture and how do they fit together?"
     outline = _outline("Recursive paths", "Dictionaries", "Applications")
