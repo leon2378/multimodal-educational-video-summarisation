@@ -198,15 +198,16 @@ changing them. Compare each change against the same lecture and question set.
 | `WHISPER_KEEP_LOADED` | true | The local speech worker keeps one model between jobs. False releases it after each transcription at the cost of another load. |
 | `PIPELINE_PARALLEL_ASR` | true | Overlap speech recognition with slide detection and OCR for local CUDA CLI runs. CPU runs are sequential. Temporal already overlaps these stages. |
 | `PIPELINE_CHAPTER_CONCURRENCY` | 2 | Draft up to this many chapters at once in the local CLI (1–8). Set to 1 for serial calls or a tight provider quota. |
-| `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 16000 | Retrieve up to six ranked matches. For one lecture, allow four more context passages, including up to two deeper matches for comparisons. Keep whole passages within the soft budget and at least three when available. Zero disables the character limit. |
+| `QA_PASSAGES` / `QA_PASSAGE_CHARS` | 6 / 16000 | Retrieve up to six ranked matches. For one lecture, allow four more context passages, including up to two deeper matches for comparisons or initial conditions. Keep whole passages within the soft budget and at least three when available. Zero disables the character limit. |
 | `QA_HISTORY_TURNS` | 3 | Number of complete exchanges to include. |
 | `WORKER_CHAPTER_CONCURRENCY` | 2 | Shared chapter drafting threads per worker, from 1 to 8. Set to 1 for serial drafts. |
 
 The API stores query vectors in memory under hashed keys. Each request still checks access
 and searches the current index. The character budget covers rendered passages, including
 timestamps and slide text. A larger budget can increase input token costs. An explicit
-`QA_PASSAGE_CHARS` in an existing environment still takes precedence. The outline and
-conversation are separate. Course answers retain all ranked matches without timeline
+`QA_PASSAGE_CHARS` in an existing environment still takes precedence. The outline,
+conversation and short reading cues are separate. The cues use the fitted passages
+and issue no additional model requests. Course answers retain all ranked matches without timeline
 expansion. To inspect GPU utilisation, sampled memory peaks, cost and latency
 percentiles, enable [observability](reference.md#observability).
 
@@ -579,6 +580,27 @@ that specific commit. The expanded run also checks ASR and slides on Lecture 10,
 CI enforces quality thresholds. It uses `GEMINI_API_KEY` and can incur additional charges.
 Each job uploads its full reports and unrounded scores in `metrics.json`. The expanded
 run fails if any requested benchmark suite is missing.
+
+To inspect all five caches without spending Gemini credits, select `preflight` on a manual
+run or put `[x] Preflight commit <full SHA>` in the PR description before pushing that commit.
+This takes precedence over all benchmark and processing options. Each job reads only the
+restored cache and the pinned configuration. It reports any comparable historical model usage
+for the same lecture. It never uploads cache contents or starts the evaluation stack.
+
+Each scoring job's preflight reads the restored object store and prints the stage keys, hits, misses
+and unresolved dependencies. A missing paid stage stops the job before scoring. To allow
+reprocessing on a manual run, select `allow_paid_processing`. For a PR update, add the line
+`[x] Allow paid processing <full SHA>` for the exact commit. A repository-wide
+`ALLOW_PAID_PROCESSING=true` variable also permits cold runs. The five-lecture selection
+controls the number of lectures. It does not authorize a cache rebuild.
+
+The answer judge uses the same fitted passages and outline as generation. Reports record a
+digest, material revision, playable citations and issued markers. `processing.json` reports the
+submitted run's actual spend, including retry costs and unknown operations. Answer and summary
+reports identify judge costs separately. Use `--fixtures-dir` outside the report tree to save
+private evidence and raw text deltas locally. `--reviewed-only` requires a reviewed dataset.
+For an older report without evidence, `python -m lecture_evals.review compare REPORT SHEET
+--verdict-only` compares correctness grades alone.
 
 Each [question set](../evals/datasets/golden-qa) contains 33 questions with evidence spans
 for retrieval, three about lecture structure and three the lecture cannot answer. Q&A uses

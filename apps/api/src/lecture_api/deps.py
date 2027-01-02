@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.datastructures import State
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -49,7 +50,10 @@ def get_answerer(request: Request) -> AnswerLLM:
 async def get_temporal(request: Request) -> Client:
     """Connects on first use rather than at startup, so the API still serves uploads and
     results while Temporal is down."""
-    state = request.app.state
+    return await connect_temporal(request.app.state)
+
+
+async def connect_temporal(state: State) -> Client:
     async with state.temporal_lock:
         if state.temporal is None:
             settings: Settings = state.settings

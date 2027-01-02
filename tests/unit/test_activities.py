@@ -1,4 +1,6 @@
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -99,3 +101,24 @@ def test_a_run_is_charged_only_for_the_llm_stages_it_computed() -> None:
     assert spent_usd(model, by_stage, infos("read_slides", "draft_notes")) == pytest.approx(0.60)
     # Everything from the cache: the usage the entries carry was paid for by an earlier run.
     assert spent_usd(model, by_stage, infos()) == 0.0
+
+
+def test_each_slide_request_is_metered_only_for_its_own_run() -> None:
+    fake = FakeLLM(drop_slide=1)
+    client = LectureLLM(fake.model, Prompts.load(PROMPTS))
+    calls: list[tuple[str, Usage]] = []
+
+    @contextmanager
+    def meter(model: str, purpose: str) -> Iterator[Usage]:
+        assert model == client.model_name
+        usage = Usage()
+        yield usage
+        calls.append((purpose, usage))
+
+    images = [(0, b"first"), (1, b"second")]
+    _, total = client.with_meter(meter).read_slides(images)
+    # The same thread's next run must not inherit this meter.
+    client.read_slides(images)
+    assert [purpose for purpose, _ in calls] == ["read_slides", "read_slides"]
+    assert [used.requests for _, used in calls] == [1, 1]
+    assert calls[0][1] + calls[1][1] == total

@@ -22,7 +22,7 @@ def test_the_demo_lectures_load_into_their_course_picking_up_where_a_load_stoppe
     tmp_path: Path,
 ) -> None:
     storage = ObjectStorage(processing_settings)
-    data = synthetic_video.read_bytes()
+    data = synthetic_video.read_bytes() + uuid.uuid4().bytes
     sha256 = hashlib.sha256(data).hexdigest()
     suffix = uuid.uuid4().hex[:6]
     course, first, second = f"Course {suffix}", f"Lecture {suffix}", f"Interrupted {suffix}"
@@ -50,7 +50,12 @@ def test_the_demo_lectures_load_into_their_course_picking_up_where_a_load_stoppe
     )
     assert interrupted.status_code == 201
 
-    assert load(processing_client, storage, timeout_s=120, poll_s=0.5) == [first, second]
+    # An empty deployment must stop before inference. Explicitly populate the cache once.
+    with pytest.raises(RuntimeError, match="Cache-only processing stopped at probe"):
+        load(processing_client, storage, timeout_s=120, poll_s=0.5)
+    assert load(
+        processing_client, storage, timeout_s=120, poll_s=0.5, allow_paid_processing=True
+    ) == [first, second]
     # A second deploy's load finds them ready.
     assert load(processing_client, storage, timeout_s=120, poll_s=0.5) == []
 

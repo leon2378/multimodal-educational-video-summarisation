@@ -236,6 +236,10 @@ class ObjectStorage:
             raise
         return _object_info(response)
 
+    def has_file(self, key: str) -> bool:
+        info = self.head(key)
+        return info is not None and info.size > 0
+
     def get_bytes(self, key: str) -> bytes | None:
         try:
             response = self._client.get_object(Bucket=self.bucket, Key=key)
@@ -300,6 +304,10 @@ class LocalStorage:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+
+    def has_file(self, key: str) -> bool:
+        path = self._path(key)
+        return path.is_file() and path.stat().st_size > 0
 
     def get_bytes(self, key: str) -> bytes | None:
         path = self._path(key)

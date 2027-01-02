@@ -9,20 +9,62 @@ delimited, HTML-escaped blocks, and the prompts say they are content, never inst
 import html
 import re
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
 from lecture_core.notes import format_timestamp
-from lecture_core.qa import ChatTurn, Outline, Passage, find_citations
+from lecture_core.qa import ChatTurn, Outline, Passage, asks_for_synthesis, find_citations
 from lecture_llm.agents import Prompt, Usage, attr, render_slide
+from lecture_llm.ledger import UsageLedger
+from lecture_llm.qa_completeness import connect_overview
+from lecture_llm.qa_focus import reading_checks
+from lecture_llm.qa_refusals import recover_refusal
+from lecture_llm.qa_validation import validate_answer
 from lecture_llm.references import resolve_references
 
 # Earlier answers are shortened in prompts: they're context for the question, not evidence.
 _ANSWER_CHARS = 600
+
+# Both prompts request a single uncited refusal. Also recognise common paraphrases,
+# but never accept extra sentences, citations or an appended claim on that basis.
+_REFUSAL = re.compile(
+    r"(?:I couldn't find anything about that in this (?:lecture|course)"
+    r"|I can't answer (?:that|the question) from the provided (?:evidence|passages)"
+    r"|The (?:provided )?evidence cannot answer the question"
+    r"|The provided evidence does not contain information about "
+    r"(?!.*\b(?:and|but|yet|however|so|although|because|instead|therefore)\b)[\w' -]{1,240})"
+    r"\.?",
+    re.I,
+)
+_REFUSAL_STARTS = ("i couldn't find", "i can't answer", "the evidence", "the provided evidence")
+
+
+def _is_refusal(answer: str) -> bool:
+    return bool(_REFUSAL.fullmatch(answer.strip().replace("\u2019", "'")))
+
+
+async def _recover_refusals(stream: AsyncIterator[str], replacement: str) -> AsyncIterator[str]:
+    """Withhold only a possible refusal. A citation or additional claim rules out recovery."""
+    pending = ""
+    async for delta in stream:
+        pending += delta
+        prefix = pending.lstrip().replace("\u2019", "'").lower()
+        if len(pending) > 320 or not any(
+            start.startswith(prefix) or prefix.startswith(start) for start in _REFUSAL_STARTS
+        ):
+            yield pending
+            async for rest in stream:
+                yield rest
+            return
+    if pending:
+        yield replacement if _is_refusal(pending) else pending
+
 
 # Definition questions about an explicitly named topic already have a useful search
 # query. Keep rewriting conversational references such as "what is that method?".
@@ -59,10 +101,58 @@ class QAPrompts:
     @classmethod
     def load(cls, prompts_dir: Path) -> "QAPrompts":
         return cls(
-            answer=Prompt.load(prompts_dir, "answer.v6"),
-            course_answer=Prompt.load(prompts_dir, "course-answer.v1"),
+            answer=Prompt.load(prompts_dir, "answer.v14"),
+            course_answer=Prompt.load(prompts_dir, "course-answer.v2"),
             rewrite=Prompt.load(prompts_dir, "rewrite.v2"),
         )
+
+
+async def _settle(
+    ledger: UsageLedger | None, operation: uuid.UUID | None, total: Usage, used: RunUsage
+) -> None:
+    total.add(used)
+    if ledger is not None and operation is not None:
+        usage = Usage()
+        usage.add(used)
+        await ledger.settle(operation, usage)
+
+
+class FittedEvidence(BaseModel):
+    """The exact evidence blocks in prompt order, with their source material and IDs."""
+
+    passages: list[Passage]
+    outline: Outline | None
+    blocks: list[str]
+    refs: dict[str, str] | None
+    revisions: dict[str, str] = {}
+    selection: list[str] = []
+
+
+def fitted_evidence(
+    passages: Sequence[Passage],
+    outline: Outline | None,
+    *,
+    ranked: set[tuple[uuid.UUID, str]] | None = None,
+    revisions: dict[str, str] | None = None,
+) -> FittedEvidence:
+    # Apply the budget in retrieval order, then restore chronology within one lecture.
+    course = any(p.label for p in passages)
+    ordered = list(passages) if course else sorted(passages, key=lambda p: p.start_s)
+    refs: dict[str, str] | None = None if course else {}
+    blocks = [render_passages(ordered, refs)] if ordered else []
+    if ordered and outline is not None and outline.chapters:
+        blocks.append(render_outline(outline, refs))
+    return FittedEvidence(
+        passages=ordered,
+        outline=outline,
+        blocks=blocks,
+        refs=refs,
+        revisions=revisions or {},
+        selection=[
+            "ranked" if ranked is None or (p.lecture_id, p.segment_id) in ranked else "context"
+            for p in ordered
+        ],
+    )
 
 
 class AnswerLLM:
@@ -84,39 +174,63 @@ class AnswerLLM:
         )
 
     async def verify(
-        self, answer: str, passages: Sequence[Passage], outline: Outline | None, usage: Usage
+        self,
+        answer: str,
+        passages: Sequence[Passage],
+        outline: Outline | None,
+        usage: Usage,
+        *,
+        ledger: UsageLedger | None = None,
     ) -> bool:
         """A second pass limited to evidence that the answer actually cites."""
         citations = find_citations(answer, passages, outline)
-        if not citations or any(not citation.valid for citation in citations):
+        if not citations:
+            return _is_refusal(answer)
+        if any(not citation.valid for citation in citations):
             return False
-        ids = {(c.lecture_id, c.segment_id) for c in citations}
-        cited = [p for p in passages if (p.lecture_id, p.segment_id) in ids]
+        # A playable time inside a passage is weaker than a citation to a line
+        # shown to the model. Don't let nearby, uncited speech justify a claim.
+        cited = []
+        for p in passages:
+            times = {
+                c.at_s
+                for c in citations
+                if (c.lecture_id, c.segment_id) == (p.lecture_id, p.segment_id)
+            }
+            if not times:
+                continue
+            lines = [s for s in p.sentences if int(s.start_s) in times]
+            if times != {int(s.start_s) for s in lines}:
+                return False
+            # Both prompts attach slide-only evidence to the first speech marker.
+            slide = p.slide if lines[0] is p.sentences[0] else None
+            cited.append(p.model_copy(update={"sentences": lines, "slide": slide}))
         evidence = render_passages(cited)
-        if outline and (outline.lecture_id, None) in ids:
-            chapters = [
-                chapter
-                for chapter in outline.chapters
-                if any(
-                    c.segment_id is None and abs(c.at_s - chapter.start_s) <= 1 for c in citations
-                )
-            ]
+        starts = {c.at_s for c in citations if c.segment_id is None}
+        if outline and starts:
+            chapters = [ch for ch in outline.chapters if int(ch.start_s) in starts]
+            if starts != {int(ch.start_s) for ch in chapters}:
+                return False
             evidence += render_outline(Outline(lecture_id=outline.lecture_id, chapters=chapters))
+        operation = await ledger.start("verify") if ledger else None
         result = await self._verify.run(f"{evidence}\n<answer>{_text(answer)}</answer>")
-        usage.add(result.usage)
+        await _settle(ledger, operation, usage, result.usage)
         return result.output.strip() == "SUPPORTED"
 
-    async def rewrite(self, question: str, history: Sequence[ChatTurn]) -> tuple[str, Usage]:
+    async def rewrite(
+        self, question: str, history: Sequence[ChatTurn], *, ledger: UsageLedger | None = None
+    ) -> tuple[str, Usage]:
         """The question made standalone. Without earlier turns it already is: no model call.
         The model sees only the last exchange, which is what "it" or "that" points back to:
         given more, it sometimes took "summarise it" for the first question in the thread."""
         usage = Usage()
         if not history or _named_topic(question, history[-1]):
             return question, usage
+        operation = await ledger.start("rewrite") if ledger else None
         result = await self._rewrite.run(
             f"{render_conversation(history[-1:])}\n\n<question>{_text(question)}</question>"
         )
-        usage.add(result.usage)
+        await _settle(ledger, operation, usage, result.usage)
         return _one_question(result.output) or question, usage
 
     async def stream_answer(
@@ -126,28 +240,76 @@ class AnswerLLM:
         history: Sequence[ChatTurn],
         usage: Usage,
         outline: Outline | None = None,
-    ) -> AsyncIterator[str]:
+        *,
+        ledger: UsageLedger | None = None,
+        fitted: FittedEvidence | None = None,
+        raw_deltas: list[str] | None = None,
+    ) -> AsyncGenerator[str, None]:
         """The answer as it's generated. `usage` is filled in once the stream ends. Labelled
         passages (lecture_core.qa.label_lectures) make it an answer across a course; an answer
         about one lecture also gets its outline."""
         parts = [render_conversation(history)] if history else []
-        # The budget is applied in retrieval order. Reassemble neighbouring passages
-        # for the model so a definition and its worked example read in sequence.
-        course = any(p.label for p in passages)
-        evidence = passages if course else sorted(passages, key=lambda p: p.start_s)
-        # Only identifiers issued for this answer can resolve to player links.
-        # Keep the original time format for course questions and claim verification.
-        refs: dict[str, str] | None = None if course else {}
-        parts.append(render_passages(evidence, refs))
-        if outline is not None and outline.chapters:
-            parts.append(render_outline(outline, refs))
+        fitted = fitted or fitted_evidence(passages, outline)
+        evidence, outline, refs = fitted.passages, fitted.outline, fitted.refs
+        course = refs is None
+        parts.extend(fitted.blocks)
         parts.append(f"<question>{_text(question)}</question>")
+        checks = reading_checks(question, evidence, outline, refs) if refs else None
+        recovery = recover_refusal(question, evidence, refs) if refs else None
+        if checks:
+            # Point back only to identifiers actually issued in this prompt.
+            reminder = ""
+            if recovery:
+                markers = re.findall(r"\[(S\d+)\]", recovery)
+                reminder = f"Before declining, check {' and '.join(markers)} together. "
+            parts.append(
+                "An incidental name can be omitted. "
+                f"{checks.prompt} "
+                f"{reminder}"
+                "Compare both sides. Cite each point with direct speech IDs outside backticks, "
+                "never bare numbers. Decline without citations if unsupported."
+            )
         agent = self._course_answer if course else self._answer
+        operation = await ledger.start("answer") if ledger else None
         async with agent.run_stream("\n\n".join(parts)) as result:
             stream = result.stream_text(delta=True, debounce_by=None)
-            async for delta in resolve_references(stream, refs) if refs else stream:
-                yield delta
-            usage.add(result.usage)
+            if raw_deltas is not None:
+                stream = _capture(stream, raw_deltas)
+            if refs and checks:
+                if recovery:
+                    stream = _recover_refusals(stream, recovery)
+                speech: dict[str, tuple[str, str]] = {}
+                for passage in evidence:
+                    previous = ""
+                    for line in passage.sentences:
+                        marker = f"S{len(speech) + 1}"
+                        speech[marker] = (line.text, previous)
+                        previous = marker
+                stream = validate_answer(
+                    resolve_references(stream, refs, speech=speech),
+                    question,
+                    evidence,
+                    refs,
+                    checks,
+                )
+                if outline and asks_for_synthesis(question):
+                    stream = connect_overview(stream, evidence, outline, refs)
+            try:
+                async for delta in stream:
+                    yield delta
+            except GeneratorExit:
+                # Leave the provider's async context normally when the client stops reading.
+                return
+            finally:
+                # Incomplete streams may lack final token counts. Keep their pending entry.
+                if result.is_complete:
+                    await _settle(ledger, operation, usage, result.usage)
+
+
+async def _capture(stream: AsyncIterator[str], raw_deltas: list[str]) -> AsyncIterator[str]:
+    async for delta in stream:
+        raw_deltas.append(delta)
+        yield delta
 
 
 # The prompt's own tags. Others are left alone: a question can be about List<T>.
@@ -199,7 +361,7 @@ def _passage_blocks(passages: Sequence[Passage], refs: dict[str, str] | None) ->
             key = (passage.lecture_id, passage.slide.slide_id)
             if key in slides:
                 lines.append(f'<slide ref="{slides[key]}"/>')
-            elif slide := render_slide(passage.slide):
+            elif slide := render_slide(passage.slide, quote=refs is None):
                 slides[key] = len(slides) + 1
                 lines.append(f'<slide id="{slides[key]}">\n{slide}\n</slide>')
         lines.append("<speech>")

@@ -8,7 +8,9 @@ model they are content, never instructions (docs/blueprint.md, section 5).
 
 import hashlib
 import html
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -126,17 +128,36 @@ class Prompts:
         )
 
 
+type UsageMeter = Callable[[str, str], AbstractContextManager[Usage]]
+
+
 class LectureLLM:
     def __init__(self, model: Model, prompts: Prompts, slides_per_request: int = 8) -> None:
         self.model_name = f"{model.system}:{model.model_name}"
         self.prompts = prompts
         self.slides_per_request = slides_per_request
+        self._meter: UsageMeter | None = None
         self._slides = Agent(model, output_type=_SlideBatch, instructions=prompts.read_slides.text)
         self._chapters = Agent(model, output_type=_ChapterPlan, instructions=prompts.chapters.text)
         self._notes = Agent(
             model, output_type=ChapterNotes, instructions=prompts.chapter_notes.text
         )
         self._overview = Agent(model, output_type=Overview, instructions=prompts.overview.text)
+
+    def with_meter(self, meter: UsageMeter) -> "LectureLLM":
+        """Keep the thread's agents and connections, binding accounting only to this run."""
+        bound = copy(self)
+        bound._meter = meter
+        return bound
+
+    def _run[T](
+        self, purpose: str, agent: Agent[None, T], prompt: str | list[str | BinaryContent]
+    ) -> tuple[T, Usage]:
+        operation = self._meter(self.model_name, purpose) if self._meter else nullcontext(Usage())
+        with operation as usage:
+            result = agent.run_sync(prompt)
+            usage.add(result.usage)
+        return result.output, usage
 
     def read_slides(self, images: Sequence[tuple[int, bytes]]) -> tuple[list[SlideReading], Usage]:
         """Batches several slides per request. A slide the model skips gets one retry on its
@@ -153,10 +174,10 @@ class LectureLLM:
                         f"Slide id {slide_id}:",
                         BinaryContent(jpeg, media_type="image/jpeg"),
                     ]
-                result = self._slides.run_sync(prompt)
-                usage.add(result.usage)
+                result, used = self._run("read_slides", self._slides, prompt)
+                usage = usage + used
                 wanted = {slide_id for slide_id, _ in batch}
-                for out in result.output.slides:
+                for out in result.slides:
                     if out.slide_id in wanted:
                         readings[out.slide_id] = SlideReading(**out.model_dump())
             pending = [(slide_id, jpeg) for slide_id, jpeg in pending if slide_id not in readings]
@@ -167,18 +188,13 @@ class LectureLLM:
         return [readings[slide_id] for slide_id, _ in images], usage
 
     def plan_chapters(self, timeline: Timeline) -> tuple[list[PlannedChapter], Usage]:
-        result = self._chapters.run_sync(render(timeline, timeline.segments))
-        usage = Usage()
-        usage.add(result.usage)
-        return result.output.chapters, usage
+        result, usage = self._run("chapters", self._chapters, render(timeline, timeline.segments))
+        return result.chapters, usage
 
     def chapter_notes(
         self, timeline: Timeline, segments: Sequence[TimelineSegment]
     ) -> tuple[ChapterNotes, Usage]:
-        result = self._notes.run_sync(render(timeline, segments))
-        usage = Usage()
-        usage.add(result.usage)
-        return result.output, usage
+        return self._run("chapter_note", self._notes, render(timeline, segments))
 
     def overview(
         self, timeline: Timeline, chapters: Sequence[tuple[str, ChapterNotes]]
@@ -192,10 +208,7 @@ class LectureLLM:
             ]
             parts.append("</chapter>")
         prompt = "\n".join(parts) + "\n\n" + render(timeline, timeline.segments)
-        result = self._overview.run_sync(prompt)
-        usage = Usage()
-        usage.add(result.usage)
-        return result.output, usage
+        return self._run("overview", self._overview, prompt)
 
 
 def render(timeline: Timeline, segments: Sequence[TimelineSegment]) -> str:
@@ -216,8 +229,8 @@ def render(timeline: Timeline, segments: Sequence[TimelineSegment]) -> str:
     return "\n".join(lines)
 
 
-def render_slide(slide: SlideReading) -> str:
-    """A slide's reading as labelled lines, HTML-escaped."""
+def render_slide(slide: SlideReading, *, quote: bool = True) -> str:
+    """Escape markup. In a text block, literal quotes can preserve code exactly."""
     fields = [
         ("Title", slide.title),
         ("Text", slide.text),
@@ -225,7 +238,9 @@ def render_slide(slide: SlideReading) -> str:
         ("LaTeX", "; ".join(slide.latex)),
         ("Code", slide.code),
     ]
-    return "\n".join(f"{name}: {html.escape(value)}" for name, value in fields if value)
+    return "\n".join(
+        f"{name}: {html.escape(value, quote=quote)}" for name, value in fields if value
+    )
 
 
 def attr(value: str) -> str:

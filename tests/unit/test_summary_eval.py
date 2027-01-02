@@ -88,7 +88,10 @@ def test_one_judge_request_and_saved_scores(dataset: Path, tmp_path: Path) -> No
         "wrong": 1,
         "absent": 1,
         "unsupported_claims": 1,
+        "grading_requests": 1,
+        "grading_unknown": 1,
     }
+    assert report.judge_cost_usd is None
     assert suite.report
     path = Path(suite.report)
     assert path.parent == tmp_path / "summary"

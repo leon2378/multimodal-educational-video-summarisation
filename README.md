@@ -159,6 +159,14 @@ and [architecture decisions](docs/adr/README.md) for the service boundaries and 
 With [uv](https://docs.astral.sh/uv/) and Make, run the Python checks without a GPU,
 a Gemini key or a running Docker daemon.
 
+Pillow builds from a pinned upstream revision containing the fix for CVE-2026-137940.
+Use WSL2 on Windows or follow [Pillow's Windows build instructions](https://github.com/python-pillow/Pillow/blob/b84e834402f600a61bfd386497a88cd73ddea0c1/winbuild/build.rst)
+for a native build. On Debian or Ubuntu, install the build dependencies before the first `uv sync`.
+
+```bash
+sudo apt-get install build-essential libjpeg-dev zlib1g-dev libfreetype-dev
+```
+
 ```bash
 uv sync --locked
 make lint typecheck test-unit
@@ -198,6 +206,7 @@ The standard gate runs five suites against MIT 6.0001 Lecture 10 using the
 | `summary` (opt-in) | Gemini grades coverage of six topics against the captions and flags unsupported claims |
 
 ```bash
+uv run lecture-process VIDEO.mp4 --preflight  # inspect local cache without inference
 uv run lecture-eval --prepare --gate     # fetch missing media, process and score
 make eval                                # score an already prepared stack
 make perf                                # compare first and repeat searches without chat calls
@@ -205,12 +214,17 @@ uv run lecture-eval --suites asr,notes    # run selected suites
 ```
 
 The [evaluation workflow](.github/workflows/eval.yml) runs on relevant changes and on Mondays.
+Each job inspects the restored cache before scoring. It stops if processing might need Gemini
+unless the operator selected `allow_paid_processing` or authorized the exact commit as described
+in the [benchmark instructions](docs/performance.md#five-lecture-benchmark).
+The local `--cache-only` option requires cached processing stages. Q&A and grading still use
+the configured model. `--reviewed-only` rejects draft question sets before preparation.
 It uses `GEMINI_API_KEY` and can incur API charges. A cached run has taken about nine minutes
 and $0.12 in Gemini calls. Reports go to `data/evals/` and run summaries to Postgres.
 
 The optional [five-lecture benchmark](docs/performance.md#five-lecture-benchmark) runs Q&A,
 retrieval, notes and summary grading on Lectures 1, 3, 6, 10 and 12. The four new question
-sets are AI-authored drafts based on the captions and await independent human review.
+sets are AI-authored drafts based on the captions. All five sets await independent review.
 
 ## Deploying the demo
 

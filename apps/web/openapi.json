@@ -1282,6 +1282,14 @@
             ],
             "title": "Error"
           },
+          "missing_pollers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Pollers",
+            "type": "array"
+          },
           "running": {
             "default": [],
             "items": {
@@ -1299,6 +1307,17 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "waiting_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Seconds"
           }
         },
         "title": "Progress",
@@ -1469,6 +1488,16 @@
             ],
             "title": "Llm Usage"
           },
+          "spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunSpend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stages": {
             "items": {
               "$ref": "#/components/schemas/StageInfo"
@@ -1496,6 +1525,48 @@
           "llm_usage"
         ],
         "title": "RunOut",
+        "type": "object"
+      },
+      "RunSpend": {
+        "properties": {
+          "by_purpose": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "By Purpose",
+            "type": "object"
+          },
+          "cached_stages": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Cached Stages",
+            "type": "array"
+          },
+          "cost_usd": {
+            "default": 0.0,
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "requests": {
+            "default": 0,
+            "title": "Requests",
+            "type": "integer"
+          },
+          "retry_cost_usd": {
+            "default": 0.0,
+            "title": "Retry Cost Usd",
+            "type": "number"
+          },
+          "unknown": {
+            "default": 0,
+            "title": "Unknown",
+            "type": "integer"
+          }
+        },
+        "title": "RunSpend",
         "type": "object"
       },
       "RunStatus": {
@@ -3176,6 +3247,16 @@
                 }
               ],
               "title": "Refresh"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cache_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Cache Only",
+              "type": "boolean"
             }
           }
         ],

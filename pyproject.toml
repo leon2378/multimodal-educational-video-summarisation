@@ -32,11 +32,6 @@ dev = [
 # Listed explicitly: apps/web (Next.js) will live next to apps/api and has no pyproject.
 members = ["apps/api", "evals", "ml/*", "packages/*"]
 
-[tool.uv]
-# rapidocr requires opencv-python, which needs GUI libraries the slim images don't have.
-# opencv-python-headless (a dependency of lecture-perception) provides the same cv2 module.
-override-dependencies = ["opencv-python ; sys_platform == 'never'"]
-
 # PyTorch with CUDA, for training the detector only (lecture-detector's train extra).
 [[tool.uv.index]]
 name = "pytorch-cu130"
@@ -50,6 +45,8 @@ url = "https://pypi.nvidia.com"
 explicit = true
 
 [tool.uv.sources]
+# CVE-2026-137940 is fixed upstream in #10641. Use this revision until Pillow 13.1.0 ships.
+pillow = { url = "https://github.com/python-pillow/Pillow/archive/b84e834402f600a61bfd386497a88cd73ddea0c1.tar.gz" }
 lecture-api = { workspace = true }
 lecture-bench = { workspace = true }
 lecture-core = { workspace = true }

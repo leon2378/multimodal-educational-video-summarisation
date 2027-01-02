@@ -152,8 +152,10 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
 ### Processing (Phase 2b)
 
 1. `POST /v1/lectures/{id}/process` records a `pipeline_runs` row and starts the
-   `ProcessLecture` workflow, with workflow id `process-{lecture_id}`. While a run is in progress,
-   asking again returns that run; a partial unique index keeps it to one running run per lecture.
+   `ProcessLecture` workflow, with workflow id `process-{run_id}`. The transaction stores the
+   exact request, including refresh revisions, link limits and the cache policy. A retry or the
+   API's background reconciler can recover an unacknowledged start with the same workflow ID.
+   Temporal rejects duplicate executions. A partial unique index keeps one active run per lecture.
 2. The workflow runs each stage as an activity on its queue: `cpu` (probe, audio, slides, OCR,
    timeline, notes assembly, embedding and indexing for search, saving), `asr-cache`
    (transcript lookup), `gpu` (speech recognition, one activity at a time with heartbeats)
@@ -163,14 +165,18 @@ every refetch. Colours are CSS variables in `globals.css`, one set per theme; a 
    timings can pass Temporal's 2 MB limit. Results and files live in the stage cache in object
    storage, so a retried activity, or a re-run with one prompt changed, reuses everything else.
 4. Once the notes finish, one transaction replaces the transcript, slides, timeline and
-   summaries and records processing usage. A completed `save` event enables study while indexing
+   summaries and records reference usage. A completed `save` event enables study while indexing
    continues. Search and Q&A require a ready lecture. A separate transaction marks it ready
    after indexing. Failure or a requested stop leaves a retryable failed run.
 5. `GET /v1/lectures/{id}/events` streams progress as server-sent events: the workflow's
-   `progress` query while it runs, then the stored run.
+   `progress` query while it runs, then the stored run. The API reports initial wait time and
+   missing queue pollers. Deletion claims the lecture before storage and search cleanup so
+   processing and multipart upload cannot race a retry.
 
 Results: `GET /v1/lectures/{id}/transcript`, `/slides` (with presigned image URLs), `/timeline`
-and `/notes`, plus `/runs` for each run's stage timings and LLM usage.
+and `/notes`, plus `/runs` for stage timings, full reference usage and actual run spend. Model
+operations have independent ledger entries. A completed call counts even if publication fails.
+Cached calls cost zero. An interrupted call without final usage is counted as unknown.
 
 The worker serving `gpu` also polls `asr-cache` automatically. Its dedicated lookup thread uses
 the configured transcriber's model ID and resolved parameters, the audio key and any ASR
@@ -234,9 +240,24 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
 3. Search (`SEARCH_MODE`) returns up to six segments by default. For one lecture, the API
    adds up to four distinct segments from that lecture's timeline. These include the lead-in
    to the top match and continuations of highly ranked segments. English cues about lecture
-   order can instead select opening, closing or transition passages. A comparison can use
-   two of the four slots for deeper search results. Timeline neighbours have a zero search
-   score. The budget fits whole passages in ranked order first, keeping
+   order can select opening, closing or transition passages. When a question
+   uniquely names a chapter topic and asks what follows, the API looks for the
+   next chapter's opening and a continuation of the named topic. It keeps the
+   best search result first and prioritises evidence on both sides of the transition
+   before fitting. For an introduction it looks for the new topic's motivation.
+   If exactly one chapter separates two named topics it samples that chapter.
+   Closing questions can require the final example or the introduction of the
+   last topic, which may be several passages earlier.
+   Otherwise the first continuation and the next chapter start take priority
+   over a second continuation. A comparison or a question about
+   initial bounds or values can use two of the four slots for deeper search results.
+   A slide change can cut off a comparison before the speaker finishes the
+   introductory phrase. The API keeps that segment and its continuation together.
+   For setup questions, the API checks the lead-in to both top results and
+   prioritises a unique initial bounds statement before fitting. For a question
+   about an interrupted run, it includes up to
+   three following passages to find the explanation. Timeline neighbours
+   have a zero search score. The budget fits whole passages in priority order, keeping
    at least three when available. Sources and citation checks use that same selection.
    The single-lecture prompt presents it in time order. The model sees each slide
    once per lecture, followed by references if it recurs. Sentences come from the lecture's
@@ -251,23 +272,113 @@ Code in `apps/api/src/lecture_api/routes/qa.py`, `packages/llm` (`qa`) and `pack
    find "the last topic": for that question it returned the introduction, which previews the
    whole lecture, and the answer cited its first seconds. Nor can six passages cover a whole
    lecture: "summarise the lecture" got detail on its opening and its wrap-up and bare titles
-   for the chapters between. The model is told:
-   - to use only the passages and outline;
-   - to cite the specific sentence that explains a point or transition, using the chapter
-     start as a fallback for order questions. Comparisons cite each side.
-   - to answer the whole lecture chapter by chapter from their summaries, in as many points as
-     the question asks for;
-   - to take a follow-up such as "summarise it" as being about what was just discussed;
-   - to say when the lecture doesn't cover the question (`prompts/qa/answer.v6.md`).
+   for the chapters between. The [single-lecture prompt](../prompts/qa/answer.v14.md)
+   gives the model these instructions.
+
+   - Use only the passages and outline. Say when the evidence cannot answer the question.
+   - Cite the sentence that explains each point or transition. Distinguish an
+     immediate example from the next topic. Cite both when supported and use the
+     chapter start if only the outline describes the transition.
+   - For an overview, cover every chapter in order using the requested number of points.
+     When asked how ideas fit together, explain how a later technique changes an earlier example.
+     A follow-up such as "summarise it" refers to the topic just discussed.
+   - Explain a supported action or reason even if the excerpts omit an incidental
+     speaker name. Questions about identity still require evidence.
+   - List distinct items before stating a total. Flag any inferred split as uncertain.
+   - Check initial assignments with the given input, then cite both the setup and result.
+   - State both sides of a comparison and cite the comparison and conclusion separately.
+
+   [Reading cues](../packages/llm/src/lecture_llm/qa_focus.py) follow the escaped
+   question. They point back to speech and chapters already in the prompt using
+   issued identifiers and counts. No lecture text is copied into instructions.
+   English cues cover enumerations, repeated numerical results, worked examples,
+   procedures and named transitions. A repeated word in a short list with one
+   fewer group than requested can signal a transcription error. The transcript
+   stays intact and the model must flag an inferred split as uncertain. Quoted
+   code in slide text keeps its literal quotation marks. The
+   [refusal check](../packages/llm/src/lecture_llm/qa_refusals.py) looks for a
+   complete explanation in the fitted passages. It can point to the matching
+   speech before generation and recover a standalone refusal from those same
+   lines. It handles equivalent computations, two print conditions with
+   matching code and speech, a single lookup cost comparison, and a stated
+   reason for interrupting a run with a matching input. Other
+   refusals stay uncited. Only a possible refusal with a supported alternative
+   needs buffering until the end of the reply.
+   [Procedural cues](../packages/llm/src/lecture_llm/qa_steps.py) point to an
+   initial assignment, both branches of a lookup, the return path of a transfer
+   or earlier names for the same procedure. They can look back up to four speech
+   lines over 16 seconds across a slide change. Further checks identify named rules,
+   prerequisites, early exits and repeated calls. [Navigation cues](../packages/llm/src/lecture_llm/qa_navigation.py)
+   distinguish an immediate example from a later topic and connect the motivating
+   problem to its solution. These cues guide the existing answer call. They cannot
+   guarantee that the model will include a particular step or cite its source.
 
    The model cites speech or chapter identifiers for a single lecture. The stream resolves
    these against the current answer's evidence, turning e.g. `[S3]` into the recorded time
-   before the app displays or stores it. Unknown identifiers remain plain text.
-5. Every `[mm:ss]` in the answer is checked: valid if it falls inside a retrieved segment or on a
-   chapter's start. The web app makes valid ones play the video and strikes the others through.
+   before the app displays or stores it. Unknown identifiers never create links.
+   A model can accidentally enclose a whole group of speech citations in backticks.
+   The resolver recovers a short single-backtick group at the end of a claim only
+   after prose, with at least two distinct issued speech IDs and no other content.
+   A single quoted speech ID after prose needs matching terms in its own line.
+   If the marker is one line late, the preceding sentence in that passage must
+   match the claim's closing words. For a mixed speech and slide label, only
+   the issued speech ID can supply a time. Literal introductions, expressions
+   and code fenced with backticks or tildes are preserved. The distinction
+   between citations and literal text is heuristic.
+   The resolver also buffers up to eight labels to catch a stray number or slide
+   label beside issued references at a punctuation or line boundary. After prose
+   or inline math, a leading number needs two issued references, or a comma and
+   a reference. A slide label needs one. Literal introductions are preserved.
+   After an issued citation, the resolver can also drop a stray identifier or
+   slide marker at a prose boundary. An isolated number needs a closing
+   prepositional phrase without a list cue. Ambiguous labels stay visible.
+   A singleton list can look like a footnote, so the prompt asks for backticks
+   around literal lists and code. Bare numbers never become links.
+
+   [Answer validation](../packages/llm/src/lecture_llm/qa_validation.py) checks a
+   few recognizable examples against the selected lecture evidence. It can
+   flag a miscounted transcription without guessing a missing word, align a
+   numeric Python command and its result with their own speech lines, check
+   a spelled string against a slide and a prefix plus slice, or correct an
+   exclusive stop in a simple positive-step slice. A misgrouped list requires
+   separate confirmation on the same slide before a different split is accepted.
+   A possible split supported by a sound-alike in the same passage remains
+   explicitly uncertain. [String checks](../packages/llm/src/lecture_llm/qa_strings.py)
+   verify a reversed string and the outputs of a two-branch membership test.
+   [Claim checks](../packages/llm/src/lecture_llm/qa_claims.py) can remove a stray
+   link next to a supported procedure, drop an unsupported comparison after a
+   complete list, and prefer explicit positions over a pointing demonstration.
+   They also check a formula against its named rule, successive numerical changes,
+   midpoint calculations and pass counts. For bisection they check the original
+   interval against the code and the input in the spoken example. For step size
+   they distinguish the spoken accuracy trade-off from a change in tolerance.
+   [Walkthrough checks](../packages/llm/src/lecture_llm/qa_completeness.py) can
+   restore an accumulator's initial value and return, distinguish a disk count
+   from a disk size, and link a nested-loop calculation to the worked example.
+   They also check parallel list positions, initial cache contents, the effect
+   of a swap, the stop condition of a shuffle and early exit in an ordered search.
+   Navigation checks can replace a chapter boundary with a spoken recap and
+   expand a bare chapter title when the immediate example and later rules are
+   present. No supplied code is executed.
+   These heuristics cannot establish support for arbitrary claims.
+
+   A matching ambiguous list also needs the complete answer. Other applicable
+   checks process a sentence or line at a time. This can delay the first visible
+   text to the end of a sentence, including the entire reply for a short answer.
+   A pending unit over 4,096 characters or a code fence switches the rest of the
+   stream to reference resolution alone. Questions without a matching check
+   stream as references resolve. Course answers bypass both steps. These checks
+   make no extra model call.
+5. A playable timestamp falls inside a retrieved segment or on a chapter's start,
+   allowing one second for rounding. At overlapping boundaries the API prefers
+   the matching speech line, then an exact chapter start, then the segment.
+   The web app makes valid times play the video and strikes the others through.
 6. The answer is saved with its sources, citations, model, tokens, time to first token and total
    time. If search or the model fails, the answer is saved with the reason, and the stream ends
-   with an error event instead of done.
+   with an error event instead of done. A timeout during rewriting or generation is
+   reported as a model timeout. A failure during retrieval is reported as a search
+   failure. If generation stops partway through, the saved answer keeps the text and
+   citations already emitted. Failed answers are excluded from follow-up history.
 
 Readers rate answers with thumbs up or down and an optional reason (`POST /v1/feedback`, one
 rating per answer), which Phase 4 turns into eval cases. Answers render through a small Markdown
@@ -295,7 +406,7 @@ lectures.
 - A time alone is ambiguous across lectures, so a course answer labels each lecture by its
   number in the course, as the course page lists them (by when they were added): L3 is the
   third. It shows each sentence as `[L3 12:34]` and cites the same way
-  (`prompts/qa/course-answer.v1.md`). The check maps the label back to the lecture's passages,
+  (`prompts/qa/course-answer.v2.md`). The check maps the label back to the lecture's passages,
   and each source carries its lecture's label and title, so the web app can open the right
   lecture at the cited moment (`/lectures/{id}?t=seconds`). When a label is missing, the
   streaming UI and API accept the time only if all matching passages identify one lecture.
@@ -311,7 +422,7 @@ it at 1:04, and a big-O question from Lecture 10, at 29:30.
 | Suite | Measures | Ground truth |
 |---|---|---|
 | retrieval | Recall@5, MRR@10, nDCG@10 per search mode | golden questions with answer spans |
-| answers | correctness and faithfulness (LLM judge, `prompts/evals/judge-answer.v3.md`, given what the answer model saw: the passages with their slides, and the outline), citations inside the passages and near the answer span, declining uncovered questions, latency, tokens | the same golden set, with three questions about the lecture as a whole (its order, and a summary) that the retrieval suite leaves out |
+| answers | correctness and faithfulness (LLM judge, `prompts/evals/judge-answer.v4.md`, given what the answer model saw: the passages with their slides, and the outline), citations inside the passages and near the answer span, declining uncovered questions, latency, tokens | the same golden set, with three questions about the lecture as a whole (its order, and a summary) that the retrieval suite leaves out |
 | asr | WER against the captions (`jiwer`), technical-term recall, real-time factor | the lecture's captions |
 | notes | concept citations against where the captions say the term; structural checks | the lecture's captions |
 | slides | word precision, recall and F1 | the slide PDF |
@@ -354,6 +465,11 @@ notes and summary grading separately.
   embedding 3); with the cache a run takes about 9 minutes, 15 s of it processing and 3 minutes
   the suites, mostly the answers suite's LLM calls. The rest is preparing the runner and
   starting the stack.
+- **Preflight**: the worker checks the restored cache before processing. A potentially paid
+  miss requires explicit permission. Cache-only processing rechecks entries at use time.
+  `lecture-process VIDEO.mp4 --preflight` checks local artifacts. For a running worker,
+  `python -m lecture_pipeline.preflight SHA256 --worker` checks object storage and embedding
+  settings. A hit requires matching provenance and the attached audio or slide files.
 - **The LLM** uses the `GEMINI_API_KEY` repository secret. Gemini generates answers and
   grades them for 39 questions. Rebuilding uncached slides or notes can add calls. Fork PRs
   lack the secret and skip this job. The [search benchmark](performance.md) calls only the
@@ -696,8 +812,14 @@ choices are [ADR 0010](adr/0010-on-demand-demo-on-google-cloud-and-modal.md).
 - OCR can interleave handwriting, tables and columns without clear bullet lists.
   Routing sends uncertain slides to the vision model. Word F1 ignores ordering, so
   inspect the layout when comparing reading order. Routing thresholds were set on one lecture.
-- Timestamp checks always run. Optional claim verification uses a second model pass over the
-  cited evidence. Its warnings still require human review.
+- Timestamp checks always run. With `QA_VERIFY_CLAIMS=true`, a completed answer with
+  matching citations gets a second model pass limited to 20 seconds. It sees only
+  speech lines at cited seconds in the matching passage, the slide when the first
+  line is cited, and cited chapters. Multiple lines can start in the same second.
+  A playable time with no matching marker, an invalid link or an uncited factual
+  reply triggers a warning without another call.
+  A recognized standalone refusal needs no citation. This check cannot tell whether
+  the model missed an answer present in the evidence. Review false refusals separately.
 - When word timestamps cover a speech window, the timeline splits it at changes of
   the visible slide using each word's midpoint. Incomplete timings fall back to the
   window midpoint. A lecturer can still start a topic before the matching slide appears,

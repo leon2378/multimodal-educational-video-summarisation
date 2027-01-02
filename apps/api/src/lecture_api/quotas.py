@@ -2,8 +2,8 @@
 
 Counted per UTC day from the usage ledger (`usage_events`), which records each lecture added,
 question asked and LLM bill as it happens: a user's questions and lectures, and the day's LLM
-spend, from each answer's tokens (priced by lecture_llm.pricing) and each processing run's
-recorded cost (written by the worker). Deleting a lecture or a conversation leaves the ledger
+spend from completed model operations. Interrupted or unpriced calls retain an unknown cost.
+Deleting a lecture or a conversation leaves the ledger
 alone, so it gives nothing back. A limit answers 429 with Retry-After. Lock each user through
 the ledger insert. The shared budget counts settled bills, so in-flight calls may exceed it.
 Admins and the local user have no limits

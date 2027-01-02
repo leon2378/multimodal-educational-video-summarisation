@@ -169,8 +169,12 @@ typecheck: ## Type-check with mypy
 	uv run mypy
 
 audit: ## Check locked dependencies for known vulnerabilities
-	@req=$$(mktemp) && \
-	uv export --locked --all-packages --all-extras --no-emit-workspace --format requirements-txt --output-file $$req -q && \
-	uv run pip-audit --disable-pip --requirement $$req; status=$$?; rm -f $$req; exit $$status
+	@set -e; dir=$$(mktemp -d); status=0; \
+	trap 'rm -f "$$dir/requirements.txt" "$$dir/pylock.toml"; rmdir "$$dir"' EXIT; \
+	uv export --locked --all-packages --all-extras --no-emit-workspace --format requirements-txt --output-file "$$dir/requirements.txt" -q; \
+	uv run --locked --isolated --only-group dev pip-audit --disable-pip --requirement "$$dir/requirements.txt" || status=$$?; \
+	uv export --locked --all-packages --all-extras --no-emit-workspace --format pylock.toml --output-file "$$dir/pylock.toml" -q; \
+	uv run --locked --isolated --only-group dev pip-audit --locked --strict --vulnerability-service osv "$$dir"; \
+	exit $$status
 
 check: lint typecheck test ## Lint, type-check and run the Python tests

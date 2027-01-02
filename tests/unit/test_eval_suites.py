@@ -1,6 +1,7 @@
 """The eval suites against a mocked API: captions, WER, concept citations, answer metrics and
 the gate."""
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -10,13 +11,18 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic_ai import capture_run_messages
+from pydantic_ai.exceptions import AgentRunError
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.models.test import TestModel
 
-from lecture_core.timeline import SlideReading
+from lecture_core.qa import Passage, Sentence
 from lecture_evals import corpus, review
 from lecture_evals.captions import count, normalise, occurrences, parse_srt, timed_words
-from lecture_evals.golden import GoldenLecture, GoldenQuestion
+from lecture_evals.golden import GoldenLecture, GoldenQuestion, GoldenSet
 from lecture_evals.runs import Bound, SuiteResult, failures, load_thresholds
 from lecture_evals.suites import answers, asr, notes, slides
+from lecture_llm.qa import fitted_evidence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LECTURE_ID = uuid.UUID("00000000-0000-4000-8000-00000000000b")
@@ -249,6 +255,11 @@ def test_blind_sheet_requires_all_grades_and_the_same_source() -> None:
     assert "judgement" not in sheet.model_dump_json()
     with pytest.raises(ValueError, match="Missing grade"):
         review.compare(report, "sha", sheet)
+    sheet.ratings[0].verdict = "wrong"
+    assert review.compare(report, "sha", sheet, verdict_only=True) == {
+        "graded": 1,
+        "verdict_agreement": 0.0,
+    }
     sheet.ratings[0].verdict = "partly"
     sheet.ratings[0].supported = True
     assert review.compare(report, "sha", sheet) == {
@@ -333,6 +344,11 @@ def test_answer_metrics() -> None:
     assert values["citations_on_target"] == pytest.approx(1 / 2)
     assert values["errors"] == 1
     assert values["first_token_p95_ms"] == 1000
+    assert values["generation_unknown"] == 6
+    assert values["grading_unknown"] == 5
+    assert "estimated_usd_generation" not in values
+    assert "estimated_usd_grading" not in values
+    assert "citations_issued" not in values
 
 
 def test_citations_on_target_need_to_be_near_the_answer() -> None:
@@ -347,26 +363,135 @@ def test_citations_on_target_need_to_be_near_the_answer() -> None:
     assert not answers.on_target(question, [far, invalid])
 
 
-def test_evidence_is_rebuilt_from_sources_and_escaped() -> None:
-    sources = [{"segment_id": "s004", "start_s": 60.0, "end_s": 90.0, "slide_title": "Loops"}]
-    transcript = [
-        {"start_s": 50.0, "text": "Before."},
-        {"start_s": 60.2, "text": "A <b>loop</b>."},
-        {"start_s": 95.0, "text": "After."},
+@pytest.mark.parametrize(("capture", "interrupted"), [(False, False), (True, False), (False, True)])
+def test_judge_sees_the_prompt_snapshot_and_counts_issued_markers(
+    tmp_path: Path, capture: bool, interrupted: bool
+) -> None:
+    question = GoldenQuestion.model_validate(
+        {"id": "q", "kind": "fact", "question": "?", "answer": "a", "spans": [["00:01", "00:03"]]}
+    )
+    golden = GoldenSet(lecture=LECTURE, questions=[question], status="reviewed")
+    snapshot = fitted_evidence(
+        [
+            Passage(
+                lecture_id=LECTURE_ID,
+                segment_id="s004",
+                start_s=1.1,
+                end_s=4.5,
+                chapter=None,
+                slide=None,
+                sentences=[Sentence(start_s=1.1, text="Private & raw")],
+            )
+        ],
+        outline=None,
+        revisions={str(LECTURE_ID): "revision"},
+    )
+    raw = ["A [S", "1] [00:03]"]
+    events = [
+        {"type": "start", "thread_id": "t"},
+        {"type": "sources", "sources": []},
+        {"type": "evidence", "evidence": snapshot.model_dump(mode="json")},
+        {"type": "delta", "text": "A [00:01] [00:03]"},
     ]
-    # The answer model saw the slide too, so a claim read off it is supported.
-    slide = SlideReading(
-        slide_id=3, title="Loops", text="for <i> in range", figure_description="", latex=[], code=""
+    if capture:
+        events.append({"type": "fixture", "raw_deltas": raw})
+    events.append(
+        {
+            "type": "done",
+            "answer": {
+                "content": "A [00:01] [00:03]",
+                "model": "answer",
+                "citations": [
+                    {"label": "[00:01]", "at_s": 1, "valid": True},
+                    {"label": "[00:03]", "at_s": 3, "valid": True},
+                ],
+                "usage": {"requests": 1, "input_tokens": 10, "output_tokens": 5},
+                "cost_usd": 0.01,
+            },
+        }
     )
 
-    evidence = answers.render_evidence(sources, transcript, {"s004": slide})
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        assert request.url.path == f"/v1/lectures/{LECTURE_ID}/ask"
+        assert request.headers["X-Lecture-Eval"] == ("fixture" if capture else "evidence")
+        return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in events))
 
-    assert '<passage time="01:00-01:30" slide="Loops">' in evidence
-    assert "<slide>\nTitle: Loops\nText: for &lt;i&gt; in range\n</slide>" in evidence
-    assert "[01:00] A &lt;b&gt;loop&lt;/b&gt;." in evidence
-    assert "Before" not in evidence
-    assert "After" not in evidence
-    assert "<slide>" not in answers.render_evidence(sources, transcript)
+    output = {
+        "declined": False,
+        "verdict": "correct",
+        "supported": True,
+        "unsupported": [],
+        "reason": "r",
+    }
+    judge = answers.Judge(TestModel(custom_output_args={} if interrupted else output))
+    judge.model_name = "google:gemini-3.5-flash-lite"
+    folder = tmp_path / "fixtures"
+    report_path = tmp_path / "report.json"
+    with (
+        asyncio.Runner(),
+        httpx.Client(base_url="http://api", transport=httpx.MockTransport(respond)) as client,
+        capture_run_messages() as messages,
+    ):
+        if interrupted:
+            with pytest.raises(AgentRunError):
+                answers.evaluate(
+                    client, golden, judge, lecture_id=LECTURE_ID, report_path=report_path
+                )
+            partial = answers.AnswersReport.model_validate_json(report_path.read_bytes())
+            values = answers.metrics(partial)
+            assert values["estimated_usd_generation"] == 0.01
+            assert values["grading_unknown"] == 1
+            assert values["grading_requests"] >= 1
+            assert values["estimated_usd_grading"] > 0
+            return
+        report = answers.evaluate(
+            client, golden, judge, lecture_id=LECTURE_ID, fixtures_dir=folder if capture else None
+        )
+    assert isinstance(messages[0], ModelRequest)
+    prompt = messages[0].parts[0]
+    assert isinstance(prompt, UserPromptPart)
+    assert snapshot.blocks[0] in prompt.content
+    assert report.dataset_status == "reviewed"
+    result = report.results[0]
+    assert result.evidence_sha256 == hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
+    assert result.revisions == snapshot.revisions
+    assert "Private" not in report.model_dump_json()
+    assert "raw_deltas" not in report.model_dump_json()
+    assert [c.issued for c in result.citations] == [True, False]
+    assert result.judge_usage
+    assert result.judge_usage.requests == 1
+    assert result.judge_cost_usd is not None
+    values = answers.metrics(report)
+    assert values["citations_valid"] == 1
+    assert values["citations_issued"] == 0.5
+    assert values["estimated_usd_generation"] == 0.01
+    assert values["estimated_usd_grading"] == result.judge_cost_usd
+    assert values["generation_unknown"] == values["grading_unknown"] == 0
+    if capture:
+        (path,) = folder.glob("*.json")
+        fixture = answers.AnswerFixture.model_validate_json(path.read_bytes())
+        assert fixture.evidence == snapshot
+        assert fixture.raw_deltas == raw
+    else:
+        assert not folder.exists()
+
+
+def test_missing_evidence_fails_before_calling_the_judge() -> None:
+    question = GoldenQuestion.model_validate(
+        {"id": "q", "kind": "fact", "question": "?", "answer": "a", "spans": [["00:01", "00:03"]]}
+    )
+    golden = GoldenSet(lecture=LECTURE, questions=[question], status="reviewed")
+    model = TestModel()
+    response = httpx.Response(200, text='data: {"type":"done","answer":{"content":"a"}}\n\n')
+    transport = httpx.MockTransport(lambda _: response)
+    with (
+        httpx.Client(base_url="http://api", transport=transport) as client,
+        pytest.raises(LookupError, match="fitted evidence"),
+    ):
+        answers.evaluate(client, golden, answers.Judge(model), lecture_id=LECTURE_ID)
+    assert model.last_model_request_parameters is None
 
 
 def test_the_gate() -> None:

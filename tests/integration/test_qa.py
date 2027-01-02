@@ -7,6 +7,7 @@ passage.
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from lecture_core.db import create_engine, create_sessionmaker
 from lecture_core.models import TimelineSegmentRow
 from lecture_core.settings import Settings
+from lecture_llm.qa import FittedEvidence
 from tests.integration.helpers import ask as ask_at
 from tests.integration.helpers import upload_lecture
 from tests.unit.fakes import FakeQA
@@ -79,6 +81,138 @@ def test_ask_adds_neighbours_from_the_same_lecture(
     # The fake model cites the first sentence, now in the preceding passage.
     citation = answer["citations"][0]
     assert (citation["valid"], citation["segment_id"], citation["at_s"]) == (True, "s001", 2)
+    assert not any(event["type"] in {"fixture", "evidence"} for event in events)
+    evaluated = ask_at(
+        client, f"/v1/lectures/{processed_lecture}/ask", "big O notation", evaluation="evidence"
+    )
+    snapshot = FittedEvidence.model_validate(evaluated[2]["evidence"])
+    assert [p.segment_id for p in snapshot.passages] == ["s001", "s002", "s003"]
+    assert snapshot.selection == ["context", "ranked", "context"]
+    assert "\n\n".join(snapshot.blocks) in fake_qa.prompts[-1]
+    assert snapshot.refs is not None
+    assert snapshot.refs["S1"] == "00:02"
+    assert (
+        snapshot.revisions[processed_lecture]
+        == client.get(f"/v1/lectures/{processed_lecture}/notes").json()["run_id"]
+    )
+    assert not any(event["type"] == "fixture" for event in evaluated)
+
+
+def test_stream_and_saved_answer_drop_stray_numbers_beside_citations(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(_messages: object, _info: object) -> AsyncIterator[str]:
+        yield "The lecture covers memoisation and growth [1"
+        yield "] [S"
+        yield "1] [S2]. Big O describes growth [S2] [8"
+        yield "6]. Already calculated [7],"
+        yield " [S2]. Keep items[1] and `values[86]`."
+
+    # Searching for the middle passage puts its memoisation lead-in first in the prompt.
+    monkeypatch.setattr(processing_settings, "qa_passages", 1)
+    monkeypatch.setattr(fake_qa.model, "stream_function", reply)
+    events = ask(processing_client, processed_lecture, "big O notation")
+
+    assert events[-1]["type"] == "done"
+    expected = (
+        "The lecture covers memoisation and growth [00:02] [00:06]. "
+        "Big O describes growth [00:06]. Already calculated [00:06]. "
+        "Keep items[1] and `values[86]`."
+    )
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == expected
+    answer = events[-1]["answer"]
+    assert answer["content"] == expected
+    assert [(c["label"], c["segment_id"], c["valid"]) for c in answer["citations"]] == [
+        ("[00:02]", "s001", True),
+        ("[00:06]", "s002", True),
+    ]
+    thread = processing_client.get(f"/v1/threads/{events[0]['thread_id']}").json()
+    saved = thread["messages"][-1]
+    assert saved["content"] == expected
+    assert saved["citations"] == answer["citations"]
+    captured = ask_at(
+        processing_client,
+        f"/v1/lectures/{processed_lecture}/ask",
+        "big O notation",
+        evaluation="fixture",
+    )
+    assert captured[-2]["type"] == "fixture"
+    assert "[1] [S1]" in "".join(captured[-2]["raw_deltas"])
+    assert captured[-1]["answer"]["content"] == expected
+    assert "raw_deltas" not in captured[-1]["answer"]
+
+
+def test_quoted_evidence_for_one_claim_is_playable_in_the_stream_and_saved_thread(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(_messages: object, _info: object) -> AsyncIterator[str]:
+        yield "The first two topics are related `"
+        yield "[S1] [S"
+        yield "2]`"
+        yield ". Keep `a[S1]` literal. Growth comes second [S2]."
+
+    monkeypatch.setattr(processing_settings, "qa_passages", 1)
+    monkeypatch.setattr(fake_qa.model, "stream_function", reply)
+    events = ask(processing_client, processed_lecture, "big O notation")
+    expected = (
+        "The first two topics are related [00:02] [00:06]. "
+        "Keep `a[S1]` literal. Growth comes second [00:06]."
+    )
+    assert events[-1]["type"] == "done"
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == expected
+    answer = events[-1]["answer"]
+    assert answer["content"] == expected
+    assert [(c["label"], c["segment_id"], c["valid"]) for c in answer["citations"]] == [
+        ("[00:02]", "s001", True),
+        ("[00:06]", "s002", True),
+    ]
+    saved = processing_client.get(f"/v1/threads/{events[0]['thread_id']}").json()["messages"][-1]
+    assert saved["content"] == expected
+    assert saved["citations"] == answer["citations"]
+
+
+def test_verification_preserves_refusal_and_saves_only_the_streamed_warning(
+    processing_client: TestClient,
+    processed_lecture: str,
+    processing_settings: Settings,
+    fake_qa: FakeQA,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(processing_settings, "qa_verify_claims", True)
+    refusal = "I couldn't find anything about that in this lecture."
+    replies = iter((refusal, "Caching is free.", "Caching is free [S1]."))
+
+    async def reply(_messages: object, _info: object) -> AsyncIterator[str]:
+        for char in next(replies):
+            yield char
+
+    monkeypatch.setattr(fake_qa.model, "stream_function", reply)
+    # All three queries retrieve evidence. Only a cited answer calls the fake verifier,
+    # which returns UNSUPPORTED. A factual reply without links still needs a warning.
+    for requests, warning in ((1, False), (1, True), (2, True)):
+        events = ask(processing_client, processed_lecture, "Does memoisation cost nothing?")
+        assert events[1]["sources"]
+        assert events[-1]["type"] == "done"
+        answer = events[-1]["answer"]
+        text = "".join(e["text"] for e in events if e["type"] == "delta")
+        assert text == answer["content"]
+        assert text.count("**Check the sources.**") == int(warning)
+        if not warning:
+            assert text == refusal
+        assert answer["usage"]["requests"] == requests
+        thread = processing_client.get(f"/v1/threads/{events[0]['thread_id']}").json()
+        saved = thread["messages"][-1]
+        assert saved["content"] == text
+        assert saved["citations"] == answer["citations"]
+        assert saved["usage"] == answer["usage"]
 
 
 def test_ask_follow_up_and_rate(

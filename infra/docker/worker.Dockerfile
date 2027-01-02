@@ -18,6 +18,11 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 
+# Pillow's pinned upstream fix is a source archive. Keep its build tools out of the runtime.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libc6-dev libjpeg62-turbo-dev zlib1g-dev libfreetype-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # uv needs every workspace member's pyproject.toml to resolve the lockfile, even unused ones.
 COPY pyproject.toml uv.lock .python-version ./
 COPY apps/api/pyproject.toml apps/api/
@@ -40,6 +45,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 FROM python:3.12-slim AS runtime
 # Debian's security fixes reach the base image only when it's rebuilt; this takes any newer ones.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes \
+    && apt-get install -y --no-install-recommends libjpeg62-turbo zlib1g libfreetype6 \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 app
 WORKDIR /app
