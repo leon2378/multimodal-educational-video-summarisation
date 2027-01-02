@@ -97,14 +97,17 @@ def _article(question: str, passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
-def _printed_article(question: str, passages: Sequence[Passage]) -> Check | None:
-    """Use the demonstrated membership test for individual printed letters."""
+def printed_output_check(question: str, passages: Sequence[Passage]) -> Check | None:
+    """Check a printed line against the membership test and the demonstrated input."""
     words = re.findall(r"\b[A-Z]{2,64}\b", question)
-    if len(words) != 1:
+    if len(words) != 1 or not re.search(
+        r"\b(?:print\w*|program|output|cheer\w*)\b", question, re.I
+    ):
         return None
-    word = words[0]
+    word: str = words[0]
     examples = set()
     anchors = set()
+    repeats = set()
     for p in passages:
         if not p.slide or not (branches := _ARTICLE_BRANCHES.search(_slide(p))):
             continue
@@ -117,15 +120,25 @@ def _printed_article(question: str, passages: Sequence[Passage]) -> Check | None
             for line in p.sentences:
                 if re.search(rf"\b{re.escape(prefix)} an? [a-z]\b", line.text, re.I):
                     anchors.add(_link(line))
+                if re.search(r"""print\(\w+,\s*['"]!!!['"]\)""", slide) and re.search(
+                    rf"\bprint\b.*\btimes\b.*\b{word}\b", line.text, re.I
+                ):
+                    repeats.add(_link(line))
     if len(examples) != 1 or not anchors:
         return None
     prefix, letters = examples.pop()
     output = re.compile(
-        rf"(?P<start>\s*(?:[-*+] )?`{re.escape(prefix)} )an? "
-        rf"(?P<letter>[A-Za-z])! (?P=letter)` (?P<at>{TIME})[.]?"
+        rf'(?P<start>\s*(?:[-*+] )?(?P<quote>[`"]){re.escape(prefix)} )an? '
+        rf"(?P<letter>[A-Za-z])! (?P=letter)(?P=quote) (?P<at>{TIME})[.]?\s*"
+    )
+    repeated = re.compile(
+        rf'\s*(?:[-*+] )?Printed the word "(?P<word>{word.lower()})" followed by '
+        rf'`"!!!"` \w+ times (?P<at>{TIME})(?: {TIME})*\.?\s*'
     )
 
     def correct(text: str) -> str:
+        if (repeat := repeated.fullmatch(text)) and repeat["at"] in repeats:
+            return text[: repeat.start("word")] + word + text[repeat.end("word") :]
         match = output.fullmatch(text)
         if not match or match["letter"] not in word or match["at"] not in anchors:
             return text
@@ -205,7 +218,6 @@ def string_checks(question: str, passages: Sequence[Passage]) -> list[Check]:
     checks = (
         _reverse(question, passages),
         _article(question, passages),
-        _printed_article(question, passages),
         _index_example(question, passages),
         _lookup_result(question, passages),
     )

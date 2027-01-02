@@ -151,6 +151,25 @@ class Spelling:
         )
 
 
+def rebinding_on_slide(question: str, slide: str, word: str) -> bool:
+    """A displayed assignment can corroborate a spelling without a separate output line."""
+    expression = re.search(r"""['"]([A-Za-z]+)['"]\s*\+\s*(\w+)\[(\d{1,2}):\]""", question)
+    operands = _LITERAL.findall(question)
+    if not expression or len(operands) != 2 or operands[0] != expression[1]:
+        return False
+    prefix, name, start = expression.groups()
+    original = operands[1]
+    if prefix + original[int(start) :] != word:
+        return False
+    # Match the same input and suffix on the same slide. Never evaluate arbitrary code.
+    setup = rf"""(?m)^\s*{name}\s*=\s*['"]{original}['"]\s*$"""
+    update = (
+        rf"""(?m)^\s*{name}\s*=\s*['"]{prefix}['"]\s*\+\s*"""
+        rf"""{name}\[{start}:(?:len\({name}\))?\]\s*$"""
+    )
+    return bool(re.search(setup, slide) and re.search(update, slide))
+
+
 def _code(question: str, passages: Sequence[Passage], blocks: list[_Block]) -> str | Spelling:
     shell = SHELL.search(question)
     operands = _LITERAL.findall(question.lower())
@@ -173,7 +192,10 @@ def _code(question: str, passages: Sequence[Passage], blocks: list[_Block]) -> s
             continue
         for ref, text in block:
             spelling = _SPELLING.search(text)
-            if spelling and (word := re.sub(r",\s*", "", spelling[1]).lower()) in literals:
+            if not spelling:
+                continue
+            word = re.sub(r",\s*", "", spelling[1]).lower()
+            if word in literals or rebinding_on_slide(question, slide, word):
                 return Spelling(ref, word)
     return ""
 
@@ -280,6 +302,21 @@ _CONTRASTS = (
         r"\btoo low\b.*\bset the low\b",
         "Trace both boundary assignments and then the new midpoint inside the loop. "
         "Cite the updates separately from the initial interval.",
+    ),
+    (
+        r"\b(?:test|check)\w*\b.*\bdictionary\b",
+        r"\breturns? false\b",
+        "Include the result for a missing key and cite the test separately.",
+    ),
+    (
+        r"\b(?:tie|tied)\b.*\b(?:count|frequency)\b",
+        r"\breturn a tuple\b.*\bwords\b",
+        "Include all ties and both parts of the returned value.",
+    ),
+    (
+        r"\b(?:delete|remove)\w*\b.*\b(?:frequency|threshold)\b",
+        r"\bflag to true\b.*\breturn the result\b",
+        "Explain how removing the group reveals the next count and when the loop stops.",
     ),
     (
         r"\b(?:find|look up)\b.*\bdefinition\b",

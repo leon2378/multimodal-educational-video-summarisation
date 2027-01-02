@@ -52,6 +52,18 @@ def _accumulator(question: str, passages: Sequence[Passage]) -> Check | None:
     if len(starts) != 1 or len(returns) != 1:
         return None
     initial, result = starts.pop(), returns.pop()
+    previews = {
+        _link(s)
+        for p in passages
+        if _slide(p) not in bodies
+        for s in p.sentences
+        if re.search(r"\biterative algorithms\b", s.text, re.I)
+    }
+    assignment = re.compile(
+        rf"\binitiali[sz]es? `?{total}`? (?:to|at) `?{start}`? {re.escape(initial)} "
+        rf"(?P<preview>{TIME})(?= `{total} *= *{start}`)",
+        re.I,
+    )
     # Match the short form of a trace. Keep any other explanation or code intact.
     link = re.escape(result)
     update = re.compile(
@@ -66,6 +78,10 @@ def _accumulator(question: str, passages: Sequence[Passage]) -> Check | None:
 
     def complete(text: str) -> str:
         nonlocal previous, seen_setup, added_return
+        # An introductory remark about iteration does not support the
+        # initialization. Retain the link to the spoken assignment.
+        if (match := assignment.search(text)) and match["preview"] in previews:
+            text = text[: match.start("preview") - 1] + text[match.end("preview") :]
         if added_return and re.fullmatch(
             rf"(?:It|The function) returns (?:the )?`?{total}`?(?: when the loop ends)? {link}\.",
             text.strip(),
@@ -89,6 +105,42 @@ def _accumulator(question: str, passages: Sequence[Passage]) -> Check | None:
         seen_setup = True
         added_return = True
         return f"It starts `{total}` at `{start}` {initial}. {text} {ending}"
+
+    return complete
+
+
+def _record_search(passages: Sequence[Passage]) -> Check | None:
+    """Recover the purpose of the search from the same example as the collection."""
+    examples = set()
+    for p in passages:
+        for i, (records, purpose) in enumerate(pairwise(p.sentences)):
+            if not re.search(r"\b(?:data )?records of students\b", records.text, re.I):
+                continue
+            if not re.search(
+                r"\bfind a particular student\b.*\brecord\b.*\bexam\b", purpose.text, re.I
+            ):
+                continue
+            if purpose.start_s - records.start_s > 12 or _disputed(records.text + purpose.text):
+                continue
+            if any(
+                records.start_s - line.start_s <= 10
+                and re.search(r"\bcollection is explicit\b", line.text, re.I)
+                and not _disputed(line.text)
+                for line in p.sentences[max(0, i - 2) : i]
+            ):
+                examples.add((_link(records), _link(purpose)))
+    if len(examples) != 1:
+        return None
+    collection, purpose_at = examples.pop()
+    claim = re.compile(rf"(?:Data )?records of students {re.escape(collection)}\.?", re.I)
+
+    def complete(text: str) -> str:
+        if claim.fullmatch(text):
+            return (
+                f"The lecturer searches the student records {collection} "
+                f"for a particular student to enter their exam grade {purpose_at}."
+            )
+        return text
 
     return complete
 
@@ -384,6 +436,15 @@ def _next_guess(passages: Sequence[Passage]) -> Check | None:
         ):
             return text
         links = set(re.findall(TIME, text))
+        # When both steps are already cited, the extra link to the first
+        # calculation is unnecessary. The updated interval has its own code.
+        if {step_at, midpoint_at} <= links:
+            return re.sub(
+                rf"({formula.pattern} {re.escape(step_at)} {re.escape(midpoint_at)}) "
+                rf"{TIME}(?=\.?$)",
+                r"\1",
+                text,
+            )
         if not links & setup_links or links & {low_at, high_at}:
             return text
         # Keep any extra claims, including a model's explanation of either branch.
@@ -477,6 +538,45 @@ def _stopping_bound(passages: Sequence[Passage]) -> Check | None:
     return correct
 
 
+def _key_test(question: str, passages: Sequence[Passage]) -> Check | None:
+    """Use the lecturer's missing-key outcome without assuming this key is absent."""
+    expression = re.search(r"""['"](\w+)['"] in (\w+)""", question)
+    if not expression:
+        return None
+    key, name = expression.groups()
+    examples = set()
+    for p in passages:
+        for first, test, absent in zip(p.sentences, p.sentences[1:], p.sentences[2:], strict=False):
+            if (
+                absent.start_s - first.start_s <= 20
+                and re.search(rf"\blabel in {re.escape(name)}\b", first.text, re.I)
+                and re.search(r"\b(?:labels|keys)\b.*\bdictionary\b", test.text, re.I)
+                and re.fullmatch(
+                    r"(?:And )?if (?:it['\u2019]s|it is) not, (?:it )?returns false\.?",
+                    absent.text,
+                    re.I,
+                )
+                and not _disputed(first.text + " " + test.text)
+            ):
+                examples.add((_link(test), _link(absent)))
+    if len(examples) != 1:
+        return None
+    test_at, absent_at = examples.pop()
+
+    def complete(text: str) -> str:
+        if (
+            test_at in text
+            and re.search(rf"\b{re.escape(key)}\b", text)
+            and re.search(r"\b(?:key|label)s?\b", text, re.I)
+            and not re.search(r"\b(?:false|absent|missing|return\w*)\b", text, re.I)
+        ):
+            result = f"If the key is absent, it returns `False` {absent_at}."
+            return f"{text.removesuffix('.')}. {result}"
+        return text
+
+    return complete
+
+
 def _frequency_update(passages: Sequence[Passage]) -> Check | None:
     """The first count is a slide-only value. Keep its link on the same example."""
     examples = set()
@@ -495,6 +595,47 @@ def _frequency_update(passages: Sequence[Passage]) -> Check | None:
         re.I,
     )
     return lambda text: value.sub(rf"\g<value> {slide}", text)
+
+
+def _tied_counts(passages: Sequence[Passage]) -> Check | None:
+    """A tie preserves all matching words and the maximum in one return value."""
+    examples = set()
+    for p in passages:
+        code = re.sub(r"\s+", "", _slide(p))
+        if not re.search(
+            r"(\w+)=max\(\w+\).*if\w+\[\w+\]==\1:(\w+)\.append\(\w+\)return\(\2,\1\)",
+            code,
+        ):
+            continue
+        for i, add in enumerate(p.sentences):
+            if not re.search(r"\bequal to\b.*\badd\b.*\bwords\b", add.text, re.I):
+                continue
+            for result in p.sentences[i + 1 : i + 3]:
+                if (
+                    result.start_s - add.start_s <= 20
+                    and re.search(
+                        r"\breturn a tuple\b.*\bwords\b.*\bhow often\b", result.text, re.I
+                    )
+                    and not _disputed(add.text + " " + result.text)
+                ):
+                    examples.add((_link(add), _link(result)))
+    if len(examples) != 1:
+        return None
+    collect, returned = examples.pop()
+
+    def complete(text: str) -> str:
+        if (
+            collect in text
+            and re.search(r"\b(?:append|collect)\w*\b.*\bwords?\b", text, re.I)
+            and not re.search(r"\b(?:tuple|return\w*)\b", text, re.I)
+        ):
+            return (
+                f"{text.removesuffix('.')}. It returns the list of tied words and their "
+                f"common count as a tuple {returned}."
+            )
+        return text
+
+    return complete
 
 
 def _threshold(passages: Sequence[Passage]) -> Check | None:
@@ -566,7 +707,7 @@ def _search_cases(passages: Sequence[Passage]) -> Check | None:
 
 def _search(passages: Sequence[Passage]) -> Check | None:
     """For an ordered list, a missing target can still trigger an early exit."""
-    evidence = set()
+    evidence: dict[str, str] = {}
     for p in passages:
         if not re.search(r"if \w+\[\w+\] *> *\w+ *:\s*return False\b", _slide(p)):
             continue
@@ -584,27 +725,33 @@ def _search(passages: Sequence[Passage]) -> Check | None:
                 if j + 1 < len(p.sentences) and p.sentences[j + 1].start_s - first.start_s <= 12:
                     phrase += " " + p.sentences[j + 1].text
                 if not _disputed(phrase) and re.search(r"\b(?:entire|whole) list\b", phrase, re.I):
-                    evidence.add((_link(line), _link(first)))
+                    # The lecturer may repeat the exit condition immediately
+                    # before giving the worst case. Prefer the closest one.
+                    evidence[_link(first)] = _link(line)
     if len(evidence) != 1:
         return None
-    stop, scan = evidence.pop()
+    scan, stop = evidence.popitem()
     missing = re.compile(
         r"\bbecause the (?:element|target) is (?:absent|not there)(?= \[\d+:\d\d)", re.I
     )
     alternative = re.compile(
         rf"\b(?:if|when) the (?:target|element|item) is (?:not present|absent) or (?:is )?"
         rf"(?:(?P<end>at the end(?: of the list)?)|(?:larger|greater|bigger) than "
-        rf"(?:all (?:elements|items)|every (?:element|item)))"
-        rf"(?: {re.escape(stop)})?(?=(?:, meaning [^.\n\[]+)? "
-        rf"{re.escape(scan)}(?:[.!?]|$| {TIME}))",
+        rf"(?:all (?:elements|items)|every (?:element|item)|(?:elements|items) in the list))"
+        rf"(?: {re.escape(stop)})?(?=(?:, meaning [^.\n\[]+|"
+        rf", you still have to go through the entire list in the worst case)? "
+        rf"(?P<stop_after>{re.escape(stop)} )?"
+        rf"{re.escape(scan)}(?:[.,!?]|$| {TIME}))",
         re.I,
     )
 
     def correct(text: str) -> str:
         # The previous sentence may name the sorted list, leaving just its
         # early exit condition in the sentence describing the worst case.
-        if scan not in text or not re.search(
-            r"\bworst.case\b.*\b(?:(?:entire|whole) list|all (?:items|elements))\b", text, re.I
+        if (
+            scan not in text
+            or not re.search(r"\bworst.case\b", text, re.I)
+            or not re.search(r"\b(?:(?:entire|whole) list|all (?:items|elements))\b", text, re.I)
         ):
             return text
         if not re.search(
@@ -619,7 +766,9 @@ def _search(passages: Sequence[Passage]) -> Check | None:
                 condition = (
                     f"when the target is at the end or is absent and larger than every item {stop}"
                 )
-            return alternative.sub(condition, text)
+            if match["stop_after"]:
+                condition = condition.removesuffix(f" {stop}")
+            return text[: match.start()] + condition + text[match.end() :]
         if not re.search(r"\b(?:larger|greater|bigger|exceeds?)\b", text, re.I):
             return missing.sub(condition, text)
         return text
@@ -1002,7 +1151,8 @@ def _loop_confirmation(passages: Sequence[Passage]) -> Check | None:
         return None
     cause_at, confirmation_at = confirmations.pop()
     claim = re.compile(
-        rf"\b(?:(?:pressed|hit) Ctrl\+C because (?:they|she|he) suspected|felt like) "
+        rf"\b(?:(?:pressed|hit) Ctrl\+C because (?:they|she|he) suspected|felt like|"
+        rf"because of a feeling that) "
         rf"an infinite loop(?: had been entered)? {re.escape(cause_at)}\.$",
         re.I,
     )
@@ -1094,10 +1244,16 @@ def completeness_checks(question: str, passages: Sequence[Passage]) -> list[Chec
         check = _nested(passages)
     elif asks_for_cases(question) and re.search(r"\blist\b", question, re.I):
         check = _search_cases(passages)
+    elif re.search(r"\bsearch\w*\b.*\bexplicit collection\b", question, re.I):
+        check = _record_search(passages)
     elif re.search(r"\b(?:remove|delete)\w*\b.*\b(?:frequency|threshold)\b", question, re.I):
         check = _threshold(passages)
     elif re.search(r"\bword frequenc\w*\b.*\bdictionary\b", question, re.I):
         check = _frequency_update(passages)
+    elif re.search(r"\b(?:tie|tied)\b.*\b(?:count|frequency)\b", question, re.I):
+        check = _tied_counts(passages)
+    elif re.search(r"\b(?:test|check)\w*\b.*\bdictionary\b", question, re.I):
+        check = _key_test(question, passages)
     elif re.search(r"\bguessing game\b.*\b(?:higher|lower)\b", question, re.I):
         check = _guessing_game(passages)
     elif re.search(r"\bbisection\b.*\bguess\b.*\b(?:too low|too high)\b", question, re.I):

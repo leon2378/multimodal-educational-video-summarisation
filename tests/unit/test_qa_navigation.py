@@ -48,6 +48,26 @@ def test_overview_converts_quoted_chapter_labels_beside_matching_headings() -> N
     )
 
 
+def test_whole_lecture_overview_includes_the_closing_example_and_earlier_limit() -> None:
+    q = "Can you summarise the entire lecture?"
+    outline = _outline("Strings", "Approximate solutions", "Bisection search")
+    assert context_ids(q, ["0"], _TIMELINE, outline) == ["14", "13", "7", "8"]
+    p = _excerpt(145, "We skip over the epsilon difference.")
+    end = _excerpt(255, "The method fails because the root is outside the boundary.")
+    reply = (
+        "- Strings [C1].\n"
+        "- Approximate solutions use epsilon and can run into infinite loops [C2].\n"
+        "- Bisection search works by halving the interval [C3]."
+    )
+    fixed = _answer(q, reply, p, end, outline=outline)
+    assert "miss the tolerance window [02:25]" in fixed
+    assert "must contain the root [04:15]" in fixed
+    assert "tolerance window" not in _answer(q, reply, p, outline=outline)
+    assert "must contain" not in _answer(q, reply, end, outline=outline)
+    assert "must contain" not in _answer("Summarise the lecture", reply, p, end, outline=outline)
+    assert _answer(q, fixed, p, end, outline=outline) == fixed
+
+
 def test_connect_earlier_example_and_method_in_a_complete_overview() -> None:
     q = "What are the main ideas of the lecture and how do they fit together?"
     outline = _outline("Recursive paths", "Dictionaries", "Applications")

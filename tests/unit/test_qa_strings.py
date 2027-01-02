@@ -71,6 +71,31 @@ def test_rebinding_removes_an_alternative_spoken_spelling() -> None:
     assert "/ sails" in _answer(question, reply, unspelled)
 
 
+def test_rebinding_can_use_the_assignment_when_the_slide_omits_the_result() -> None:
+    question = "What happens to the binding of s when evaluating s = 'y' + s[1:] from 'hello'?"
+    slide = "s = \"hello\"\ns = 'y'+s[1:len(s)]"
+    spoken = (
+        "Start at position 1, which is e, l, l, o.",
+        "So this makes y, e, l, l, o.",
+        "Break the bond with the original object.",
+        "Bind my string variable s to the new object, yellow.",
+        "Strings are immutable.",
+    )
+    reply = (
+        "Python breaks the bond with the original object `hello` and binds "
+        "the string variable `s` to the new object `yellow` [S3] [S4]."
+    )
+    p = _excerpt(40, *spoken, slide=slide)
+    fixed = _answer(question, reply, p)
+    assert "`yello` [00:41] [00:42] [00:43]" in fixed
+    assert "`ello` [00:40]" in fixed
+    assert "original `hello` stays unchanged [00:44]" in fixed
+    for other in (slide.replace("[1:", "[2:"), slide.replace("s =", "t ="), 's = "hello"'):
+        assert "`yellow`" in _answer(question, reply, _excerpt(40, *spoken, slide=other))
+    assert "`yellow`" in _answer(question, reply.replace("S4", "S2"), p)
+    assert "`yellow`" in _answer(question, reply.replace("binds", "never binds"), p)
+
+
 _QUESTION = "How does the program choose 'a' or 'an' before each letter?"
 _ARTICLE = _excerpt(
     12,
@@ -106,6 +131,30 @@ def test_printed_articles_follow_the_letter_set_across_inline_exclamation_marks(
     assert "a S!" in _answer(q.replace("BARS", "CARS"), reply, p)
     other = _excerpt(40, "Give me a B, B.", slide=slide.replace("ARS", "AS", 1))
     assert "a S!" in _answer(q, reply, p, other)
+
+
+def test_quoted_console_output_needs_both_the_print_code_and_the_cited_run() -> None:
+    q = "What does the cheerleader program print for BARS?"
+    code = (
+        'letters = "ARS"\nEnter a word: BARS\nif ch in letters:\n'
+        'print("Give me an " + ch + "! " + ch)\nelse:\nprint("Give me a " + ch + "! " + ch)\n'
+        'print(word, "!!!")'
+    )
+    lines = ("Give me a B, B, give me an A, A.", "It will print it six times for bars.")
+    p = _excerpt(12, *lines, slide=code)
+    reply = '- "Give me a S! S" [S1]\n- Printed the word "bars" followed by `"!!!"` six times [S2].'
+    fixed = _answer(q, reply, p)
+    assert fixed == (
+        '- "Give me an S! S" [00:12]\n'
+        '- Printed the word "BARS" followed by `"!!!"` six times [00:13].'
+    )
+    assert _answer(q, fixed, p) == fixed
+    assert '"Give me a S! S"' in _answer(q, reply.replace("S1", "S2"), p)
+    assert '"bars"' in _answer(q, reply.replace("S2", "S1"), p)
+    assert '"bars"' in _answer(q, reply, _excerpt(12, *lines, slide=code.split("print(word")[0]))
+    assert '"Give me a S! S"' in _answer(q, "The lecturer says " + reply, p)
+    assert '"Give me a S! S"' in _answer(q, reply.replace("- ", "- Never print ", 1), p)
+    assert '"Give me a S! S"' in _answer("What did the lecturer say about BARS?", reply, p)
 
 
 def test_keep_quotations_and_other_code_examples_intact() -> None:

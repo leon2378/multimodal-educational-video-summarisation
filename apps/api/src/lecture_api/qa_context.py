@@ -16,6 +16,7 @@ from lecture_core.qa import (
     asks_for_closing_topic,
     asks_for_final_introduction,
     asks_for_interval,
+    asks_for_overview,
     asks_for_setup,
     asks_for_synthesis,
     asks_for_transition,
@@ -62,6 +63,16 @@ def _navigation_positions(
     if asks_for_synthesis(query):
         # Keep the closing application and its setup beside the overview.
         return [*range(max(first, end - 2), end), first, first + size // 2]
+    if asks_for_overview(query):
+        # A general search for a summary often retrieves only the introduction.
+        # Preserve the conclusion and a worked example from the preceding topic.
+        positions = [end - 1, max(first, end - 2)]
+        if target > 0:
+            previous = bisect_left(starts, outline.chapters[target - 1].start_s)
+            if first > previous:
+                middle = previous + (first - previous) // 2
+                positions.extend([middle, min(middle + 1, first - 1)])
+        return [*positions, first, first + size // 2]
     if asks_for_final_introduction(query):
         # The exercise can occupy several passages before the worked application.
         return [

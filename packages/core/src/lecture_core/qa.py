@@ -85,6 +85,17 @@ def asks_for_synthesis(question: str) -> bool:
     )
 
 
+def asks_for_overview(question: str) -> bool:
+    """A request for the entire lecture may need the final worked example."""
+    return bool(
+        re.search(
+            r"\b(?:summari[sz]e|summary|overview)\b.*\b(?:whole|entire) (?:lecture|class)\b",
+            question,
+            re.I,
+        )
+    )
+
+
 def asks_for_closing_topic(question: str) -> bool:
     return bool(
         re.search(r"\b(?:last|final|closing) (?:topic|subject|section|chapter)\b", question, re.I)
@@ -164,6 +175,7 @@ class Outline(BaseModel):
             asks_for_final_introduction(question)
             or asks_for_closing_topic(question)
             or asks_for_synthesis(question)
+            or asks_for_overview(question)
         ):
             return len(self.chapters) - 1
         if asks_for_introduction(question) and (intro := _INTRODUCE.search(question)):

@@ -215,6 +215,30 @@ def test_headerless_list_distinguishes_a_possible_split_from_the_spoken_count() 
         ).replace("[S1]", "[00:45]")
 
 
+def test_repeated_word_moved_to_next_item_is_regrouped_before_counting() -> None:
+    p = _excerpt(45, *(s.text for s in _TAPE.sentences), "You can write a program.")
+    reply = (
+        "Based on the lecture, the six primitive operations are:\n\n"
+        "* Move left [S2]\n* Move right [S2]\n* Read [S2]\n* Right scan [S2]\n* Do nothing [S2]\n\n"
+        "Note: The spoken phrasing `Read right, scan` [S2] groups the words together, "
+        "so this possible split is uncertain."
+    )
+    result = _answer(_ACTIONS, reply, p)
+    assert "“read right” is ambiguous" in result
+    assert result.count("uncertain") == 1
+    assert result.split("\n\n")[1].splitlines() == [
+        f"- {item} [00:46]"
+        for item in ("Move left", "move right", "read", "write", "scan", "do nothing")
+    ]
+    assert "write" not in _answer(_ACTIONS, reply, _TAPE)
+    assert "right scan" not in _answer(_ACTIONS, reply, _TAPE).lower()
+    assert "Right jump" in _answer(_ACTIONS, reply.replace("Right scan", "Right jump"), p)
+    different = reply.replace("Right scan [S2]", "Right scan [S1]")
+    assert "Right scan [00:45]" in _answer(_ACTIONS, different, p)
+    extra = reply + "\nThe commands act on a tape [S3]."
+    assert "act on a tape [00:47]" in _answer(_ACTIONS, extra, p)
+
+
 def test_quoted_short_list_keeps_the_ambiguity_on_the_repeated_word() -> None:
     p = _excerpt(45, *(s.text for s in _TAPE.sentences), "You can write a program.")
     reply = (
@@ -441,6 +465,14 @@ def test_complete_a_cited_command_only_with_its_demonstrated_output() -> None:
         == "To convert it, write `float(3)`, which returns `3.0` [02:05]."
     )
     assert "3.0" not in _answer(_SHELL, reply, _OTHER, _CAST)
+    passive = "To convert the integer 3 to a float, the command used is `float(3)` [S1]."
+    assert _answer(_SHELL, passive, _CAST) == (
+        "To convert the integer 3 to a float, the command used is `float(3)`, "
+        "which returns `3.0` [02:05]."
+    )
+    assert "3.0" not in _answer(_SHELL, passive, _OTHER, _CAST)
+    already = passive[:-1] + ", which returns `3.0` [S1]."
+    assert _answer(_SHELL, already, _CAST).count("`3.0`") == 1
 
 
 def test_negated_or_inconsistent_evidence_cannot_override_a_correct_answer() -> None:

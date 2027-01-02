@@ -278,6 +278,39 @@ def test_exception_to_the_initial_bounds_needs_its_own_support() -> None:
     assert "floating-point division [00:52]" in _answer(q, reply, p)
 
 
+def test_initial_assignments_and_midpoint_use_their_own_walkthrough() -> None:
+    q = "How does cube root bisection choose its initial bounds and first guess?"
+    other = _excerpt(10, "We will see three different algorithms.")
+    setup = _excerpt(
+        50,
+        "We initialize the two bounds.",
+        "The low bound is 0 and the high bound is cube.",
+        "The guess cubed cannot be greater than cube.",
+        "The first guess is halfway between them.",
+        "Use floating point division.",
+        slide="low = 0\nhigh = cube\nguess = (high + low)/2.0",
+    )
+    exception = _excerpt(200, "The root of numbers less than 1 is outside that boundary.")
+    reply = (
+        "The lecturer sets the low boundary to `0` [S3] and the high boundary to the cube "
+        "itself (`high = cube`) [S2] [S1] because a guess to the power of `3` cannot be greater "
+        "than the cube [S4]. The first guess is made halfway between these boundaries using "
+        "floating-point division (`guess = (high + low)/2.0`) [S5] [S6] [S1]."
+    )
+    fixed = _answer(q, reply, other, setup, exception)
+    assert "`low = 0` and `high = cube` [00:51]" in fixed
+    assert "positive inputs below one" in fixed
+    assert "[03:20]" in fixed
+    assert "[00:53] [00:54]" in fixed
+    assert "[00:10]" not in fixed
+    assert _answer(q, fixed, other, setup, exception) == fixed
+    assert "cannot be greater" in _answer(q, reply, other, setup)
+    assert "[00:10]" in _answer(q, reply.replace("/2.0", "/3.0"), other, setup, exception)
+    assert "[00:10]" in _answer(
+        q, reply, other, setup.model_copy(update={"slide": None}), exception
+    )
+
+
 def test_step_total_ignores_conflicting_totals_but_preserves_supporting_steps() -> None:
     p = _excerpt(
         12,
@@ -364,6 +397,10 @@ def test_worst_case_scan_distinguishes_one_pass_from_n_repeated_scans() -> None:
         "In the worst case you still have to inspect all $n$ elements once [00:41] [00:40]."
     )
     assert "inspect" not in _answer(q, reply, p.model_copy(update={"slide": None}))
+    alternate = reply.replace(
+        "before you can decide", "before reaching a point where you can decide"
+    )
+    assert _answer(q, alternate, p) == _answer(q, reply, p)
 
 
 def test_shrinking_selection_sort_work_is_a_sum_even_across_sentences() -> None:
@@ -386,6 +423,12 @@ def test_shrinking_selection_sort_work_is_a_sum_even_across_sentences() -> None:
     assert "dominates" not in fixed
     assert "dominates" in _answer(q.replace("selection", "bubble"), reply, p)
     assert "dominates" in _answer(q, reply.replace("[S3]", "[S5]"), p)
+    alternate = (
+        "The passes shrink to $n - 1$ [S1]. "
+        "Although the inner work gets smaller, the leading $n$ term dominates [S3]."
+    )
+    assert "The total work is" in _answer(q, alternate, p)
+    assert "dominates" in _answer(q, alternate.replace("[S1]", "[S2]"), p)
 
 
 def test_addition_rule_supplies_formula_and_worked_example_for_sequential_pieces() -> None:
@@ -513,6 +556,32 @@ def test_cube_root_explanation_is_limited_to_the_worked_input() -> None:
     assert "cube root of 0.25 is greater than the upper bound of 0.25" in result
     assert "numbers less than" in _answer(_BOUNDS, claim, _EXAMPLE)
     assert "numbers less than" in _answer(_BOUNDS, claim.replace("S4", "S1"), _SETUP, _EXAMPLE)
+    initial = claim.replace("that boundary", "the initial boundary")
+    assert _answer(_BOUNDS, initial, _SETUP, _EXAMPLE) == result
+
+
+def test_initial_bounds_can_be_confirmed_by_the_adjacent_spoken_explanation() -> None:
+    rule = (
+        "For the cube root the low boundary is going to be 0 and the high boundary "
+        "is going to be just my cube."
+    )
+    reason = "Because a guess to the power of 3 cannot be any greater than cube."
+    setup = _excerpt(20, rule, reason)
+    claim = (
+        "The initial boundaries are set such that low is $0$ and high is $1$ [S3] [S4]. "
+        "Because the actual cube root of numbers less than $1$ is outside the initial boundary, "
+        "halving the interval will never reach it [S5]."
+    )
+    fixed = _answer(_BOUNDS, claim, setup, _EXAMPLE)
+    assert "high is $0.25$ [00:20]" in fixed
+    assert "greater than the upper bound of 0.25" in fixed
+    assert "$1$" not in fixed
+    for other in (
+        _excerpt(20, rule),
+        _excerpt(20, rule.replace("my cube", "twice the cube"), reason),
+    ):
+        assert "$1$" in _answer(_BOUNDS, claim, other, _EXAMPLE)
+    assert "$1$" in _answer(_BOUNDS, claim, setup, _EXAMPLE.model_copy(update={"sentences": []}))
 
 
 def test_correct_bounds_still_need_the_setup_and_an_input_specific_explanation() -> None:

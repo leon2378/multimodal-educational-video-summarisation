@@ -125,7 +125,15 @@ class _CitationRun:
         return not self.labels and self.after_prose() and not _CODE_INTRO.search(self.before)
 
     def orphan(self, raw: str, following: str) -> bool:
-        if not self.space or self.labels or (following and following not in ".,!?;\r\n"):
+        if not self.space or self.labels:
+            return False
+        # A cited inline condition can introduce a list of loop steps. The
+        # slide label is redundant, but the list's colon must remain.
+        if following == ":":
+            return self.before.rstrip().endswith("`") and bool(
+                re.fullmatch(r"\[[Ss]lide \d+\]", raw)
+            )
+        if following and following not in ".,!?;\r\n":
             return False
         if _SOURCE_NOTE.fullmatch(raw):
             return True
@@ -182,7 +190,9 @@ class _CitationRun:
         prefix = ""
         if self.labels and (not self.gap or len(self.labels) >= _MAX_RUN):
             prefix = self.flush()
-        if rendered != raw or _REPEATED_TIME.fullmatch(raw):
+        # An already rendered timestamp can also be a reference from this
+        # answer's evidence. Only accept times that were actually issued.
+        if rendered != raw or raw[1:-1] in refs.values():
             self.cited = True
         elif self.orphan(raw, following):
             # Drop just the marker. Never reuse the preceding claim's timestamp.

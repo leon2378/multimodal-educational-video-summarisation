@@ -93,6 +93,23 @@ async def _collect(*parts: str) -> str:
             "It recurs [01:30] as `step(k)`, then stops.",
         ),
         ("Keep letters [S2] (`'abc'`) [slide 4].", "Keep letters [01:45] (`'abc'`)."),
+        (
+            "Repeat [S1] `while b > 0:` [Slide 2]:\n- Subtract one [S2].",
+            "Repeat [01:30] `while b > 0:`:\n- Subtract one [01:45].",
+        ),
+        (
+            "Repeat [01:30] `while b > 0:` [Slide 2]:\n- Subtract one [01:45].",
+            "Repeat [01:30] `while b > 0:`:\n- Subtract one [01:45].",
+        ),
+        ("Repeat `while b > 0:` [Slide 2]:", "Repeat `while b > 0:` [Slide 2]:"),
+        (
+            "Repeat [04:50] `while b > 0:` [Slide 2]:",
+            "Repeat [04:50] `while b > 0:` [Slide 2]:",
+        ),
+        ("Cited [S1]. Label [Slide 2]:", "Cited [01:30]. Label [Slide 2]:"),
+        ("Cited [S1]. Use `[Slide 2]`:", "Cited [01:30]. Use `[Slide 2]`:"),
+        ("Cited [S1]. `x` [Slide 2, 3]:", "Cited [01:30]. `x` [Slide 2, 3]:"),
+        ("Cited [S1]. `x` [Slide 2](url):", "Cited [01:30]. `x` [Slide 2](url):"),
         ("Here [S1] [S1] [S2]. Again [S2].", "Here [01:30] [01:45]. Again [01:45]."),
         ("Here [S1,S1] [S1,S2].", "Here [01:30] [01:45]."),
         ("Quoted `[S1] [S1]` [S1].", "Quoted `[S1] [S1]` [01:30]."),

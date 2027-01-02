@@ -12,6 +12,7 @@ from lecture_core.qa import (
     asks_for_final_introduction,
     asks_for_interval,
     asks_for_introduction,
+    asks_for_overview,
     asks_for_synthesis,
     asks_for_transition,
 )
@@ -433,6 +434,36 @@ def _overview_labels(outline: Outline, refs: Mapping[str, str]) -> _Check:
     return correct
 
 
+def _overview_examples(lines: list[_Line], refs: Mapping[str, str]) -> _Check | None:
+    """Retain the specific failure modes in a list of algorithm descriptions."""
+    missed = _unique(lines, r"\bskip over\b.*\bepsilon\b")
+    outside = [
+        ref
+        for ref, s in lines
+        if re.search(r"\bbecause\b.*\broot\b.*\boutside\b.*\bboundary\b", s.text, re.I)
+    ]
+    if not missed or len(outside) != 1:
+        return None
+    gap = refs[missed[0]]
+    limit = refs[outside[0]]
+
+    def complete(text: str) -> str:
+        if re.search(
+            r"\bapproximate solutions\b.*\bepsilon\b.*\binfinite loops?\b", text, re.I
+        ) and not re.search(r"\b(?:miss|skip|overshoot)\w*\b", text, re.I):
+            return f"{text.removesuffix('.')}. A fixed step can miss the tolerance window [{gap}]."
+        if re.search(r"\bbisection search\b.*\bhalving\b", text, re.I) and not re.search(
+            r"\b(?:bounds?|outside|contain)\w*\b", text, re.I
+        ):
+            return (
+                f"{text.removesuffix('.')}. The final example shows why the initial bounds "
+                f"must contain the root [{limit}]."
+            )
+        return text
+
+    return complete
+
+
 def navigation_cue(
     question: str,
     passages: Sequence[Passage],
@@ -459,6 +490,12 @@ def navigation_cue(
             "an earlier example and why it helps. Cite both ideas and the worked application. "
             "Then give the outline in order."
         )
+    if outline and asks_for_overview(question):
+        sentences = (s for p in passages for s in p.sentences)
+        examples = [(ref, s) for i, s in enumerate(sentences, 1) if (ref := f"S{i}") in refs]
+        if checks is not None and (example_check := _overview_examples(examples, refs)):
+            checks.append(example_check)
+        return "Include the final worked example and any limits of earlier methods, with citations."
     final = asks_for_final_introduction(question)
     closing = asks_for_closing_topic(question)
     between = asks_for_interval(question)

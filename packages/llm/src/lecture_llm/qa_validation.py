@@ -17,8 +17,15 @@ from lecture_llm.qa_claims import TIME as _TIME
 from lecture_llm.qa_claims import Check as _Check
 from lecture_llm.qa_claims import claim_checks
 from lecture_llm.qa_completeness import completeness_checks
-from lecture_llm.qa_focus import SHELL, ReadingChecks, ShortList, Spelling, asks_for_cases
-from lecture_llm.qa_strings import string_checks
+from lecture_llm.qa_focus import (
+    SHELL,
+    ReadingChecks,
+    ShortList,
+    Spelling,
+    asks_for_cases,
+    rebinding_on_slide,
+)
+from lecture_llm.qa_strings import printed_output_check, string_checks
 
 _MAX_ANSWER = 4096
 _BREAK = re.compile(r"(?<=[.!?])[\t ]|\n")
@@ -143,6 +150,15 @@ def _list_answer(
         )
         if split:
             phrases[index : index + 2] = [unclear.lower()]
+    # A repeated word can migrate to the beginning of the next item. Recover
+    # the original grouping only if all the words and their order still match.
+    if (
+        len(phrases) == len(groups)
+        and index + 1 < len(groups)
+        and phrases[index] == first
+        and phrases[index + 1] == f"{last} {groups[index + 1].lower()}"
+    ):
+        phrases[index : index + 2] = [unclear.lower(), groups[index + 1].lower()]
     if (
         unclear.lower() not in phrases
         or " ".join(phrases).replace(" and ", " ") != " ".join(groups).lower()
@@ -156,7 +172,8 @@ def _list_answer(
     if len(phrases) == len(groups):
         # The model can start directly with the bullets and omit a count heading.
         if before.strip() and not re.fullmatch(
-            r"(?i)the (?:lecturer (?:attributes|lists|names) the following |"
+            r"(?i)(?:based on the lecture, )?the "
+            r"(?:lecturer (?:attributes|lists|names) the following |"
             r"(?:\w+ ){1,4}(?:operations|actions|items|primitives)\b)[^\n\[]*:\s*",
             before,
         ):
@@ -164,7 +181,7 @@ def _list_answer(
         if slide := _slide_list(items, passages, refs):
             return f"The list on the slide reads “{slide}” {source}." + after
         body = answer[bullets[0].start() : bullets[-1].end()]
-        if len(bullets) != len(phrases):
+        if len(bullets) != len(phrases) or phrases[index] not in bullets[index][1].lower():
             body = "\n".join(f"- {item} {source}" for item in groups)
         explanation = "It may contain two separate actions."
         if unclear.lower() == "read right" and any(
@@ -185,6 +202,14 @@ def _list_answer(
             f"“{unclear}” is ambiguous {source}. {explanation}\n\n"
         )
         # Retain separate findings even if they cite the same speech.
+        if index + 1 < len(groups) and re.fullmatch(
+            rf"\s*Note: The spoken phrasing [`“\"]?{re.escape(unclear)}, "
+            rf"{re.escape(groups[index + 1])}[`”\"]? {re.escape(source)} "
+            r"groups [^\n]*\b(?:split|grouping) is uncertain\.?\s*",
+            after,
+            re.I,
+        ):
+            after = ""
         if re.match(r"\s*Comparing the \w+ listed,", after, re.I):
             parts = re.split(r"(?<=[.!?])\s+", after.strip())
             if all(
@@ -339,7 +364,8 @@ def _shell_answer(answer: str, examples: dict[str, _Example]) -> str:
 
     for command, example in examples.items():
         prose = re.compile(
-            rf"\b(write|type|enter|use) `(?:{re.escape(example.spoken)}|{re.escape(command)})`"
+            rf"\b(write|type|enter|use|command (?:used )?is) "
+            rf"`(?:{re.escape(example.spoken)}|{re.escape(command)})`"
             rf"(?: in the parentheses of the \w+ command)?({_LINKS})(?=\.|$)",
             re.I,
         )
@@ -376,8 +402,9 @@ def _literal_check(
     for p in passages:
         if not p.slide:
             continue
-        literals = re.findall(r"""['"](\w+)['"]""", f"{p.slide.text}\n{p.slide.code}")
-        if word not in literals:
+        slide = f"{p.slide.text}\n{p.slide.code}"
+        literals = re.findall(r"""['"](\w+)['"]""", slide)
+        if word not in literals and not rebinding_on_slide(question, slide, word):
             continue
         for s in p.sentences:
             if inputs[1] in literals:
@@ -555,6 +582,7 @@ async def validate_answer(
     """Stream supported claims as they finish. Only an ambiguous list needs the full reply."""
     validators = claim_checks(question, passages, refs)
     strings = string_checks(question, passages)
+    printed = printed_output_check(question, passages)
     validators.extend(strings)
     validators.extend(completeness_checks(question, passages))
     validators.extend(checks.navigation)
@@ -577,7 +605,7 @@ async def validate_answer(
 
     if check:
         validators.append(check)
-    if not validators and not infix and not membership:
+    if not validators and not infix and not membership and not printed:
         async for delta in stream:
             yield delta
         return
@@ -591,6 +619,8 @@ async def validate_answer(
     bounds = asks_for_setup(question) and re.search(r"\bcube root\b", question, re.I)
     helper = re.search(r"\bbisection helper\b", question, re.I)
     frequencies = re.search(r"\bword frequenc\w*\b.*\bdictionary\b", question, re.I)
+    threshold = re.search(r"\b(?:delete|remove)\w*\b.*\b(?:frequency|threshold)\b", question, re.I)
+    key_test = re.search(r"\b(?:test|check)\w*\b.*\bdictionary\b", question, re.I)
     feedback = re.search(r"\bcube root\b.*\bfeedback\b", question, re.I)
     timing = re.search(r"\bmeasur\w*\b.*\bcompare algorithms\b", question, re.I)
 
@@ -606,6 +636,10 @@ async def validate_answer(
             part = infix(part)
         if membership and "](" not in part:
             part = membership(part)
+        # Only a complete, verified console output line may contain quotation
+        # marks here. Other quoted text still goes through the normal guard.
+        if printed and (fixed := printed(part)) != part:
+            return fixed
         # A missing target is an input to the search, not a negation of the claim.
         claim = (
             re.sub(
@@ -642,6 +676,11 @@ async def validate_answer(
         guarded = re.sub(r'`"[\w]+"`', "", part)
         if feedback:
             guarded = guarded.replace("“is not a perfect cube”", "a non-cube")
+        if threshold:
+            # A short quotation describing the next pass can precede the exit.
+            guarded = re.sub(r'["“]go back around and do this again["”]', "repeat", guarded)
+        if key_test:
+            guarded = re.sub(r"`['\"]\w+['\"]`", "", guarded)
         if strings:
             guarded = re.sub(r'`\w+\s*=\s*"[a-zA-Z]+"`', "", guarded)
         if strings and '"an a"' in guarded:
@@ -662,6 +701,7 @@ async def validate_answer(
         return part
 
     pending = ""
+    separator = ""
     bypass = False
     async for delta in stream:
         if bypass:
@@ -678,6 +718,12 @@ async def validate_answer(
                 if boundary[0] != "\n" and part.count("`") % 2 and "``" not in part:
                     continue  # Punctuation inside an inline example is not a sentence break.
                 if (
+                    printed
+                    and boundary[0] != "\n"
+                    and re.fullmatch(r'\s*[-*+] "[^"\n]{1,80}!', part)
+                ):
+                    continue  # The exclamation mark is inside a printed literal.
+                if (
                     checks.spelling
                     and boundary[0] != "\n"
                     and part.endswith(f"`{checks.spelling.value}`.")
@@ -690,19 +736,32 @@ async def validate_answer(
                     break
                 fixed = validate(part)
                 if fixed or not part:
-                    yield fixed + boundary[0]
+                    # A validator can supply the next sentence before the
+                    # model does. Hold its separator until we know whether
+                    # the next boundary is a space or a new list item.
+                    if added and boundary[0] != "\n":
+                        yield separator + fixed
+                        separator = boundary[0]
+                    else:
+                        yield separator + fixed + boundary[0]
+                        separator = ""
+                elif separator:
+                    separator = boundary[0]
                 offset = boundary.end()
             pending = pending[offset:]
         if bypass or len(pending) > _MAX_ANSWER:
             # Never resume inside a code block or an overlong claim.
             bypass = True
-            yield pending
+            yield separator + pending
+            separator = ""
             pending = ""
     if pending:
         if _protected(pending):
-            yield pending
+            yield separator + pending
         elif fixed := validate(pending):
-            yield fixed
+            yield separator + fixed
+    elif separator:
+        yield separator
 
 
 def _protected(text: str) -> bool:

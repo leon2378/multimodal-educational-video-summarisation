@@ -56,6 +56,42 @@ def test_initialized_loop_with_two_update_links_also_returns_the_total() -> None
     assert "returns" not in _answer(_QUESTION, reply, _STEPS.model_copy(update={"slide": None}))
 
 
+def test_initialization_uses_the_assignment_not_a_preview_of_iteration() -> None:
+    preview = _excerpt(5, "Loops lead to iterative algorithms.")
+    reply = "`accumulate` initializes `total` to `0` [S2] [S1] `total = 0`."
+    assert _answer(_QUESTION, reply, preview, _STEPS) == (
+        "`accumulate` initializes `total` to `0` [00:10] `total = 0`."
+    )
+    assert "[00:05]" in _answer(_QUESTION, reply, _excerpt(5, "Another example."), _STEPS)
+    assert "[00:05]" in _answer(_QUESTION, reply.replace("`0`", "`1`"), preview, _STEPS)
+    assert "[00:05]" in _answer(_QUESTION, reply.replace("S2", "S3"), preview, _STEPS)
+    assert "[00:05]" in _answer(
+        _QUESTION, reply, preview, _STEPS.model_copy(update={"slide": None})
+    )
+
+
+def test_student_record_search_needs_the_collection_and_the_spoken_purpose() -> None:
+    q = "What example illustrates searching an explicit collection?"
+    collection = "The collection is explicit."
+    records = "For example, we have the data records of students."
+    purpose = "Find a particular student so I can record their exam grade."
+    p = _excerpt(20, collection, records, purpose)
+    reply = "Data records of students [S2]."
+    fixed = _answer(q, reply, p)
+    assert "student records [00:21]" in fixed
+    assert "particular student to enter their exam grade [00:22]" in fixed
+    assert _answer(q, fixed, p) == fixed
+    assert "exam grade" not in _answer(q, reply, _excerpt(20, collection, records))
+    assert "exam grade" not in _answer(
+        q, reply, _excerpt(20, "An implicit example.", records, purpose)
+    )
+    assert "exam grade" not in _answer(
+        q, reply, _excerpt(20, collection, records, "I cannot " + purpose)
+    )
+    assert "exam grade" not in _answer(q, reply.replace("S2", "S1"), p)
+    assert "exam grade" not in _answer("Which records are shown?", reply, p)
+
+
 def test_parallel_list_alignment_needs_the_insertion_and_index_evidence() -> None:
     p = _excerpt(
         30,
@@ -250,6 +286,30 @@ def test_absence_or_larger_than_all_is_too_broad_for_ordered_search() -> None:
     assert "not present" in _answer(_SORTED, reply, _SEARCH.model_copy(update={"slide": None}))
     different = reply.replace("greater than all elements", "the last element")
     assert _answer(_SORTED, different, _SEARCH) == different.replace("[S2]", "[01:31]")
+
+
+def test_ordered_search_can_stop_before_the_end_for_an_absent_item() -> None:
+    reply = (
+        "For a sorted list, if the element is not present or is greater than elements in the list, "
+        "you still have to go through the entire list in the worst case [S1] [S2]."
+    )
+    fixed = _answer(_SORTED, reply, _SEARCH)
+    assert "absent and larger than every item," in fixed
+    assert "worst case [01:30] [01:31]" in fixed
+    assert "not present" in _answer(_SORTED, reply.replace(" [S2]", ""), _SEARCH)
+    assert "not present" in _answer(_SORTED, reply.replace("sorted", "unsorted"), _SEARCH)
+    repeated = _excerpt(
+        90,
+        "If an item is bigger than the target, stop.",
+        "We only look until the item is bigger than the target.",
+        "In the worst case we need to scan the entire list.",
+        "Growth stays linear.",
+        slide="if data[i] > x:\nreturn False",
+    )
+    longer = reply.replace("[S1] [S2].", "[S2] [S3], resulting in linear work [S4].")
+    fixed = _answer(_SORTED, longer, repeated)
+    assert "absent and larger than every item," in fixed
+    assert "worst case [01:31] [01:32], resulting in linear work [01:33]" in fixed
 
 
 def test_ordered_search_distinguishes_absent_target_from_last_position() -> None:
@@ -482,6 +542,8 @@ def test_interruption_confirmation_requires_an_explicit_followup() -> None:
     assert _answer(q, repeated, confirmed).count("confirmed the loop") == 1
     suspected = "The lecturer felt like an infinite loop had been entered [S1]."
     assert _answer(q, suspected, confirmed).endswith("confirmed the loop [00:51].")
+    thought = "The run stopped because of a feeling that an infinite loop had been entered [S1]."
+    assert _answer(q, thought, confirmed).endswith("confirmed the loop [00:51].")
 
 
 def test_next_guess_needs_both_updated_bounds_even_with_the_initial_formula() -> None:
@@ -512,6 +574,11 @@ def test_next_guess_needs_both_updated_bounds_even_with_the_initial_formula() ->
         )
     assert "`low = guess`" not in _answer(q, reply, start)
     assert "`low = guess`" not in _answer(q, reply.replace("S1", "S2"), start, loop)
+    update = (
+        "The next guess is halfway between the updated bounds `guess = (high + low)/2.0` "
+        "[S4] [S5] [S1]."
+    )
+    assert _answer(q, update, start, loop).endswith("[00:22] [00:23].")
 
 
 def test_tolerance_requires_the_spoken_acceptance_condition() -> None:
@@ -537,3 +604,48 @@ def test_first_count_uses_the_slide_showing_the_update() -> None:
     assert _answer(q, reply, earlier, p).endswith("[00:21] with a value of `1` [00:20].")
     assert "[00:10]" in _answer(q, reply, earlier, p.model_copy(update={"slide": None}))
     assert "[00:10]" in _answer(q, reply.replace("`1`", "`0`"), earlier, p)
+
+
+def test_dictionary_membership_returns_false_only_for_a_missing_key() -> None:
+    q = "What does the expression 'A' in data test when data is a dictionary?"
+    p = _excerpt(
+        10,
+        "Is this label in data?",
+        "It checks all keys in the dictionary.",
+        "And if it's not, returns false.",
+    )
+    reply = "It checks the keys to see if `'A'` is there [S2]."
+    assert _answer(q, reply, p).endswith("If the key is absent, it returns `False` [00:12].")
+    assert "False" not in _answer(q, reply.replace("A", "B"), p)
+    assert "False" not in _answer(q.replace("data", "other"), reply, p)
+    assert "False" not in _answer(q, reply, _excerpt(10, *(s.text for s in p.sentences[:2])))
+
+
+def test_ties_return_the_words_and_the_count_from_the_same_example() -> None:
+    q = "How does the procedure handle a tie for the highest frequency?"
+    p = _excerpt(
+        20,
+        "If the value is equal to best, add the entry into words.",
+        "Append it to the list.",
+        "Return a tuple of the words and how often they appeared.",
+        slide="best = max(values)\nif freq[k] == best:\nwords.append(k)\nreturn (words, best)",
+    )
+    reply = "It appends each matching word to the words list [S1]."
+    assert "common count as a tuple [00:22]" in _answer(q, reply, p)
+    assert "tuple" not in _answer(q, reply, p.model_copy(update={"slide": None}))
+    assert "tuple" not in _answer(q, reply.replace("S1", "S2"), p)
+
+
+def test_quoted_repeat_step_does_not_hide_the_frequency_loop_exit() -> None:
+    q = "Why delete the words above the frequency threshold?"
+    p = _excerpt(
+        20,
+        "Delete them from the dictionary.",
+        "Go back around and do this again.",
+        "Set the flag to true and return the result.",
+        slide="if temp[1] >= minTimes:\nfor w in temp[0]:\ndel(freqs[w])\nelse:\ndone = True",
+    )
+    reply = 'Delete the words [S1] and "go back around and do this again" [S2].'
+    assert "meets the threshold [00:22]" in _answer(q, reply, p)
+    assert "threshold" not in _answer(q, reply, p.model_copy(update={"slide": None}))
+    assert "threshold" not in _answer(q, reply.replace("again", "later"), p)

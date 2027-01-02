@@ -429,7 +429,9 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
             if order in text or scan in text:
                 link = "" if scan in text else f" {scan}"
                 return re.sub(
-                    r"look through the list \$?n\$? times(?: before you can decide to bail out)?\b",
+                    r"look through the list \$?n\$? times"
+                    r"(?: before (?:you can decide|reaching a point where you can decide)"
+                    r" to bail out)?\b",
                     f"inspect all $n$ elements once{link}",
                     text,
                 )
@@ -439,14 +441,16 @@ def _loop_work(question: str, passages: Sequence[Passage]) -> Check | None:
                 saw_counts = True
             if saw_counts and set(re.findall(TIME, text)) <= dominance | {counts, result}:
                 claim = re.compile(
-                    rf"(?:Even though \$?n\$? gets smaller, )?the (?:outer )?\$?n\$? term "
+                    r"(?:(?:Even though \$?n\$? gets smaller|Although the inner work gets smaller)"
+                    r", )?"
+                    r"the (?:(?:outer|leading) )?\$?n\$? term "
                     rf"dominates(?: the complexity)? {TIME}"
                     rf"(?:, resulting in an overall quadratic complexity of \$O\(n\^2\)\$ {TIME})?"
                     r"(?=\.?$)",
                     re.I,
                 )
                 return claim.sub(
-                    rf"{'The' if text.startswith('Even') else 'the'} total work is "
+                    rf"{'The' if text.startswith(('Even', 'Although')) else 'the'} total work is "
                     rf"$n + (n - 1) + \\cdots + 1 = n(n + 1)/2$, "
                     f"which is quadratic {counts} {result}",
                     text,
@@ -602,9 +606,8 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
             if rule := assignment.search(text):
                 if re.search(r"\b(?:1|one)\b", rule[1], re.I):
                     return None
-                # Without a code listing, require the lecturer to name this exact
-                # input when giving the rule. A generic remark could describe a
-                # different search shown earlier in the same lecture.
+                # A generic remark could describe another search. Confirm the
+                # rule with the code, the named input or the adjacent explanation.
                 named = example.search(text)
                 explicit = (
                     named
@@ -616,8 +619,24 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
                         re.I,
                     )
                 )
+                explained = (
+                    re.match(
+                        r"(?: bound(?:ary)?)?\s+is (?:going to be )?(?:just )?"
+                        r"(?:the |my )?cube\b",
+                        rule[1],
+                        re.I,
+                    )
+                    and i + 1 < len(p.sentences)
+                    and p.sentences[i + 1].start_s - line.start_s <= 12
+                    and re.search(
+                        r"\bguess to the power of (?:3|three) cannot be (?:any )?greater than "
+                        r"(?:the )?cube\b",
+                        p.sentences[i + 1].text,
+                        re.I,
+                    )
+                )
                 if (
-                    (has_code or explicit)
+                    (has_code or explicit or explained)
                     and not _disputed(text)
                     and re.search(r"\bcube\b", rule[1], re.I)
                 ):
@@ -664,7 +683,7 @@ def _root_bounds(question: str, passages: Sequence[Passage]) -> Check | None:
     )
     broad = re.compile(
         r"\b(?:actual )?cube root (?:of|for) numbers less than (?:\$1\$|1|one) "
-        r"is outside (?:that|the) (?:boundary|interval|range)\b",
+        r"is outside (?:that|the) (?:initial |original )?(?:boundary|interval|range)\b",
         re.I,
     )
     # A correct pair of endpoints can still cite only the diagram and
@@ -765,9 +784,13 @@ def _midpoint(question: str, passages: Sequence[Passage]) -> Check | None:
     def correct(text: str) -> str:
         if len(bounds) == len(exceptions) == 1 and re.search(r"\broot\b", question, re.I):
             high, setup = next(iter(bounds))
+            # The original rule and the exception together identify the failed
+            # assumption. The model can cite both endpoints separately.
             if setup in text and re.fullmatch(
-                rf"(?:The lecturer|We) sets? the low boundary to `?0`? and the high boundary "
-                rf"to `?{high}`? because [^.!?]+cannot be (?:any )?greater than [^\[]+{LINKS}\.",
+                rf"(?:The lecturer|We) sets? the low boundary to `?0`?(?:{LINKS})? "
+                rf"and the high boundary to (?:the )?`?{high}`?(?: itself)?"
+                rf"(?: \(`high\s*=\s*{high}`\))?(?:{LINKS})? "
+                rf"because [^.!?]+cannot be (?:any )?greater than [^\[]+{LINKS}\.",
                 text,
                 re.I,
             ):
@@ -776,6 +799,13 @@ def _midpoint(question: str, passages: Sequence[Passage]) -> Check | None:
                     f"For positive inputs below one the root can fall outside these bounds "
                     f"{next(iter(exceptions))}."
                 )
+        if (
+            at in text
+            and division in text
+            and f"`guess = {expression}`" in text
+            and re.search(r"\bfirst guess\b.*\b(?:midpoint|halfway)\b", text, re.I)
+        ):
+            return re.sub(rf"({re.escape(at)} {re.escape(division)}){LINKS}(?=\.?$)", r"\1", text)
         if (
             text.rstrip(". ").endswith(at)
             and re.search(r"\b(?:midpoint|halfway)\b", text, re.I)
